@@ -383,7 +383,10 @@ fn show_file_location_card(ui: &mut egui::Ui, app: &SuiSuiViewApp, info: &ImageI
     let Some(source) = app.source.as_ref() else {
         return;
     };
-    let page_name = source.page_name(app.current_page).unwrap_or("");
+    let page_name = source
+        .page_display_name(app.current_page)
+        .unwrap_or_default();
+    let page_name = page_name.as_ref();
     let display_path = source
         .page_display_path(app.current_page)
         .unwrap_or_else(|| "-".to_owned());

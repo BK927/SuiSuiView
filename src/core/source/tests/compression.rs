@@ -89,6 +89,13 @@ fn unflagged_utf8_entry_names_keep_their_cp437_identity() {
     assert_eq!(flagged.page_name(0), Some(name));
     assert_eq!(unflagged.page_name(0), Some("φÄÿ∞¥┤∞ºÇ-01.png"));
     assert_ne!(flagged.book_id(), unflagged.book_id());
+
+    // Users still see the real name; only identity keeps the CP437 reading.
+    assert_eq!(unflagged.page_display_name(0).as_deref(), Some(name));
+    assert!(unflagged
+        .page_display_path(0)
+        .unwrap()
+        .ends_with("::페이지-01.png"));
 }
 
 /// Clears general-purpose bit 11 in every local and central header.

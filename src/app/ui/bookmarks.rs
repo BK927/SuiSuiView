@@ -758,12 +758,12 @@ impl SuiSuiViewApp {
         let page_name = self
             .source
             .as_ref()
-            .and_then(|source| source.page_name(page))
+            .and_then(|source| source.page_display_name(page))
             .unwrap_or_default();
         if page_name.is_empty() {
             format!("p.{:03}", page + 1)
         } else {
-            page_name.to_owned()
+            page_name.into_owned()
         }
     }
 }

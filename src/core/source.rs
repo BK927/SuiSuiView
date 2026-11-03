@@ -3,6 +3,7 @@ use crate::core::formats::{
 };
 use crate::core::natural::cmp_natural;
 use blake3::Hasher;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File};
@@ -16,6 +17,7 @@ mod page_identity;
 mod zip_name;
 use page_identity::next_source_instance_id;
 pub use page_identity::{PageId, PageIdInterner};
+pub(crate) use zip_name::readable_entry_name;
 
 pub type SharedSource = Arc<dyn BookSource>;
 const MAX_SOURCE_PAGE_BYTES: u64 = 256 * 1024 * 1024;
@@ -31,7 +33,12 @@ pub trait BookSource: Send + Sync {
         None
     }
     fn page_count(&self) -> usize;
+    /// Identity of the page for bookmarks, positions and lookups.
     fn page_name(&self, index: usize) -> Option<&str>;
+    /// What users see for the page.
+    fn page_display_name(&self, index: usize) -> Option<Cow<'_, str>> {
+        self.page_name(index).map(Cow::Borrowed)
+    }
     fn page_file_path(&self, _index: usize) -> Option<PathBuf> {
         None
     }
@@ -50,7 +57,7 @@ pub trait BookSource: Send + Sync {
         if let Some(path) = self.page_file_path(index) {
             return Some(path.display().to_string());
         }
-        self.page_name(index)
+        self.page_display_name(index)
             .map(|name| format!("{}::{name}", self.source_path().display()))
     }
     fn read_page(&self, index: usize) -> Result<Vec<u8>, SourceError>;
@@ -666,6 +673,10 @@ impl BookSource for ZipCbzSource {
 
     fn page_name(&self, index: usize) -> Option<&str> {
         self.pages.get(index).map(|page| page.name.as_str())
+    }
+
+    fn page_display_name(&self, index: usize) -> Option<Cow<'_, str>> {
+        self.page_name(index).map(readable_entry_name)
     }
 
     fn page_byte_size(&self, index: usize) -> Option<u64> {

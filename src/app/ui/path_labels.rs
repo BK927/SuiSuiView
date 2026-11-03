@@ -1,4 +1,5 @@
 use crate::core::formats::descriptor_for_extension;
+use crate::core::source::readable_entry_name;
 use std::path::{Path, PathBuf};
 
 pub(in crate::app) const RECENT_PATH_LABEL_CHARS: usize = 180;
@@ -34,11 +35,14 @@ pub(in crate::app) fn bookmark_display_parts(
 ) -> BookmarkDisplayParts {
     let page_name = useful_page_name(page_name, fallback_title);
     match (known_path.filter(|path| !path.trim().is_empty()), page_name) {
-        (Some(path), Some(page_name)) if is_archive_path(path) => BookmarkDisplayParts {
-            title: page_file_name(page_name),
-            context: path.to_owned(),
-            full: format!("{path} | {page_name}"),
-        },
+        (Some(path), Some(page_name)) if is_archive_path(path) => {
+            let page_name = readable_entry_name(page_name);
+            BookmarkDisplayParts {
+                title: page_file_name(&page_name),
+                context: path.to_owned(),
+                full: format!("{path} | {page_name}"),
+            }
+        }
         (Some(path), Some(page_name)) => {
             let full = folder_page_display_path(path, page_name);
             BookmarkDisplayParts {
@@ -174,6 +178,18 @@ mod tests {
             .full,
             "C:/books/book.cbz | chapter/page-001.jpg"
         );
+    }
+
+    #[test]
+    fn archive_bookmarks_show_utf8_names_saved_by_their_cp437_identity() {
+        // `페이지-01.png` as stored for an archive without the UTF-8 flag.
+        let identity = "φÄÿ∞¥┤∞ºÇ-01.png";
+        let archive = bookmark_display_parts(Some("C:/books/book.cbz"), Some(identity), "");
+        assert_eq!(archive.title, "페이지-01.png");
+        assert_eq!(archive.full, "C:/books/book.cbz | 페이지-01.png");
+
+        let folder = bookmark_display_parts(Some("C:/books/folder"), Some(identity), "");
+        assert_eq!(folder.title, identity);
     }
 
     #[test]
