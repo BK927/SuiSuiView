@@ -23,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match std::panic::catch_unwind(run) {
         Ok(result) => result,
         Err(payload) => {
-            panic_notice::show_recorded();
+            panic_notice::wait_for_notice();
             std::panic::resume_unwind(payload)
         }
     }
