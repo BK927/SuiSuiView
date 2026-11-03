@@ -236,6 +236,8 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("fast_start.failure.reason", "이유: {reason}"),
     ("fast_start.failure.report_hint", "문제 보고를 위해 아래 버튼으로 보고 내용을 복사하거나 진단 폴더를 열 수 있습니다."),
     ("fast_start.copy_report", "보고 내용 복사"),
+    ("panic.title", "SuiSuiView 종료"),
+    ("panic.body", "SuiSuiView가 예기치 않게 종료되었습니다.\n\nCtrl+C를 눌러 이 내용을 복사한 뒤 GitHub 이슈에 붙여 넣으면 원인을 찾는 데 도움이 됩니다. 파일 이름이나 책 제목은 포함되지 않습니다.\n\n{report}"),
     ("fast_start.copy_report.help", "오류 요약, 실패 단계, GPU 정보, 진단 파일 경로를 클립보드에 복사합니다."),
     ("fast_start.open_diagnostics", "진단 폴더 열기"),
     ("fast_start.open_diagnostics.help", "저장된 진단 로그 파일 위치를 엽니다."),

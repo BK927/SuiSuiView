@@ -236,6 +236,8 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("fast_start.failure.reason", "Reason: {reason}"),
     ("fast_start.failure.report_hint", "To report this problem, copy the report details or open the diagnostics folder below."),
     ("fast_start.copy_report", "Copy Report"),
+    ("panic.title", "SuiSuiView stopped"),
+    ("panic.body", "SuiSuiView stopped unexpectedly.\n\nPress Ctrl+C to copy this message, then paste it into a GitHub issue to help find the cause. It contains no file names or book titles.\n\n{report}"),
     ("fast_start.copy_report.help", "Copy the error summary, failed stage, GPU info, and diagnostic file path to the clipboard."),
     ("fast_start.open_diagnostics", "Open Diagnostics"),
     ("fast_start.open_diagnostics.help", "Open the folder containing the saved diagnostic log."),

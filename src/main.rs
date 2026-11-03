@@ -3,6 +3,7 @@
 mod app;
 #[allow(dead_code)]
 mod core;
+mod panic_notice;
 mod single_instance;
 mod startup_window;
 
@@ -18,6 +19,17 @@ const RESTART_BYPASS_SINGLE_INSTANCE_ENV: &str = "SUISUIVIEW_RESTART_BYPASS_SING
 const GPU_DEMOTION_GLOW_RESTART_ENV: &str = "SUISUIVIEW_GPU_DEMOTION_GLOW_RESTART";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    panic_notice::install();
+    match std::panic::catch_unwind(run) {
+        Ok(result) => result,
+        Err(payload) => {
+            panic_notice::show_recorded();
+            std::panic::resume_unwind(payload)
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Diagnostics must never fall back to the personal state after a typo in
     // their explicit profile path. Validate before any state load or IPC.
     crate::core::profile::initialize()?;
@@ -30,6 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let _stall_session = crate::core::stall_trace::start_session();
     let store = StateStore::load();
+    panic_notice::set_language(store.settings().language);
     let _startup_flash_guard = startup_window::start_flash_guard(startup_window_guard_mode(&store));
     let startup_open_path = startup_open_path();
 
