@@ -25,6 +25,7 @@ mod imp {
     const MAXIMIZED_GUARD_DURATION: Duration = Duration::from_millis(3_000);
     const AUXILIARY_GUARD_POLL_INTERVAL: Duration = Duration::from_millis(2);
     const MAIN_REVEAL_FORCE_DURATION: Duration = Duration::from_millis(500);
+    const GUARD_JOIN_GRACE: Duration = Duration::from_millis(100);
     static MASK_MAIN_WINDOWS: AtomicBool = AtomicBool::new(false);
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,8 +80,19 @@ mod imp {
             self.stop.store(true, Ordering::Release);
             reveal_main_windows();
             self.hooks.unhook();
+            // Some of the guard thread's window calls are cross-thread sends that
+            // return only once this thread pumps messages, which it no longer does;
+            // a guard thread blocked in one never exits (seen when a panic unwinds
+            // through here). This drop runs only at the end of `run`, so a stuck
+            // thread is left to process exit.
             if let Some(join) = self.join.take() {
-                let _ = join.join();
+                let deadline = Instant::now() + GUARD_JOIN_GRACE;
+                while !join.is_finished() && Instant::now() < deadline {
+                    thread::sleep(AUXILIARY_GUARD_POLL_INTERVAL);
+                }
+                if join.is_finished() {
+                    let _ = join.join();
+                }
             }
             MASK_MAIN_WINDOWS.store(false, Ordering::Release);
         }
@@ -398,6 +410,32 @@ mod imp {
     enum MainRevealAction {
         None,
         ForceReveal,
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn drop_returns_while_the_guard_thread_is_stuck() {
+            let (_release_tx, release_rx) = mpsc::channel::<()>();
+            let guard = StartupFlashGuard {
+                stop: Arc::new(AtomicBool::new(false)),
+                join: Some(thread::spawn(move || {
+                    let _ = release_rx.recv();
+                })),
+                hooks: Arc::new(MainThreadHooks::new(
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )),
+            };
+            let (done_tx, done_rx) = mpsc::channel();
+            thread::spawn(move || {
+                drop(guard);
+                let _ = done_tx.send(());
+            });
+            done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
     }
 }
 
