@@ -1,0 +1,226 @@
+//! Discovery: each plugin lives in `plugins/<id>/plugin.json` inside the
+//! profile directory. Scanning reads manifests only and never starts a
+//! plugin, but it does file I/O, so it runs off the UI thread.
+//!
+//! Claims are resolved in plugin-id order: when two plugins claim the same
+//! extension or scheme, the first one loads and the later one is reported.
+
+use super::manifest::{
+    ManifestError, PluginManifest, SourceContribution, MANIFEST_FILE_NAME, MAX_MANIFEST_BYTES,
+};
+use super::transport::CommandLauncher;
+use directories::ProjectDirs;
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+pub const PLUGINS_DIR_NAME: &str = "plugins";
+
+/// `plugins/` next to `state.json`. An invalid isolated profile yields `None`
+/// rather than falling back to the user's own plugins.
+pub fn default_plugins_dir() -> Option<PathBuf> {
+    match crate::core::profile::override_directory() {
+        Ok(Some(directory)) => Some(directory.join(PLUGINS_DIR_NAME)),
+        Ok(None) => ProjectDirs::from("", "", "SuiSuiView")
+            .map(|dirs| dirs.data_dir().join(PLUGINS_DIR_NAME)),
+        Err(_) => None,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstalledPlugin {
+    pub dir: PathBuf,
+    pub manifest: PluginManifest,
+}
+
+impl InstalledPlugin {
+    pub fn id(&self) -> &str {
+        &self.manifest.id
+    }
+
+    pub fn launcher(&self) -> CommandLauncher {
+        CommandLauncher {
+            program: self.manifest.command_path(&self.dir),
+            args: self.manifest.args.iter().map(Into::into).collect(),
+            current_dir: self.dir.clone(),
+        }
+    }
+}
+
+/// A plugin directory that did not load. `dir_name` is the folder name only,
+/// never a full path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginProblem {
+    pub dir_name: String,
+    pub reason: ProblemReason,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProblemReason {
+    Unreadable(String),
+    Manifest(ManifestError),
+    /// The manifest id differs from its folder name.
+    IdMismatch {
+        id: String,
+    },
+    MissingCommand,
+    /// A claim (`extension rar`, `scheme arca`) already belongs to another plugin.
+    Conflict {
+        claim: String,
+        owner: String,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PluginRegistry {
+    plugins: Vec<InstalledPlugin>,
+    problems: Vec<PluginProblem>,
+}
+
+impl PluginRegistry {
+    /// A missing or unreadable plugins directory is an empty registry.
+    pub fn scan(plugins_dir: &Path) -> Self {
+        let Ok(entries) = fs::read_dir(plugins_dir) else {
+            return Self::default();
+        };
+        let mut dirs: Vec<(String, PathBuf)> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .filter_map(|path| {
+                let name = path.file_name()?.to_string_lossy().into_owned();
+                Some((name, path))
+            })
+            .collect();
+        dirs.sort();
+
+        let mut registry = Self::default();
+        let mut owners: HashMap<String, String> = HashMap::new();
+        for (dir_name, dir) in dirs {
+            let plugin = match load_plugin(&dir_name, &dir) {
+                Ok(plugin) => plugin,
+                Err(reason) => {
+                    registry.problems.push(PluginProblem { dir_name, reason });
+                    continue;
+                }
+            };
+            let claims = claims(&plugin.manifest);
+            if let Some(claim) = claims.iter().find(|claim| owners.contains_key(*claim)) {
+                let reason = ProblemReason::Conflict {
+                    claim: claim.clone(),
+                    owner: owners[claim].clone(),
+                };
+                registry.problems.push(PluginProblem { dir_name, reason });
+                continue;
+            }
+            for claim in claims {
+                owners.insert(claim, plugin.id().to_owned());
+            }
+            registry.plugins.push(plugin);
+        }
+        registry
+    }
+
+    pub fn plugins(&self) -> &[InstalledPlugin] {
+        &self.plugins
+    }
+
+    pub fn problems(&self) -> &[PluginProblem] {
+        &self.problems
+    }
+
+    pub fn get(&self, id: &str) -> Option<&InstalledPlugin> {
+        self.plugins.iter().find(|plugin| plugin.id() == id)
+    }
+
+    pub fn source_for_extension(
+        &self,
+        extension: &str,
+    ) -> Option<(&InstalledPlugin, &SourceContribution)> {
+        let extension = extension.trim_start_matches('.');
+        self.find_source(|source| {
+            source
+                .extensions
+                .iter()
+                .any(|claimed| claimed.eq_ignore_ascii_case(extension))
+        })
+    }
+
+    pub fn source_for_scheme(
+        &self,
+        scheme: &str,
+    ) -> Option<(&InstalledPlugin, &SourceContribution)> {
+        self.find_source(|source| {
+            source
+                .scheme
+                .as_deref()
+                .is_some_and(|claimed| claimed.eq_ignore_ascii_case(scheme))
+        })
+    }
+
+    fn find_source(
+        &self,
+        matches: impl Fn(&SourceContribution) -> bool,
+    ) -> Option<(&InstalledPlugin, &SourceContribution)> {
+        self.plugins.iter().find_map(|plugin| {
+            plugin
+                .manifest
+                .contributes
+                .sources
+                .iter()
+                .find(|source| matches(source))
+                .map(|source| (plugin, source))
+        })
+    }
+}
+
+fn load_plugin(dir_name: &str, dir: &Path) -> Result<InstalledPlugin, ProblemReason> {
+    let bytes = read_manifest(&dir.join(MANIFEST_FILE_NAME))?;
+    let manifest = PluginManifest::parse(&bytes).map_err(ProblemReason::Manifest)?;
+    if manifest.id != dir_name {
+        return Err(ProblemReason::IdMismatch { id: manifest.id });
+    }
+    if !manifest.command_path(dir).is_file() {
+        return Err(ProblemReason::MissingCommand);
+    }
+    Ok(InstalledPlugin {
+        dir: dir.to_path_buf(),
+        manifest,
+    })
+}
+
+fn read_manifest(path: &Path) -> Result<Vec<u8>, ProblemReason> {
+    let unreadable = |error: std::io::Error| ProblemReason::Unreadable(error.kind().to_string());
+    let file = File::open(path).map_err(unreadable)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(ProblemReason::Unreadable(format!(
+            "{MANIFEST_FILE_NAME} is larger than {} KiB",
+            MAX_MANIFEST_BYTES / 1024
+        )));
+    }
+    Ok(bytes)
+}
+
+fn claims(manifest: &PluginManifest) -> Vec<String> {
+    let mut claims = Vec::new();
+    for source in &manifest.contributes.sources {
+        claims.extend(
+            source
+                .extensions
+                .iter()
+                .map(|extension| format!("extension {extension}")),
+        );
+        claims.extend(
+            source
+                .scheme
+                .iter()
+                .map(|scheme| format!("scheme {scheme}")),
+        );
+    }
+    claims
+}

@@ -18,6 +18,7 @@ pub mod natural;
 pub mod original_region_bench;
 pub mod perf;
 pub mod perf_trace;
+pub mod plugin;
 pub mod profile;
 pub mod quality;
 pub mod source;

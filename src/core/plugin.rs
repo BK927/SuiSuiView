@@ -1,0 +1,34 @@
+//! Out-of-process plugin host (ADR 0006).
+//!
+//! A plugin is a separate executable that speaks JSON-RPC 2.0 over its
+//! stdin/stdout. This module owns the parts that do not depend on what a
+//! plugin contributes: manifests and discovery (`manifest`, `registry`), the
+//! wire format (`protocol`), and the process host (`host`, `connection`,
+//! `transport`). Sources and catalogs build on top of it.
+//!
+//! No call in this module may run on the UI thread: requests block until the
+//! plugin answers or the deadline passes.
+
+mod connection;
+pub mod host;
+pub mod manifest;
+pub mod protocol;
+pub mod registry;
+pub mod transport;
+
+#[cfg(test)]
+mod tests;
+
+/// Protocol version this host speaks. Hosts refuse plugins whose major
+/// version differs; minor additions are negotiated through capabilities.
+pub const PROTOCOL_VERSION: &str = "1";
+pub const PROTOCOL_MAJOR: u64 = 1;
+
+/// Major version of a `"<major>[.<minor>]"` protocol string.
+pub fn protocol_major(version: &str) -> Option<u64> {
+    let major = version.trim().split('.').next()?;
+    if major.is_empty() || !major.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    major.parse().ok()
+}

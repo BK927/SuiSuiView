@@ -20,7 +20,8 @@ pub use page_identity::{PageId, PageIdInterner};
 pub(crate) use zip_name::readable_entry_name;
 
 pub type SharedSource = Arc<dyn BookSource>;
-const MAX_SOURCE_PAGE_BYTES: u64 = 256 * 1024 * 1024;
+/// Per-page byte cap for every source, including plugin attachments.
+pub(crate) const MAX_SOURCE_PAGE_BYTES: u64 = 256 * 1024 * 1024;
 const FOLDER_ID_SAMPLE_BYTES: usize = 4 * 1024;
 
 pub trait BookSource: Send + Sync {

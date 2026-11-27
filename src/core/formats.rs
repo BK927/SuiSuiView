@@ -210,6 +210,25 @@ pub const OPENABLE_FILE_EXTENSIONS: &[&str] = &[
     "dng", "cr2", "cr3", "crw", "nef", "nrw", "orf", "rw2", "pef", "sr2", "arw", "raf", "raw",
 ];
 
+/// Archive containers the core opens itself (`source.rs`). They are not in
+/// `FORMAT_DESCRIPTORS`, which describes page formats.
+pub const BUILT_IN_ARCHIVE_EXTENSIONS: &[&str] = &["zip", "cbz"];
+
+/// Whether the core handles this extension itself, which also means a plugin
+/// may not claim it (ADR 0006).
+pub fn is_built_in_extension(extension: &str) -> bool {
+    let extension = extension.trim_start_matches('.');
+    BUILT_IN_ARCHIVE_EXTENSIONS
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(extension))
+        || descriptor_for_extension(extension).is_some_and(|descriptor| {
+            matches!(
+                descriptor.policy,
+                FormatPolicy::BuiltIn | FormatPolicy::ExperimentalBuiltIn
+            )
+        })
+}
+
 pub fn descriptor_for_extension(extension: &str) -> Option<&'static FormatDescriptor> {
     let extension = extension.trim_start_matches('.');
     FORMAT_DESCRIPTORS.iter().find(|descriptor| {
