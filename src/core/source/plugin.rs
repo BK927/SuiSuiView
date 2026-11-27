@@ -23,6 +23,7 @@ use std::time::Duration;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const PREFIX_TIMEOUT: Duration = Duration::from_secs(30);
+const ADJACENT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Pages after the one just read that the plugin is told to warm up.
 const PREFETCH_AHEAD: usize = 3;
 
@@ -68,6 +69,46 @@ pub(super) fn open_remote(path: &Path) -> Result<(SharedSource, Option<usize>), 
         path.to_path_buf(),
     )?;
     Ok((Arc::new(source), None))
+}
+
+/// The remote book before (`direction < 0`) or after a virtual path, from
+/// `source/adjacent`. `None` when there is none, the plugin does not
+/// implement it, or the call fails. Blocks; call it off the UI thread.
+pub fn adjacent_remote_book(path: &Path, direction: isize) -> Option<PathBuf> {
+    let location = RemoteBookLocation::parse(path)?;
+    let runtime = runtime::current()?;
+    runtime.remote_source(&location.plugin_id, &location.source_id)?;
+    let host = runtime.host(&location.plugin_id)?;
+    let locator = adjacent_locator(&host, &location.source_id, &location.locator, direction)?;
+    Some(
+        RemoteBookLocation {
+            locator,
+            ..location
+        }
+        .to_path(),
+    )
+}
+
+/// `source/adjacent` for one locator: the neighbouring locator, or `None`.
+pub fn adjacent_locator(
+    host: &PluginHost,
+    source_id: &str,
+    locator: &str,
+    direction: isize,
+) -> Option<String> {
+    let reply = host
+        .request(
+            method::SOURCE_ADJACENT,
+            json!({
+                "sourceId": source_id,
+                "locator": locator,
+                "direction": if direction < 0 { -1 } else { 1 },
+            }),
+            ADJACENT_TIMEOUT,
+        )
+        .ok()?;
+    let next = reply.result.get("locator")?.as_str()?;
+    (!next.is_empty() && next != locator).then(|| next.to_owned())
 }
 
 fn unavailable(path: &Path) -> SourceError {

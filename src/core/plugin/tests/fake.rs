@@ -16,27 +16,27 @@ use std::thread::JoinHandle;
 type Behavior = dyn Fn(FakeIo) + Send + Sync;
 
 #[derive(Clone, Default)]
-pub(super) struct FakeStats {
+pub(crate) struct FakeStats {
     launches: Arc<AtomicUsize>,
     kills: Arc<AtomicUsize>,
     received: Arc<Mutex<Vec<Value>>>,
 }
 
 impl FakeStats {
-    pub(super) fn launches(&self) -> usize {
+    pub(crate) fn launches(&self) -> usize {
         self.launches.load(Ordering::SeqCst)
     }
 
-    pub(super) fn kills(&self) -> usize {
+    pub(crate) fn kills(&self) -> usize {
         self.kills.load(Ordering::SeqCst)
     }
 
     /// Every message the fake read, across all launches, in order.
-    pub(super) fn received(&self) -> Vec<Value> {
+    pub(crate) fn received(&self) -> Vec<Value> {
         self.received.lock().unwrap().clone()
     }
 
-    pub(super) fn received_method(&self, method: &str) -> Vec<Value> {
+    pub(crate) fn received_method(&self, method: &str) -> Vec<Value> {
         self.received()
             .into_iter()
             .filter(|message| message["method"] == method)
@@ -44,13 +44,13 @@ impl FakeStats {
     }
 }
 
-pub(super) struct FakeLauncher {
+pub(crate) struct FakeLauncher {
     behavior: Arc<Behavior>,
     stats: FakeStats,
 }
 
 impl FakeLauncher {
-    pub(super) fn new(behavior: impl Fn(FakeIo) + Send + Sync + 'static) -> (Self, FakeStats) {
+    pub(crate) fn new(behavior: impl Fn(FakeIo) + Send + Sync + 'static) -> (Self, FakeStats) {
         let stats = FakeStats::default();
         let launcher = Self {
             behavior: Arc::new(behavior),
@@ -103,7 +103,7 @@ impl PluginProcess for FakeProcess {
     }
 }
 
-pub(super) struct FakeIo {
+pub(crate) struct FakeIo {
     input: BufReader<PipeReader>,
     output: PipeWriter,
     stderr: PipeWriter,
@@ -112,7 +112,7 @@ pub(super) struct FakeIo {
 
 impl FakeIo {
     /// The next JSON message from the host, or `None` at EOF.
-    pub(super) fn next_value(&mut self) -> Option<Value> {
+    pub(crate) fn next_value(&mut self) -> Option<Value> {
         let header = read_frame_header(&mut self.input).ok()?;
         let body = read_frame_body(&mut self.input, header.length, MAX_JSON_FRAME_BYTES).ok()?;
         let value: Value = serde_json::from_slice(&body).ok()?;
@@ -120,15 +120,15 @@ impl FakeIo {
         Some(value)
     }
 
-    pub(super) fn send(&mut self, message: &Value) {
+    pub(crate) fn send(&mut self, message: &Value) {
         let _ = self.output.write_all(&encode_json_frame(message));
     }
 
-    pub(super) fn reply(&mut self, id: &Value, result: Value) {
+    pub(crate) fn reply(&mut self, id: &Value, result: Value) {
         self.send(&protocol::result_message(id.clone(), result));
     }
 
-    pub(super) fn reply_attachment(
+    pub(crate) fn reply_attachment(
         &mut self,
         id: &Value,
         mut result: Value,
@@ -141,7 +141,7 @@ impl FakeIo {
         let _ = self.output.write_all(&frames);
     }
 
-    pub(super) fn reply_error(&mut self, id: &Value, code: i64, message: &str, data: Value) {
+    pub(crate) fn reply_error(&mut self, id: &Value, code: i64, message: &str, data: Value) {
         self.send(&json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -149,21 +149,21 @@ impl FakeIo {
         }));
     }
 
-    pub(super) fn write_raw(&mut self, bytes: &[u8]) {
+    pub(crate) fn write_raw(&mut self, bytes: &[u8]) {
         let _ = self.output.write_all(bytes);
     }
 
-    pub(super) fn write_stderr(&mut self, bytes: &[u8]) {
+    pub(crate) fn write_stderr(&mut self, bytes: &[u8]) {
         let _ = self.stderr.write_all(bytes);
     }
 
     /// Read until the host closes stdin.
-    pub(super) fn drain(&mut self) {
+    pub(crate) fn drain(&mut self) {
         while self.next_value().is_some() {}
     }
 }
 
-pub(super) fn handshake_result(protocol: &str) -> Value {
+pub(crate) fn handshake_result(protocol: &str) -> Value {
     json!({
         "protocol": protocol,
         "plugin": { "name": "fake", "version": "0.1.0" },
@@ -174,7 +174,7 @@ pub(super) fn handshake_result(protocol: &str) -> Value {
 /// Serve the host until EOF or `exit`. `initialize` and `shutdown` get the
 /// standard answers, `fake/crash` ends the process without a reply, and every
 /// other message (notifications included) goes to `handle`.
-pub(super) fn serve(mut io: FakeIo, mut handle: impl FnMut(&mut FakeIo, Value)) {
+pub(crate) fn serve(mut io: FakeIo, mut handle: impl FnMut(&mut FakeIo, Value)) {
     while let Some(message) = io.next_value() {
         let id = message["id"].clone();
         match message["method"].as_str() {
@@ -187,7 +187,7 @@ pub(super) fn serve(mut io: FakeIo, mut handle: impl FnMut(&mut FakeIo, Value)) 
 }
 
 /// Answer every request with its own params.
-pub(super) fn echo(io: FakeIo) {
+pub(crate) fn echo(io: FakeIo) {
     serve(io, |io, message| {
         if !message["id"].is_null() {
             io.reply(&message["id"], message["params"].clone());

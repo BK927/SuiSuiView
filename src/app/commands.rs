@@ -48,6 +48,8 @@ pub(super) enum AppCommand {
     CopyPath,
     ToggleCurrentPageBookmark,
     ToggleBookmarkPopover,
+    /// Plugin catalog window; menu-only, no default shortcut.
+    OpenCatalog,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

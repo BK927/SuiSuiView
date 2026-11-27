@@ -61,6 +61,9 @@ pub enum PluginError {
     Crashed,
     /// The plugin broke the wire format; its process was killed.
     Protocol(String),
+    /// A well-formed reply whose result has the wrong shape. The process
+    /// keeps running.
+    InvalidResult(String),
     Remote(RpcError),
     /// The host was shut down, or the process was stopped on purpose.
     Stopped,
@@ -84,6 +87,7 @@ impl std::fmt::Display for PluginError {
             Self::Timeout => formatter.write_str("plugin did not answer in time"),
             Self::Crashed => formatter.write_str("plugin exited unexpectedly"),
             Self::Protocol(reason) => write!(formatter, "plugin protocol error: {reason}"),
+            Self::InvalidResult(reason) => write!(formatter, "plugin returned {reason}"),
             Self::Remote(error) => match &error.user_message {
                 Some(message) => formatter.write_str(message),
                 None => write!(formatter, "plugin error {}: {}", error.code, error.message),

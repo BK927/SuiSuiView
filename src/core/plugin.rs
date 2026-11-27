@@ -12,6 +12,7 @@
 //! never run on the UI thread; status queries and `runtime::current` are
 //! UI-safe.
 
+pub mod catalog;
 mod connection;
 pub mod host;
 pub mod locator;
@@ -22,7 +23,7 @@ pub mod runtime;
 pub mod transport;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Protocol version this host speaks. Hosts refuse plugins whose major
 /// version differs; minor additions are negotiated through capabilities.

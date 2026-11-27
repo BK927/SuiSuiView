@@ -231,6 +231,7 @@ impl SuiSuiViewApp {
             AppCommand::CopyPath => self.copy_current_path(),
             AppCommand::ToggleCurrentPageBookmark => self.toggle_current_page_bookmark(),
             AppCommand::ToggleBookmarkPopover => self.toggle_bookmark_popover(ctx),
+            AppCommand::OpenCatalog => self.open_catalog(ctx),
         }
     }
 

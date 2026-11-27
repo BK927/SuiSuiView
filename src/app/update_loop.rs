@@ -113,6 +113,7 @@ impl SuiSuiViewApp {
 
         self.prune_cpu_adjustments();
         self.show_bookmark_popover(ctx);
+        self.show_catalog_window(ctx);
         self.show_edge_prompt(ctx);
         self.show_delete_confirmation_dialog(ctx);
         self.drive_queued_page_turn_after_paint(ctx);

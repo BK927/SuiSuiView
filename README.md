@@ -294,9 +294,17 @@ its program and declares its sources, settings and permissions.
 - Plugins cannot take over formats SuiSuiView opens itself, such as ZIP/CBZ or
   JPEG.
 - SuiSuiView does not download, update or bundle plugins.
+- A plugin can offer catalogs (for example a board or a library). When an
+  enabled plugin has one, the right-click menu shows Plugin catalog: pick a
+  catalog and its filters, scroll to load more, and click an item to open it.
+  Next/previous book then moves to the neighbouring item when the plugin
+  supports it. For plugins marked as showing sensitive content, thumbnails stay
+  hidden (and are not even downloaded) until you tick Show thumbnails, for the
+  current session.
 - `suisuiview-cli --plugin-check <plugin-dir> [--open <source-id> <locator>]
-  [--pages <count>]` validates a plugin folder, runs its handshake and
-  optionally opens one book. It reports page sizes and formats only.
+  [--pages <count>] [--catalog <catalog-id>]` validates a plugin folder, runs
+  its handshake, and optionally opens one book or lists the first page of a
+  catalog. It reports page and thumbnail sizes and formats only.
 
 ## Comparison And Output Quality
 

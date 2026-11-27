@@ -43,7 +43,7 @@ Usage:
   suisuiview-cli --sr-lab-span-gpu-reference <manifest.json> <image> [--sr-lab-long-edge <px>] [--sr-lab-max-long-edge <px>] [--sr-lab-output <png>] [--sr-lab-report <report.json>] [--sr-lab-report-default] [--sr-lab-compare-cpu]
   suisuiview-cli --sr-lab-span-session-bench <manifest.json> <image> [--sr-lab-long-edge <px>] [--sr-lab-max-long-edge <px>] [--sr-lab-warmups <count>] [--sr-lab-iterations <count>] [--sr-lab-report <report.json>] [--sr-lab-report-default]
   suisuiview-cli --sr-lab-span-gpu-tiled-reference <manifest.json> <image> [--sr-lab-long-edge <px>] [--sr-lab-max-long-edge <px>] [--sr-lab-tile-edge <px>] [--sr-lab-output <png>] [--sr-lab-report <report.json>] [--sr-lab-report-default] [--sr-lab-compare-cpu]
-  suisuiview-cli --plugin-check <plugin-dir> [--open <source-id> <locator>] [--pages <count>]
+  suisuiview-cli --plugin-check <plugin-dir> [--open <source-id> <locator>] [--pages <count>] [--catalog <catalog-id>]
 
 Options:
   -h, --help    Show this help.
@@ -182,8 +182,7 @@ pub enum CliCommand {
     },
     PluginCheck {
         dir: PathBuf,
-        open: Option<(String, String)>,
-        pages: usize,
+        options: plugin_check_args::PluginCheckOptions,
     },
 }
 
@@ -566,7 +565,7 @@ impl CliCommand {
                 report_path.as_deref(),
             )
             .map_err(|error| format!("SR Lab SPAN GPU session benchmark failed: {error}")),
-            Self::PluginCheck { dir, open, pages } => plugin_check_args::run(&dir, open, pages),
+            Self::PluginCheck { dir, options } => plugin_check_args::run(&dir, options),
         }
     }
 }

@@ -32,6 +32,17 @@ impl SuiSuiViewApp {
                 AppCommand::OpenFolder,
                 true,
             );
+            // Shown only when an enabled plugin provides a catalog.
+            if self.has_plugin_catalogs() {
+                self.context_action(
+                    ui,
+                    ctx,
+                    &i18n.text("context.open_catalog"),
+                    "",
+                    AppCommand::OpenCatalog,
+                    true,
+                );
+            }
             self.context_action(
                 ui,
                 ctx,

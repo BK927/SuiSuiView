@@ -7,7 +7,7 @@
 //! reading, and returns the others for shutdown off the UI thread.
 
 use super::host::{HostConfig, PluginHost};
-use super::manifest::{SourceContribution, SourceKind};
+use super::manifest::{LocalizedText, SourceContribution, SourceKind};
 use super::protocol::InitializeParams;
 use super::registry::{default_plugins_dir, InstalledPlugin, PluginRegistry};
 use crate::core::formats::descriptor_for_extension;
@@ -18,6 +18,19 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+
+/// A catalog of an enabled plugin, as the catalog panel lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CatalogEntry {
+    pub plugin_id: String,
+    pub plugin_name: LocalizedText,
+    pub catalog_id: String,
+    pub title: LocalizedText,
+    pub source_id: String,
+    pub source_kind: SourceKind,
+    /// Thumbnails start hidden until the user shows them.
+    pub content_warning: bool,
+}
 
 /// Per-plugin setting values, next to `plugin.json`.
 pub const SETTINGS_FILE_NAME: &str = "settings.json";
@@ -245,6 +258,35 @@ impl PluginRuntime {
             .then_some((plugin, source))
     }
 
+    /// Catalogs of enabled plugins, in plugin-id order.
+    pub fn catalogs(&self) -> Vec<CatalogEntry> {
+        let Some(registry) = self.registry.as_ref() else {
+            return Vec::new();
+        };
+        let mut entries = Vec::new();
+        for plugin in registry.plugins() {
+            if !self.is_enabled(plugin.id()) {
+                continue;
+            }
+            let manifest = &plugin.manifest;
+            for catalog in &manifest.contributes.catalogs {
+                let Some(source) = manifest.source(&catalog.source) else {
+                    continue;
+                };
+                entries.push(CatalogEntry {
+                    plugin_id: plugin.id().to_owned(),
+                    plugin_name: manifest.name.clone(),
+                    catalog_id: catalog.id.clone(),
+                    title: catalog.title.clone(),
+                    source_id: source.id.clone(),
+                    source_kind: source.kind(),
+                    content_warning: manifest.content_warning,
+                });
+            }
+        }
+        entries
+    }
+
     /// The host for an enabled plugin, created on first use. Creating it
     /// reads `settings.json`; the process starts on the first request.
     pub fn host(&self, plugin_id: &str) -> Option<Arc<PluginHost>> {
@@ -268,6 +310,14 @@ impl PluginRuntime {
     /// The host if one was created; never creates one (for status display).
     pub fn existing_host(&self, plugin_id: &str) -> Option<Arc<PluginHost>> {
         lock(&self.hosts).get(plugin_id).cloned()
+    }
+
+    /// Tests: serve `plugin_id` from a host built around a fake plugin. Only
+    /// the app's catalog tests (binary crate) call it.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn insert_host(&self, plugin_id: &str, host: Arc<PluginHost>) {
+        lock(&self.hosts).insert(plugin_id.to_owned(), host);
     }
 
     pub fn shutdown(&self) {

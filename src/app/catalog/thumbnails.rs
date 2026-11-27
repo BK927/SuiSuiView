@@ -1,0 +1,169 @@
+//! Catalog thumbnails: one background thread fetches them through
+//! `catalog/readThumbnail` and decodes them; the UI thread only uploads the
+//! decoded image and keeps a bounded texture cache.
+//!
+//! Thumbnails of a content-warning plugin are not even requested until the
+//! user shows them.
+
+use crate::core::plugin::catalog::read_thumbnail;
+use crate::core::plugin::runtime;
+use crate::core::worker::{prepare_image_with_options, DecodeOptions};
+use crossbeam_channel::{unbounded, Receiver, Sender};
+use egui::{ColorImage, TextureHandle, TextureOptions};
+use lru::LruCache;
+use std::collections::HashSet;
+use std::num::NonZeroUsize;
+
+/// Decode size; about twice the drawn box, for high-DPI displays.
+const THUMBNAIL_LONG_EDGE: u32 = 192;
+const TEXTURE_CACHE_LIMIT: usize = 200;
+/// Requests outstanding at once, so a fast scroll does not queue hundreds.
+const MAX_IN_FLIGHT: usize = 16;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct ThumbnailKey {
+    pub(super) plugin_id: String,
+    pub(super) thumbnail: String,
+}
+
+pub(super) enum Thumbnail<'a> {
+    Ready(&'a TextureHandle),
+    Loading,
+    Failed,
+}
+
+struct Request {
+    key: ThumbnailKey,
+    decode: DecodeOptions,
+    ctx: egui::Context,
+}
+
+type Outcome = (ThumbnailKey, Result<ColorImage, String>);
+
+enum Entry {
+    Ready(TextureHandle),
+    Failed,
+}
+
+pub(super) struct ThumbnailCache {
+    entries: LruCache<ThumbnailKey, Entry>,
+    in_flight: HashSet<ThumbnailKey>,
+    requests: Option<Sender<Request>>,
+    outcomes: Option<Receiver<Outcome>>,
+}
+
+impl Default for ThumbnailCache {
+    fn default() -> Self {
+        Self {
+            entries: LruCache::new(NonZeroUsize::new(TEXTURE_CACHE_LIMIT).expect("nonzero")),
+            in_flight: HashSet::new(),
+            requests: None,
+            outcomes: None,
+        }
+    }
+}
+
+impl ThumbnailCache {
+    /// The thumbnail for `key`, requesting it when it is neither cached nor
+    /// in flight.
+    pub(super) fn get(
+        &mut self,
+        ctx: &egui::Context,
+        key: &ThumbnailKey,
+        decode: DecodeOptions,
+    ) -> Thumbnail<'_> {
+        if self.entries.contains(key) {
+            return match self.entries.get(key) {
+                Some(Entry::Ready(texture)) => Thumbnail::Ready(texture),
+                _ => Thumbnail::Failed,
+            };
+        }
+        if !self.in_flight.contains(key) && self.in_flight.len() < MAX_IN_FLIGHT {
+            self.request(ctx, key.clone(), decode);
+        }
+        Thumbnail::Loading
+    }
+
+    /// Upload decoded thumbnails that arrived since the last frame.
+    pub(super) fn poll(&mut self, ctx: &egui::Context) {
+        let Some(outcomes) = self.outcomes.as_ref() else {
+            return;
+        };
+        let arrived: Vec<Outcome> = outcomes.try_iter().collect();
+        for (key, result) in arrived {
+            self.in_flight.remove(&key);
+            let entry = match result {
+                Ok(image) => {
+                    let name = format!("catalog-thumbnail-{}-{}", key.plugin_id, key.thumbnail);
+                    Entry::Ready(ctx.load_texture(name, image, TextureOptions::LINEAR))
+                }
+                Err(_) => Entry::Failed,
+            };
+            self.entries.put(key, entry);
+        }
+    }
+
+    /// Forget failures so a retry fetches again; cached images stay.
+    pub(super) fn forget_failures(&mut self) {
+        let failed: Vec<ThumbnailKey> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| matches!(entry, Entry::Failed))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in failed {
+            self.entries.pop(&key);
+        }
+    }
+
+    fn request(&mut self, ctx: &egui::Context, key: ThumbnailKey, decode: DecodeOptions) {
+        if self.requests.is_none() && !self.start_worker() {
+            self.entries.put(key, Entry::Failed);
+            return;
+        }
+        let request = Request {
+            key: key.clone(),
+            decode,
+            ctx: ctx.clone(),
+        };
+        let sent = self
+            .requests
+            .as_ref()
+            .is_some_and(|requests| requests.send(request).is_ok());
+        if sent {
+            self.in_flight.insert(key);
+        } else {
+            self.entries.put(key, Entry::Failed);
+        }
+    }
+
+    fn start_worker(&mut self) -> bool {
+        let (request_tx, request_rx) = unbounded::<Request>();
+        let (outcome_tx, outcome_rx) = unbounded::<Outcome>();
+        let spawned = std::thread::Builder::new()
+            .name("suisuiview-catalog-thumbnails".to_owned())
+            .spawn(move || {
+                // Ends when the cache (and with it the sender) is dropped.
+                for request in request_rx {
+                    let result = load(&request.key, request.decode);
+                    let _ = outcome_tx.send((request.key, result));
+                    request.ctx.request_repaint();
+                }
+            });
+        if spawned.is_err() {
+            return false;
+        }
+        self.requests = Some(request_tx);
+        self.outcomes = Some(outcome_rx);
+        true
+    }
+}
+
+fn load(key: &ThumbnailKey, decode: DecodeOptions) -> Result<ColorImage, String> {
+    let host = runtime::current()
+        .and_then(|runtime| runtime.host(&key.plugin_id))
+        .ok_or("plugin is not enabled")?;
+    let attachment = read_thumbnail(&host, &key.thumbnail).map_err(|error| error.to_string())?;
+    let page = prepare_image_with_options(&attachment.bytes, THUMBNAIL_LONG_EDGE, decode)?;
+    Ok(page.color_image())
+}

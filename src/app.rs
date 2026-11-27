@@ -25,6 +25,7 @@ mod adjacent_seed;
 mod adjustments;
 mod background_job;
 mod cache;
+mod catalog;
 mod commands;
 mod context_menu;
 mod debug_compare;
@@ -338,6 +339,7 @@ pub struct SuiSuiViewApp {
     open_to_first_visible_trace: Option<perf::OpenToFirstVisibleTrace>,
     #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
     auto_page_turn_driver: Option<perf::AutoPageTurnDriver>,
+    catalog: catalog::CatalogPanel,
     bookmark_popover_open: bool,
     bookmark_popover_pos: Pos2,
     bookmark_popover_anchor: Option<Rect>,
@@ -519,6 +521,7 @@ impl SuiSuiViewApp {
             open_to_first_visible_trace: None,
             #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
             auto_page_turn_driver: perf::AutoPageTurnDriver::from_env(),
+            catalog: catalog::CatalogPanel::default(),
             bookmark_popover_open: false,
             bookmark_popover_pos: Pos2::new(900.0, 72.0),
             bookmark_popover_anchor: None,

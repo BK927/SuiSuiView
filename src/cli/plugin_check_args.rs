@@ -1,47 +1,64 @@
-//! `--plugin-check <plugin-dir> [--open <source-id> <locator>] [--pages <count>]`
+//! `--plugin-check <plugin-dir> [--open <source-id> <locator>] [--pages <count>]
+//! [--catalog <catalog-id>]`
 //!
 //! Validates a plugin folder, runs the handshake, and optionally opens one
-//! book and reads its first pages. Pages are reported by size and detected
-//! format only; their contents are never printed or saved.
+//! book (reading its first pages and asking for its neighbours) and lists the
+//! first page of a catalog. Pages and thumbnails are reported by size and
+//! detected format only; their contents are never printed or saved.
 
 use super::{CliCommand, CliError};
 use crate::core::decoder_backend::detect_format;
+use crate::core::plugin::catalog;
 use crate::core::plugin::host::{HostConfig, PluginHost};
 use crate::core::plugin::locator::RemoteBookLocation;
 use crate::core::plugin::manifest::{PluginManifest, SourceKind};
 use crate::core::plugin::protocol::InitializeParams;
 use crate::core::plugin::registry::{load_plugin_dir, InstalledPlugin};
 use crate::core::plugin::runtime;
-use crate::core::source::plugin::PluginBookSource;
+use crate::core::source::plugin::{adjacent_locator, PluginBookSource};
 use crate::core::source::BookSource;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
 const DEFAULT_PAGES: usize = 1;
+/// Catalog items printed by title; the rest are counted.
+const LISTED_ITEMS: usize = 5;
+
+#[derive(Debug, Clone, Default)]
+pub struct PluginCheckOptions {
+    open: Option<(String, String)>,
+    pages: usize,
+    catalog: Option<String>,
+}
 
 pub(super) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<CliCommand, CliError> {
     let dir = args
         .next()
         .map(PathBuf::from)
         .ok_or_else(|| CliError::new("--plugin-check needs a plugin folder"))?;
-    let mut open = None;
-    let mut pages = DEFAULT_PAGES;
+    let mut options = PluginCheckOptions {
+        pages: DEFAULT_PAGES,
+        ..PluginCheckOptions::default()
+    };
+    let text = |args: &mut dyn Iterator<Item = OsString>| {
+        args.next().and_then(|value| value.into_string().ok())
+    };
     while let Some(arg) = args.next() {
         if arg == "--open" {
-            let source = args.next().and_then(|value| value.into_string().ok());
-            let locator = args.next().and_then(|value| value.into_string().ok());
-            let (Some(source), Some(locator)) = (source, locator) else {
+            let (Some(source), Some(locator)) = (text(&mut args), text(&mut args)) else {
                 return Err(CliError::new("--open needs <source-id> <locator>"));
             };
-            open = Some((source, locator));
+            options.open = Some((source, locator));
         } else if arg == "--pages" {
-            pages = args
-                .next()
-                .and_then(|value| value.into_string().ok())
+            options.pages = text(&mut args)
                 .and_then(|value| value.parse().ok())
                 .ok_or_else(|| CliError::new("--pages needs a count"))?;
+        } else if arg == "--catalog" {
+            options.catalog =
+                Some(text(&mut args).ok_or_else(|| CliError::new("--catalog needs a catalog id"))?);
         } else {
             return Err(CliError::new(format!(
                 "unknown --plugin-check option: {}",
@@ -49,14 +66,10 @@ pub(super) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<CliComma
             )));
         }
     }
-    Ok(CliCommand::PluginCheck { dir, open, pages })
+    Ok(CliCommand::PluginCheck { dir, options })
 }
 
-pub(super) fn run(
-    dir: &std::path::Path,
-    open: Option<(String, String)>,
-    pages: usize,
-) -> Result<(), String> {
+pub(super) fn run(dir: &std::path::Path, options: PluginCheckOptions) -> Result<(), String> {
     let plugin = load_plugin_dir(dir).map_err(|reason| format!("plugin did not load: {reason}"))?;
     print_manifest(&plugin.manifest);
     let params = InitializeParams::new(
@@ -69,7 +82,7 @@ pub(super) fn run(
         params,
         HostConfig::default(),
     ));
-    let result = check(&host, &plugin, open, pages);
+    let result = check(&host, &plugin, options);
     host.shutdown();
     let stderr = host.stderr_tail();
     if !stderr.is_empty() {
@@ -81,8 +94,7 @@ pub(super) fn run(
 fn check(
     host: &Arc<PluginHost>,
     plugin: &InstalledPlugin,
-    open: Option<(String, String)>,
-    pages: usize,
+    options: PluginCheckOptions,
 ) -> Result<(), String> {
     let manifest = &plugin.manifest;
     let started = Instant::now();
@@ -99,43 +111,75 @@ fn check(
         handshake.capabilities.prefetch,
         handshake.capabilities.thumbnails,
     );
-    for source in &manifest.contributes.sources {
-        if !handshake.capabilities.sources.contains(&source.id) {
-            println!(
-                "warning: manifest source {:?} is not in the handshake capabilities",
-                source.id
-            );
-        }
-    }
-    for source in &handshake.capabilities.sources {
-        if manifest.source(source).is_none() {
-            println!("warning: handshake source {source:?} is not declared in plugin.json");
-        }
-    }
+    let declared_sources: Vec<&str> = manifest
+        .contributes
+        .sources
+        .iter()
+        .map(|source| source.id.as_str())
+        .collect();
+    let declared_catalogs: Vec<&str> = manifest
+        .contributes
+        .catalogs
+        .iter()
+        .map(|catalog| catalog.id.as_str())
+        .collect();
+    warn_mismatch("source", &declared_sources, &handshake.capabilities.sources);
+    warn_mismatch(
+        "catalog",
+        &declared_catalogs,
+        &handshake.capabilities.catalogs,
+    );
 
-    let Some((source_id, locator)) = open else {
-        return Ok(());
-    };
-    let source = manifest
-        .source(&source_id)
+    if let Some((source_id, locator)) = &options.open {
+        check_book(host, plugin, source_id, locator, options.pages)?;
+    }
+    if let Some(catalog_id) = &options.catalog {
+        check_catalog(host, manifest, catalog_id)?;
+    }
+    Ok(())
+}
+
+fn warn_mismatch(kind: &str, declared: &[&str], reported: &[String]) {
+    for id in declared {
+        if !reported.iter().any(|reported| reported == id) {
+            println!("warning: {kind} {id:?} in plugin.json is not in the handshake capabilities");
+        }
+    }
+    for id in reported {
+        if !declared.contains(&id.as_str()) {
+            println!("warning: handshake {kind} {id:?} is not declared in plugin.json");
+        }
+    }
+}
+
+fn check_book(
+    host: &Arc<PluginHost>,
+    plugin: &InstalledPlugin,
+    source_id: &str,
+    locator: &str,
+    pages: usize,
+) -> Result<(), String> {
+    let source = plugin
+        .manifest
+        .source(source_id)
         .ok_or_else(|| format!("plugin.json declares no source {source_id:?}"))?;
     let (locator, path) = match source.kind() {
         SourceKind::FileBacked => {
-            let path = std::path::absolute(&locator).map_err(|error| error.to_string())?;
+            let path = std::path::absolute(locator).map_err(|error| error.to_string())?;
             (path.to_string_lossy().into_owned(), path)
         }
         SourceKind::Remote => {
             let path = RemoteBookLocation {
                 plugin_id: plugin.id().to_owned(),
-                source_id: source_id.clone(),
-                locator: locator.clone(),
+                source_id: source_id.to_owned(),
+                locator: locator.to_owned(),
             }
             .to_path();
-            (locator, path)
+            (locator.to_owned(), path)
         }
     };
     let started = Instant::now();
-    let book = PluginBookSource::open(Arc::clone(host), plugin.id(), &source_id, &locator, path)
+    let book = PluginBookSource::open(Arc::clone(host), plugin.id(), source_id, &locator, path)
         .map_err(|error| format!("source/open failed: {error}"))?;
     println!(
         "open ok in {} ms: {} pages, book id {}",
@@ -148,18 +192,86 @@ fn check(
         let bytes = book
             .read_page(index)
             .map_err(|error| format!("source/readPage {index} failed: {error}"))?;
-        let format = detect_format(&bytes).map_or_else(
-            || "unrecognized format".to_owned(),
-            |format| format!("{format:?}"),
-        );
         println!(
-            "page {index} {}: {} bytes, {format}, {} ms",
+            "page {index} {}: {}, {} ms",
             book.page_name(index).unwrap_or_default(),
-            bytes.len(),
+            describe_bytes(&bytes),
             started.elapsed().as_millis()
         );
     }
+    if source.kind() == SourceKind::Remote {
+        for (label, direction) in [("previous", -1), ("next", 1)] {
+            let neighbour = adjacent_locator(host, source_id, &locator, direction);
+            println!("{label} book: {}", neighbour.as_deref().unwrap_or("(none)"));
+        }
+    }
     Ok(())
+}
+
+fn check_catalog(
+    host: &PluginHost,
+    manifest: &PluginManifest,
+    catalog_id: &str,
+) -> Result<(), String> {
+    if !manifest
+        .contributes
+        .catalogs
+        .iter()
+        .any(|catalog| catalog.id == catalog_id)
+    {
+        return Err(format!("plugin.json declares no catalog {catalog_id:?}"));
+    }
+    let started = Instant::now();
+    let description = catalog::describe(host, catalog_id)
+        .map_err(|error| format!("catalog/describe failed: {error}"))?;
+    println!(
+        "describe ok in {} ms: {} filter groups",
+        started.elapsed().as_millis(),
+        description.filters.len()
+    );
+    for group in &description.filters {
+        let options: Vec<&str> = group
+            .options
+            .iter()
+            .map(|option| option.id.as_str())
+            .collect();
+        println!(
+            "  filter {:?}: {options:?}, default {:?}",
+            group.id, group.default
+        );
+    }
+    let filters: BTreeMap<String, String> = description.default_filters();
+    let started = Instant::now();
+    let page = catalog::list(host, catalog_id, &filters, None)
+        .map_err(|error| format!("catalog/list failed: {error}"))?;
+    println!(
+        "list ok in {} ms: {} items, more pages: {}",
+        started.elapsed().as_millis(),
+        page.items.len(),
+        page.next_cursor.is_some()
+    );
+    for item in page.items.iter().take(LISTED_ITEMS) {
+        println!("  {} -> {}", item.title, item.locator);
+    }
+    if let Some(thumbnail) = page.items.iter().find_map(|item| item.thumbnail.as_deref()) {
+        let started = Instant::now();
+        let attachment = catalog::read_thumbnail(host, thumbnail)
+            .map_err(|error| format!("catalog/readThumbnail failed: {error}"))?;
+        println!(
+            "thumbnail ok in {} ms: {}",
+            started.elapsed().as_millis(),
+            describe_bytes(&attachment.bytes)
+        );
+    }
+    Ok(())
+}
+
+fn describe_bytes(bytes: &[u8]) -> String {
+    let format = detect_format(bytes).map_or_else(
+        || "unrecognized format".to_owned(),
+        |format| format!("{format:?}"),
+    );
+    format!("{} bytes, {format}", bytes.len())
 }
 
 fn print_manifest(manifest: &PluginManifest) {
@@ -187,7 +299,7 @@ fn print_manifest(manifest: &PluginManifest) {
     }
     let permissions = &manifest.permissions;
     println!(
-        "  declared permissions: network {:?}, filesystem {:?}, spawn {:?}",
-        permissions.network, permissions.filesystem, permissions.spawn
+        "  declared permissions: network {:?}, filesystem {:?}, spawn {:?}, content warning {}",
+        permissions.network, permissions.filesystem, permissions.spawn, manifest.content_warning
     );
 }

@@ -12,7 +12,12 @@ enum SiblingAnchor {
     Gap(usize),
 }
 
+/// Blocks on the filesystem, or on the plugin for a remote book; called only
+/// from the source task.
 pub(in crate::app) fn sibling_book_path(current: &Path, direction: isize) -> Option<PathBuf> {
+    if crate::core::plugin::locator::is_virtual_book_path(current) {
+        return crate::core::source::plugin::adjacent_remote_book(current, direction);
+    }
     let entries = sibling_book_entries(current)?;
     match sibling_book_anchor(&entries, current)? {
         SiblingAnchor::Present(index) => {

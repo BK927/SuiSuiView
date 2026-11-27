@@ -1,5 +1,9 @@
+//! Plugin tests. `fake` and `catalog::fake_host` are crate-visible so app
+//! tests (the catalog window) can drive a fake plugin too.
+
 mod book_source;
-mod fake;
+pub(crate) mod catalog;
+pub(crate) mod fake;
 mod framing;
 mod host;
 mod locator;
@@ -24,7 +28,7 @@ fn wait_for(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
     }
 }
 
-fn temp_test_dir(name: &str) -> std::path::PathBuf {
+pub(crate) fn temp_test_dir(name: &str) -> std::path::PathBuf {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
