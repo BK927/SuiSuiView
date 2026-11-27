@@ -1,9 +1,12 @@
+mod book_source;
 mod fake;
 mod framing;
 mod host;
+mod locator;
 mod manifest;
 mod process;
 mod registry;
+mod runtime;
 
 use std::time::{Duration, Instant};
 

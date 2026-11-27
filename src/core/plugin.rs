@@ -3,17 +3,22 @@
 //! A plugin is a separate executable that speaks JSON-RPC 2.0 over its
 //! stdin/stdout. This module owns the parts that do not depend on what a
 //! plugin contributes: manifests and discovery (`manifest`, `registry`), the
-//! wire format (`protocol`), and the process host (`host`, `connection`,
-//! `transport`). Sources and catalogs build on top of it.
+//! wire format (`protocol`), the process host (`host`, `connection`,
+//! `transport`), the process-wide plugin state (`runtime`) and virtual paths
+//! for remote books (`locator`). `core::source::plugin` builds the
+//! `BookSource` on top of it.
 //!
-//! No call in this module may run on the UI thread: requests block until the
-//! plugin answers or the deadline passes.
+//! Requests block until the plugin answers or the deadline passes, so they
+//! never run on the UI thread; status queries and `runtime::current` are
+//! UI-safe.
 
 mod connection;
 pub mod host;
+pub mod locator;
 pub mod manifest;
 pub mod protocol;
 pub mod registry;
+pub mod runtime;
 pub mod transport;
 
 #[cfg(test)]

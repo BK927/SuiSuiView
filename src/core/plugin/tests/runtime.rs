@@ -1,0 +1,169 @@
+use super::temp_test_dir;
+use crate::core::i18n::Language;
+use crate::core::plugin::registry::PluginRegistry;
+use crate::core::plugin::runtime::{image_media_types, load_settings, PluginRuntime};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+fn install(root: &Path, manifest: Value) {
+    let dir = root.join(manifest["id"].as_str().unwrap());
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+    fs::write(dir.join("plugin.exe"), b"").unwrap();
+}
+
+fn manifest(id: &str, version: &str, sources: Value) -> Value {
+    json!({
+        "id": id, "name": id, "version": version, "protocol": "1",
+        "command": "plugin.exe", "contributes": { "sources": sources }
+    })
+}
+
+fn fixture(name: &str) -> (std::path::PathBuf, PluginRegistry) {
+    let root = temp_test_dir(name);
+    install(
+        &root,
+        manifest(
+            "synth",
+            "1.0.0",
+            json!([
+                { "id": "file", "extensions": ["synthbook"] },
+                { "id": "web", "scheme": "synth" }
+            ]),
+        ),
+    );
+    install(
+        &root,
+        manifest(
+            "other",
+            "1.0.0",
+            json!([{ "id": "x", "extensions": ["otherbook"] }]),
+        ),
+    );
+    let registry = PluginRegistry::scan(&root);
+    assert_eq!(registry.plugins().len(), 2, "{:?}", registry.problems());
+    (root, registry)
+}
+
+fn enabled(ids: &[&str]) -> BTreeSet<String> {
+    ids.iter().map(|id| (*id).to_owned()).collect()
+}
+
+#[test]
+fn only_enabled_plugins_claim_files_and_remote_sources() {
+    let (root, registry) = fixture("runtime-claims");
+    let off = PluginRuntime::with_registry(Some(registry.clone()), enabled(&[]), Language::EnUs);
+    assert!(off
+        .file_source_for_path(Path::new("C:/books/a.synthbook"))
+        .is_none());
+    assert!(off.remote_source("synth", "web").is_none());
+    assert!(off.host("synth").is_none());
+
+    let on = PluginRuntime::with_registry(Some(registry), enabled(&["synth"]), Language::EnUs);
+    let (plugin, source) = on
+        .file_source_for_path(Path::new("C:/books/a.SYNTHBOOK"))
+        .unwrap();
+    assert_eq!((plugin.id(), source.id.as_str()), ("synth", "file"));
+    assert!(on
+        .file_source_for_path(Path::new("C:/books/a.otherbook"))
+        .is_none());
+    assert!(on.remote_source("synth", "web").is_some());
+    // A file-backed source is not a remote source and vice versa.
+    assert!(on.remote_source("synth", "file").is_none());
+
+    assert!(on.existing_host("synth").is_none());
+    let host = on.host("synth").unwrap();
+    assert!(Arc::ptr_eq(&host, &on.host("synth").unwrap()));
+    assert!(on.existing_host("synth").is_some());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_unscanned_runtime_claims_nothing() {
+    let runtime = PluginRuntime::unscanned(Language::EnUs);
+    assert!(!runtime.is_scanned());
+    assert!(runtime
+        .file_source_for_path(Path::new("a.synthbook"))
+        .is_none());
+}
+
+#[test]
+fn a_successor_keeps_hosts_that_stay_valid_and_retires_the_rest() {
+    let (root, registry) = fixture("runtime-successor");
+    let first =
+        PluginRuntime::with_registry(Some(registry), enabled(&["synth", "other"]), Language::EnUs);
+    let synth = first.host("synth").unwrap();
+    let other = first.host("other").unwrap();
+
+    let (second, retired) = first.successor(None, enabled(&["synth"]), Language::EnUs);
+    assert!(Arc::ptr_eq(&second.existing_host("synth").unwrap(), &synth));
+    assert!(second.existing_host("other").is_none());
+    assert_eq!(retired.len(), 1);
+    assert!(Arc::ptr_eq(&retired[0], &other));
+
+    // A changed manifest or locale restarts the plugin with the new values.
+    install(
+        &root,
+        manifest(
+            "synth",
+            "1.1.0",
+            json!([{ "id": "file", "extensions": ["synthbook"] }]),
+        ),
+    );
+    let (third, retired) = second.successor(
+        Some(PluginRegistry::scan(&root)),
+        enabled(&["synth"]),
+        Language::EnUs,
+    );
+    assert!(third.existing_host("synth").is_none());
+    assert_eq!(retired.len(), 1);
+
+    let _host = third.host("synth").unwrap();
+    let (_, retired) = third.successor(None, enabled(&["synth"]), Language::KoKr);
+    assert_eq!(retired.len(), 1);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn stored_settings_are_checked_against_the_schema() {
+    let root = temp_test_dir("runtime-settings");
+    let mut plugin = manifest(
+        "synth",
+        "1.0.0",
+        json!([{ "id": "file", "extensions": ["synthbook"] }]),
+    );
+    plugin["contributes"]["settings"] = json!([
+        { "key": "variant", "type": "enum", "title": "Variant",
+          "options": [{ "value": "a", "title": "A" }, { "value": "b", "title": "B" }], "default": "a" },
+        { "key": "pages", "type": "number", "title": "Pages", "min": 0, "max": 8, "default": 4 },
+        { "key": "token", "type": "string", "title": "Token" },
+        { "key": "blur", "type": "bool", "title": "Blur" }
+    ]);
+    install(&root, plugin);
+    fs::write(
+        root.join("synth").join("settings.json"),
+        json!({ "variant": "b", "pages": 99, "token": "t", "unknown": 1 }).to_string(),
+    )
+    .unwrap();
+    let registry = PluginRegistry::scan(&root);
+    let values = load_settings(registry.get("synth").unwrap());
+    assert_eq!(
+        Value::Object(values),
+        json!({ "variant": "b", "pages": 4, "token": "t" })
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn advertised_media_types_are_decodable_formats() {
+    let types = image_media_types();
+    for expected in ["image/jpeg", "image/png", "image/webp", "image/gif"] {
+        assert!(
+            types.iter().any(|media_type| media_type == expected),
+            "{expected}"
+        );
+    }
+}

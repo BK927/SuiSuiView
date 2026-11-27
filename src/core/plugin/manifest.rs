@@ -389,7 +389,7 @@ fn validate_settings(settings: &[SettingSpec]) -> Result<(), ManifestError> {
             }
         }
         if let Some(default) = &setting.default {
-            if !default_matches(setting, default) {
+            if !setting.accepts(default) {
                 return invalid(format!("setting {key:?} has a default of the wrong type"));
             }
         }
@@ -397,17 +397,19 @@ fn validate_settings(settings: &[SettingSpec]) -> Result<(), ManifestError> {
     Ok(())
 }
 
-fn default_matches(setting: &SettingSpec, default: &Value) -> bool {
-    match setting.kind {
-        SettingKind::String | SettingKind::Path => default.is_string(),
-        SettingKind::Bool => default.is_boolean(),
-        SettingKind::Number => default.as_f64().is_some_and(|number| {
-            setting.min.is_none_or(|min| number >= min)
-                && setting.max.is_none_or(|max| number <= max)
-        }),
-        SettingKind::Enum => default
-            .as_str()
-            .is_some_and(|value| setting.options.iter().any(|option| option.value == value)),
+impl SettingSpec {
+    /// Whether `value` has this setting's type and lies within its bounds.
+    pub fn accepts(&self, value: &Value) -> bool {
+        match self.kind {
+            SettingKind::String | SettingKind::Path => value.is_string(),
+            SettingKind::Bool => value.is_boolean(),
+            SettingKind::Number => value.as_f64().is_some_and(|number| {
+                self.min.is_none_or(|min| number >= min) && self.max.is_none_or(|max| number <= max)
+            }),
+            SettingKind::Enum => value
+                .as_str()
+                .is_some_and(|value| self.options.iter().any(|option| option.value == value)),
+        }
     }
 }
 

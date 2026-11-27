@@ -1,7 +1,7 @@
 use super::ui::{dialog, icons, theme};
 use super::{
-    gpu_paint, platform, settings_input, settings_performance, settings_rendering, settings_view,
-    SuiSuiViewApp,
+    gpu_paint, platform, settings_input, settings_performance, settings_plugins,
+    settings_rendering, settings_view, SuiSuiViewApp,
 };
 use crate::core::i18n::I18n;
 use crate::core::state::{AppSettings, GpuEffectMode, Language, RendererMode, WgpuUpscaleMethod};
@@ -17,6 +17,7 @@ pub(super) enum SettingsSection {
     Performance,
     Keyboard,
     Mouse,
+    Plugins,
     // File associations and Windows default-app registration only exist on
     // Windows, so the whole section is compiled out elsewhere.
     #[cfg(target_os = "windows")]
@@ -25,6 +26,18 @@ pub(super) enum SettingsSection {
 
 impl SettingsSection {
     #[cfg(target_os = "windows")]
+    const ALL: [Self; 9] = [
+        Self::General,
+        Self::View,
+        Self::Reading,
+        Self::Rendering,
+        Self::Performance,
+        Self::Keyboard,
+        Self::Mouse,
+        Self::Plugins,
+        Self::FileAssociations,
+    ];
+    #[cfg(not(target_os = "windows"))]
     const ALL: [Self; 8] = [
         Self::General,
         Self::View,
@@ -33,17 +46,7 @@ impl SettingsSection {
         Self::Performance,
         Self::Keyboard,
         Self::Mouse,
-        Self::FileAssociations,
-    ];
-    #[cfg(not(target_os = "windows"))]
-    const ALL: [Self; 7] = [
-        Self::General,
-        Self::View,
-        Self::Reading,
-        Self::Rendering,
-        Self::Performance,
-        Self::Keyboard,
-        Self::Mouse,
+        Self::Plugins,
     ];
 
     fn label(self, i18n: I18n) -> String {
@@ -55,6 +58,7 @@ impl SettingsSection {
             Self::Performance => i18n.text("settings.section.performance"),
             Self::Keyboard => i18n.text("settings.section.keyboard"),
             Self::Mouse => i18n.text("settings.section.mouse"),
+            Self::Plugins => i18n.text("settings.section.plugins"),
             #[cfg(target_os = "windows")]
             Self::FileAssociations => i18n.text("settings.section.file_associations"),
         }
@@ -69,6 +73,7 @@ impl SettingsSection {
             Self::Performance => i18n.text("settings.section.performance.desc"),
             Self::Keyboard => i18n.text("settings.section.keyboard.desc"),
             Self::Mouse => i18n.text("settings.section.mouse.desc"),
+            Self::Plugins => i18n.text("settings.section.plugins.desc"),
             #[cfg(target_os = "windows")]
             Self::FileAssociations => i18n.text("settings.section.file_associations.desc"),
         }
@@ -83,6 +88,7 @@ impl SettingsSection {
             Self::Performance => (icons::LOCK_OPEN, icons::IconStyle::Regular),
             Self::Keyboard => (icons::KEYBOARD, icons::IconStyle::Regular),
             Self::Mouse => (icons::CURSOR_CLICK, icons::IconStyle::Regular),
+            Self::Plugins => (icons::WAND, icons::IconStyle::Regular),
             #[cfg(target_os = "windows")]
             Self::FileAssociations => (icons::DOCUMENT, icons::IconStyle::Regular),
         }
@@ -234,6 +240,14 @@ impl SuiSuiViewApp {
                                     }
                                     SettingsSection::Mouse => {
                                         settings_input::show_mouse_settings(
+                                            ui,
+                                            &mut draft,
+                                            &mut changed,
+                                            i18n,
+                                        );
+                                    }
+                                    SettingsSection::Plugins => {
+                                        settings_plugins::show_plugin_settings(
                                             ui,
                                             &mut draft,
                                             &mut changed,
@@ -417,6 +431,10 @@ impl SuiSuiViewApp {
             self.set_debug_compare_enabled(false);
         }
         self.refresh_single_instance_listener();
+        crate::core::plugin::runtime::update_settings(
+            &self.settings.enabled_plugins,
+            self.settings.language,
+        );
         // `update_settings` writes `state.json` itself, but a book record may still
         // be buffered behind the shared debounce timer; flush rather than discard.
         self.flush_deferred_state_save();

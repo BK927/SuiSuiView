@@ -110,7 +110,12 @@ fn sibling_book_entries(current: &Path) -> Option<Vec<PathBuf>> {
     let mut entries = fs::read_dir(parent)
         .ok()?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| matches!(classify_path(path), SourceKind::Folder | SourceKind::ZipCbz))
+        .filter(|path| {
+            matches!(
+                classify_path(path),
+                SourceKind::Folder | SourceKind::ZipCbz | SourceKind::PluginFile
+            )
+        })
         .collect::<Vec<_>>();
     entries.sort_by(|left, right| {
         let left_name = left

@@ -72,6 +72,31 @@ pub enum ProblemReason {
     },
 }
 
+impl std::fmt::Display for ProblemReason {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreadable(detail) => {
+                write!(formatter, "{MANIFEST_FILE_NAME} unreadable: {detail}")
+            }
+            Self::Manifest(error) => write!(formatter, "{error}"),
+            Self::IdMismatch { id } => write!(formatter, "id {id:?} differs from the folder name"),
+            Self::MissingCommand => formatter.write_str("the plugin command file is missing"),
+            Self::Conflict { claim, owner } => {
+                write!(formatter, "{claim} already belongs to {owner}")
+            }
+        }
+    }
+}
+
+/// Load one plugin folder the way `scan` does, without claim checks.
+pub fn load_plugin_dir(dir: &Path) -> Result<InstalledPlugin, ProblemReason> {
+    let dir_name = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    load_plugin(&dir_name, dir)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PluginRegistry {
     plugins: Vec<InstalledPlugin>,

@@ -227,7 +227,9 @@ impl SuiSuiViewApp {
 
     pub(in crate::app) fn edge_page_action_for_current_book(&self) -> EdgePageAction {
         match self.open_origin {
-            Some(OpenOrigin::ZipCbz) => self.settings.archive_edge_page_action,
+            Some(OpenOrigin::ZipCbz | OpenOrigin::PluginFile | OpenOrigin::PluginRemote) => {
+                self.settings.archive_edge_page_action
+            }
             Some(OpenOrigin::Folder | OpenOrigin::SingleImage) => {
                 self.settings.image_edge_page_action
             }

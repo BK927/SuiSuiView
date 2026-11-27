@@ -35,6 +35,11 @@ pub(in crate::app) enum OpenOrigin {
     Folder,
     ZipCbz,
     SingleImage,
+    /// A real archive-like file opened through a plugin; handled like ZIP.
+    PluginFile,
+    /// A remote plugin book behind a virtual path: no file to reveal,
+    /// delete or list siblings of.
+    PluginRemote,
 }
 
 impl OpenOrigin {
@@ -43,6 +48,8 @@ impl OpenOrigin {
             Self::Folder => "folder",
             Self::ZipCbz => "zip_cbz",
             Self::SingleImage => "single_image",
+            Self::PluginFile => "plugin_file",
+            Self::PluginRemote => "plugin_remote",
         }
     }
 }
@@ -641,6 +648,8 @@ pub(in crate::app) fn open_origin_for_source_kind(kind: SourceKind) -> Option<Op
         SourceKind::Folder => Some(OpenOrigin::Folder),
         SourceKind::ZipCbz => Some(OpenOrigin::ZipCbz),
         SourceKind::SingleImage => Some(OpenOrigin::SingleImage),
+        SourceKind::PluginFile => Some(OpenOrigin::PluginFile),
+        SourceKind::PluginRemote => Some(OpenOrigin::PluginRemote),
         SourceKind::Unsupported | SourceKind::UnsupportedRar => None,
     }
 }

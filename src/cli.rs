@@ -10,6 +10,7 @@ mod artcnn_args;
 mod decoder_bench_args;
 mod gpu_copy_args;
 mod original_region_args;
+mod plugin_check_args;
 mod sr_lab_args;
 mod upscale_method_arg;
 mod upscale_render_args;
@@ -42,6 +43,7 @@ Usage:
   suisuiview-cli --sr-lab-span-gpu-reference <manifest.json> <image> [--sr-lab-long-edge <px>] [--sr-lab-max-long-edge <px>] [--sr-lab-output <png>] [--sr-lab-report <report.json>] [--sr-lab-report-default] [--sr-lab-compare-cpu]
   suisuiview-cli --sr-lab-span-session-bench <manifest.json> <image> [--sr-lab-long-edge <px>] [--sr-lab-max-long-edge <px>] [--sr-lab-warmups <count>] [--sr-lab-iterations <count>] [--sr-lab-report <report.json>] [--sr-lab-report-default]
   suisuiview-cli --sr-lab-span-gpu-tiled-reference <manifest.json> <image> [--sr-lab-long-edge <px>] [--sr-lab-max-long-edge <px>] [--sr-lab-tile-edge <px>] [--sr-lab-output <png>] [--sr-lab-report <report.json>] [--sr-lab-report-default] [--sr-lab-compare-cpu]
+  suisuiview-cli --plugin-check <plugin-dir> [--open <source-id> <locator>] [--pages <count>]
 
 Options:
   -h, --help    Show this help.
@@ -178,6 +180,11 @@ pub enum CliCommand {
         iterations: usize,
         report_path: Option<PathBuf>,
     },
+    PluginCheck {
+        dir: PathBuf,
+        open: Option<(String, String)>,
+        pages: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,6 +289,9 @@ pub fn parse_args(args: Vec<OsString>) -> Result<CliAction, CliError> {
     if first == "--sr-lab-span-session-bench" {
         return sr_lab_args::parse_span_session_bench(args).map(CliAction::Command);
     }
+    if first == "--plugin-check" {
+        return plugin_check_args::parse(args).map(CliAction::Command);
+    }
 
     Err(CliError::new(format!(
         "unknown {CLI_NAME} command: {}",
@@ -316,6 +326,7 @@ fn is_cli_command_arg(arg: &OsString) -> bool {
         || arg == "--sr-lab-span-gpu-reference"
         || arg == "--sr-lab-span-gpu-tiled-reference"
         || arg == "--sr-lab-span-session-bench"
+        || arg == "--plugin-check"
 }
 
 impl CliCommand {
@@ -555,6 +566,7 @@ impl CliCommand {
                 report_path.as_deref(),
             )
             .map_err(|error| format!("SR Lab SPAN GPU session benchmark failed: {error}")),
+            Self::PluginCheck { dir, open, pages } => plugin_check_args::run(&dir, open, pages),
         }
     }
 }

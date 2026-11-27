@@ -376,6 +376,8 @@ fn source_kind_label(kind: SourceKind) -> &'static str {
         SourceKind::Folder => "folder",
         SourceKind::ZipCbz => "zip_cbz",
         SourceKind::SingleImage => "single_image",
+        SourceKind::PluginFile => "plugin_file",
+        SourceKind::PluginRemote => "plugin_remote",
         SourceKind::UnsupportedRar => "unsupported_rar",
         SourceKind::Unsupported => "unsupported",
     }

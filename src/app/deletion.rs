@@ -73,7 +73,7 @@ impl DeleteOpenPlan {
         self.explicit_page.is_none()
             && matches!(
                 classify_path(&self.path),
-                SourceKind::Folder | SourceKind::ZipCbz
+                SourceKind::Folder | SourceKind::ZipCbz | SourceKind::PluginFile
             )
     }
 }
@@ -175,8 +175,10 @@ pub(in crate::app) fn delete_target_for(
     current_page: usize,
 ) -> Option<PathBuf> {
     match origin {
-        OpenOrigin::ZipCbz => Some(source.source_path().to_path_buf()),
+        OpenOrigin::ZipCbz | OpenOrigin::PluginFile => Some(source.source_path().to_path_buf()),
         OpenOrigin::Folder | OpenOrigin::SingleImage => source.page_file_path(current_page),
+        // A remote book has no file of its own to delete.
+        OpenOrigin::PluginRemote => None,
     }
 }
 
@@ -188,9 +190,10 @@ fn delete_after_plan_for(
     let target = delete_target_for(origin, source, current_page)?;
     let restore = restore_plan_for(origin, source, current_page, &target);
     let success = match origin {
-        OpenOrigin::ZipCbz => adjacent_book_after_delete(&target),
+        OpenOrigin::ZipCbz | OpenOrigin::PluginFile => adjacent_book_after_delete(&target),
         OpenOrigin::Folder => folder_after_page_delete(source, current_page),
         OpenOrigin::SingleImage => adjacent_image_after_delete(&target),
+        OpenOrigin::PluginRemote => None,
     };
     Some(DeleteAfterPlan {
         subject: DeleteSubject {
@@ -219,7 +222,7 @@ fn restore_plan_for(
 ) -> DeleteOpenPlan {
     let direction = NavigationDirection::Forward;
     match origin {
-        OpenOrigin::ZipCbz => DeleteOpenPlan {
+        OpenOrigin::ZipCbz | OpenOrigin::PluginFile | OpenOrigin::PluginRemote => DeleteOpenPlan {
             path: source.source_path().to_path_buf(),
             direction,
             explicit_page: Some(current_page),
@@ -260,7 +263,10 @@ fn folder_after_page_delete(
 
 fn adjacent_book_after_delete(target: &Path) -> Option<DeleteOpenPlan> {
     let entries = sorted_sibling_entries(target, |path| {
-        matches!(classify_path(path), SourceKind::Folder | SourceKind::ZipCbz)
+        matches!(
+            classify_path(path),
+            SourceKind::Folder | SourceKind::ZipCbz | SourceKind::PluginFile
+        )
     })?;
     adjacent_entry_after_delete(&entries, target).map(|(path, direction)| DeleteOpenPlan {
         path,

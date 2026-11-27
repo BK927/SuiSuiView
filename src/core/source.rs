@@ -14,6 +14,7 @@ use std::sync::Mutex;
 use zip::ZipArchive;
 
 mod page_identity;
+pub mod plugin;
 mod zip_name;
 use page_identity::next_source_instance_id;
 pub use page_identity::{PageId, PageIdInterner};
@@ -169,6 +170,7 @@ impl PageReadHint {
 pub enum PageReadSourceKind {
     File,
     ZipCbz,
+    Plugin,
     Unknown,
 }
 
@@ -177,6 +179,7 @@ impl PageReadSourceKind {
         match self {
             Self::File => "file",
             Self::ZipCbz => "zip_cbz",
+            Self::Plugin => "plugin",
             Self::Unknown => "unknown",
         }
     }
@@ -244,6 +247,7 @@ pub enum SourceError {
     Unsupported(String),
     NoPages(PathBuf),
     InvalidPage { index: usize, page_count: usize },
+    Plugin(crate::core::plugin::host::PluginError),
 }
 
 impl fmt::Display for SourceError {
@@ -251,6 +255,7 @@ impl fmt::Display for SourceError {
         match self {
             Self::Io(error) => write!(f, "I/O error: {error}"),
             Self::Zip(error) => write!(f, "ZIP error: {error}"),
+            Self::Plugin(error) => write!(f, "{error}"),
             Self::Unsupported(message) => write!(f, "{message}"),
             Self::NoPages(path) => {
                 write!(f, "No supported image pages found in {}", path.display())
@@ -281,6 +286,10 @@ pub enum SourceKind {
     Folder,
     ZipCbz,
     SingleImage,
+    /// A real file whose extension an enabled plugin claims.
+    PluginFile,
+    /// A `suisui-plugin:` virtual path (remote plugin source).
+    PluginRemote,
     UnsupportedRar,
     Unsupported,
 }
@@ -288,6 +297,9 @@ pub enum SourceKind {
 pub fn classify_path(path: &Path) -> SourceKind {
     let _stall_scope =
         crate::core::stall_trace::scope(crate::core::stall_trace::Stage::ClassifyPath);
+    if crate::core::plugin::locator::is_virtual_book_path(path) {
+        return SourceKind::PluginRemote;
+    }
     if path.is_dir() {
         return SourceKind::Folder;
     }
@@ -301,8 +313,18 @@ pub fn classify_path(path: &Path) -> SourceKind {
         return SourceKind::ZipCbz;
     }
 
-    match descriptor_for_extension(extension) {
-        Some(descriptor) if descriptor.is_image_page() => SourceKind::SingleImage,
+    let descriptor = descriptor_for_extension(extension);
+    if descriptor.is_some_and(|descriptor| descriptor.is_image_page()) {
+        return SourceKind::SingleImage;
+    }
+    // Plugins may claim only non-built-in extensions, so image-heavy folders
+    // never reach this lookup.
+    if crate::core::plugin::runtime::current()
+        .is_some_and(|runtime| runtime.file_source_for_path(path).is_some())
+    {
+        return SourceKind::PluginFile;
+    }
+    match descriptor {
         Some(descriptor) if descriptor.policy == FormatPolicy::RestrictedReadOnly => {
             SourceKind::UnsupportedRar
         }
@@ -319,6 +341,8 @@ pub fn open_source_from_path(path: &Path) -> Result<(SharedSource, Option<usize>
         SourceKind::ZipCbz => {
             ZipCbzSource::open(path).map(|source| (Arc::new(source) as SharedSource, None))
         }
+        SourceKind::PluginFile => plugin::open_file_backed(path),
+        SourceKind::PluginRemote => plugin::open_remote(path),
         SourceKind::SingleImage => {
             let metadata = fs::metadata(path)?;
             if !metadata.is_file() {

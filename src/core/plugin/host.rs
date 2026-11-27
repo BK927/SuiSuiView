@@ -182,6 +182,13 @@ impl PluginHost {
         Err(PluginError::Stopped)
     }
 
+    /// Start the plugin if needed and return its handshake.
+    pub fn start(&self) -> Result<InitializeResult, PluginError> {
+        let deadline = Instant::now() + self.config.handshake_timeout;
+        self.connection(deadline)?;
+        self.handshake().ok_or(PluginError::Stopped)
+    }
+
     /// Send a notification to a running plugin. Never starts the plugin and
     /// never blocks; returns false when the notification was not queued.
     pub fn notify(&self, method: &str, params: Value) -> bool {

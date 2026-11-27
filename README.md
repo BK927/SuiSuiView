@@ -209,6 +209,10 @@ that book does not already have a saved reading position.
 | Optional builds only | `.avif` with `native-avif`; PDF-compatible `.ai` first-page preview with `native-ai` and an app-local PDFium library |
 | Not currently supported | `.jxl`, `.svg`, `.svgz`, `.heic`, `.heif`, `.hif`, `.jxr`, `.wdp`, `.hdp`, RAW/DNG camera formats, `.pdf`, `.rar`, `.cbr`, `.7z`, `.cb7`, `.clip`, `.bpg` |
 
+Formats outside the built-in tiers can be opened through a plugin (see
+Plugins below); SuiSuiView itself still bundles no RAR or other restricted
+backend.
+
 PSD shows a flattened composite preview, not layers or Photoshop effects.
 Optional `.ai` support does not add general PDF reading. Some unsupported file
 extensions are recognized to explain why they cannot be opened; installing a
@@ -258,6 +262,9 @@ per-book file.
   information reports the actual decoder and preparation path.
 - File links: on Windows, register SuiSuiView as a Default Apps candidate for
   selected image and comic file types.
+- Plugins: lists the plugins installed in the profile's `plugins` folder, what
+  each one opens and the permissions it declares, and turns them on or off.
+  Installed plugins stay off until you enable them.
 - View, keyboard, and mouse: visible viewer UI, top-bar scaler quick picks,
   customizable keyboard shortcuts, double-click maximize, middle-click
   fullscreen, and wheel behavior.
@@ -270,6 +277,26 @@ PNG row decoding is independent of these display-preparation switches.
 The UI language can be set to system default, Korean, or English. UI text and
 state words such as Default, Off, and Experimental are localized, while
 technical names such as JPEG and ZIP/CBZ stay in English.
+
+## Plugins
+
+A plugin is a separate program that SuiSuiView starts and talks to over its
+standard input and output (JSON-RPC 2.0). It can open file types the app does
+not support itself (for example a RAR reader that wraps your own unrar) or
+books from a remote source. Each plugin lives in its own folder,
+`plugins/<id>/`, next to `state.json`, with a `plugin.json` manifest that names
+its program and declares its sources, settings and permissions.
+
+- Plugins run with your user permissions. Declared permissions are shown in
+  Settings but are not enforced, so install only plugins you trust.
+- A plugin starts when a book first needs it, and stops when you turn it off or
+  quit. A plugin that keeps crashing is turned off for the rest of the session.
+- Plugins cannot take over formats SuiSuiView opens itself, such as ZIP/CBZ or
+  JPEG.
+- SuiSuiView does not download, update or bundle plugins.
+- `suisuiview-cli --plugin-check <plugin-dir> [--open <source-id> <locator>]
+  [--pages <count>]` validates a plugin folder, runs its handshake and
+  optionally opens one book. It reports page sizes and formats only.
 
 ## Comparison And Output Quality
 

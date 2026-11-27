@@ -51,6 +51,7 @@ mod scaler_catalog;
 mod settings;
 mod settings_input;
 mod settings_performance;
+mod settings_plugins;
 mod settings_reading;
 mod settings_rendering;
 mod settings_view;
@@ -844,10 +845,11 @@ impl SuiSuiViewApp {
     fn current_file_manager_target(&self) -> Option<PathBuf> {
         let source = self.source.as_ref()?;
         match self.open_origin? {
-            OpenOrigin::ZipCbz => Some(source.source_path().to_path_buf()),
+            OpenOrigin::ZipCbz | OpenOrigin::PluginFile => Some(source.source_path().to_path_buf()),
             OpenOrigin::Folder | OpenOrigin::SingleImage => {
                 source.page_file_path(self.current_page)
             }
+            OpenOrigin::PluginRemote => None,
         }
     }
 
@@ -1047,8 +1049,18 @@ fn reading_position_page_name_for_open<'a>(
         // Saving the name unconditionally lets automatic resume follow the same
         // file after adoption re-keys the record onto the new fingerprint.
         Some(OpenOrigin::Folder) => source.page_name(page),
-        Some(OpenOrigin::ZipCbz) if remember_archive_page_name => source.page_name(page),
-        Some(OpenOrigin::ZipCbz | OpenOrigin::SingleImage) | None => None,
+        Some(OpenOrigin::ZipCbz | OpenOrigin::PluginFile | OpenOrigin::PluginRemote)
+            if remember_archive_page_name =>
+        {
+            source.page_name(page)
+        }
+        Some(
+            OpenOrigin::ZipCbz
+            | OpenOrigin::PluginFile
+            | OpenOrigin::PluginRemote
+            | OpenOrigin::SingleImage,
+        )
+        | None => None,
     }
 }
 

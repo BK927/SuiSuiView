@@ -460,6 +460,10 @@ pub struct AppSettings {
     /// `adopt_default_bindings_for_new_commands`). Empty on legacy profiles.
     #[serde(default)]
     pub seen_commands: Vec<CommandId>,
+    /// Ids of installed plugins the user enabled (ADR 0006). Installed
+    /// plugins stay off until they appear here.
+    #[serde(default)]
+    pub enabled_plugins: Vec<String>,
 }
 
 impl AppSettings {
@@ -604,6 +608,7 @@ impl Default for AppSettings {
             key_bindings: default_key_bindings(),
             mouse_bindings: default_mouse_bindings(),
             seen_commands: CommandId::ALL.to_vec(),
+            enabled_plugins: Vec::new(),
         }
     }
 }

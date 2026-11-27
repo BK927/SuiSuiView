@@ -173,7 +173,9 @@ impl SuiSuiViewApp {
     pub(in crate::app) fn current_book_reference_path(&self) -> Option<PathBuf> {
         let source = self.source.as_ref()?;
         match self.open_origin? {
-            OpenOrigin::ZipCbz => Some(source.source_path().to_path_buf()),
+            OpenOrigin::ZipCbz | OpenOrigin::PluginFile | OpenOrigin::PluginRemote => {
+                Some(source.source_path().to_path_buf())
+            }
             OpenOrigin::Folder | OpenOrigin::SingleImage => {
                 Some(source.source_path().to_path_buf())
             }

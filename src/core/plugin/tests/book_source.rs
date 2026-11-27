@@ -1,0 +1,206 @@
+use super::fake::{serve, FakeIo, FakeLauncher, FakeStats};
+use super::wait_for;
+use crate::core::plugin::host::{HostConfig, PluginError, PluginHost};
+use crate::core::plugin::protocol::{method, InitializeParams, METHOD_NOT_FOUND};
+use crate::core::source::plugin::{plugin_book_id, PluginBookSource};
+use crate::core::source::{BookSource, PageReadSourceKind, SourceError};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+const LONG: Duration = Duration::from_secs(5);
+
+fn fake_host(behavior: impl Fn(FakeIo) + Send + Sync + 'static) -> (Arc<PluginHost>, FakeStats) {
+    let (launcher, stats) = FakeLauncher::new(behavior);
+    let params = InitializeParams::new("en-US", vec!["image/png".into()], serde_json::Map::new());
+    let config = HostConfig {
+        restart_backoff: Duration::ZERO,
+        ..HostConfig::default()
+    };
+    (
+        Arc::new(PluginHost::new(Box::new(launcher), params, config)),
+        stats,
+    )
+}
+
+/// A three-page book whose page `i` is four bytes of value `i`.
+fn book_plugin(open_result: Value) -> impl Fn(FakeIo) + Send + Sync + 'static {
+    move |io| {
+        let open_result = open_result.clone();
+        serve(io, move |io, message| {
+            let id = &message["id"];
+            match message["method"].as_str() {
+                Some(method::SOURCE_OPEN) => io.reply(id, open_result.clone()),
+                Some(method::SOURCE_READ_PAGE) => {
+                    let index = message["params"]["index"].as_u64().unwrap() as u8;
+                    io.reply_attachment(id, json!({}), "image/png", &[index; 4]);
+                }
+                Some(method::SOURCE_READ_PREFIX) => {
+                    io.reply_error(id, METHOD_NOT_FOUND, "not implemented", Value::Null)
+                }
+                _ => {}
+            }
+        })
+    }
+}
+
+fn three_pages() -> Value {
+    json!({
+        "bookKey": "k1",
+        "stableId": "stable-1",
+        "title": "Synthetic",
+        "pages": [
+            { "name": "001.png", "byteSize": 4 },
+            { "name": "002.png" },
+            { "name": "003.png", "displayName": "third" }
+        ]
+    })
+}
+
+fn open(host: &Arc<PluginHost>) -> Result<PluginBookSource, SourceError> {
+    PluginBookSource::open(
+        Arc::clone(host),
+        "fake",
+        "post",
+        "board/1",
+        PathBuf::from("suisui-plugin:fake/post/board%2F1"),
+    )
+}
+
+#[test]
+fn an_opened_book_exposes_pages_and_reads_their_bytes() {
+    let (host, stats) = fake_host(book_plugin(three_pages()));
+    let book = open(&host).unwrap();
+
+    assert_eq!(book.book_id(), plugin_book_id("fake", "stable-1"));
+    assert_ne!(book.book_id(), plugin_book_id("other", "stable-1"));
+    assert_eq!(book.title(), "Synthetic");
+    assert_eq!(book.page_count(), 3);
+    assert_eq!(book.page_name(0), Some("001.png"));
+    assert_eq!(book.page_display_name(2).as_deref(), Some("third"));
+    assert_eq!(
+        book.page_display_path(2).as_deref(),
+        Some("Synthetic::third")
+    );
+    assert_eq!(book.page_byte_size(0), Some(4));
+    assert_eq!(book.page_byte_size(1), None);
+    assert_eq!(
+        book.page_read_hint(1).unwrap().source_kind,
+        PageReadSourceKind::Plugin
+    );
+    assert_eq!(book.read_page(1).unwrap(), vec![1; 4]);
+    assert!(matches!(
+        book.read_page(3),
+        Err(SourceError::InvalidPage {
+            index: 3,
+            page_count: 3
+        })
+    ));
+
+    let open_request = &stats.received_method(method::SOURCE_OPEN)[0];
+    assert_eq!(
+        open_request["params"],
+        json!({ "sourceId": "post", "locator": "board/1" })
+    );
+    let read_request = &stats.received_method(method::SOURCE_READ_PAGE)[0];
+    assert_eq!(
+        read_request["params"],
+        json!({ "bookKey": "k1", "index": 1, "variant": "original" })
+    );
+}
+
+#[test]
+fn a_missing_read_prefix_falls_back_to_the_whole_page() {
+    let (host, _) = fake_host(book_plugin(three_pages()));
+    let book = open(&host).unwrap();
+    assert_eq!(book.read_page_prefix(2, 2).unwrap(), vec![2, 2]);
+}
+
+#[test]
+fn reads_hint_the_next_pages_and_dropping_the_book_closes_it() {
+    let (host, stats) = fake_host(book_plugin(three_pages()));
+    let book = open(&host).unwrap();
+    book.read_page(0).unwrap();
+    assert!(wait_for(LONG, || !stats
+        .received_method(method::SOURCE_PREFETCH)
+        .is_empty()));
+    let prefetch = &stats.received_method(method::SOURCE_PREFETCH)[0];
+    assert_eq!(
+        prefetch["params"],
+        json!({ "bookKey": "k1", "indices": [1, 2] })
+    );
+
+    // Reading a page that was already hinted sends nothing new.
+    book.read_page(1).unwrap();
+    drop(book);
+    assert!(wait_for(LONG, || !stats
+        .received_method(method::SOURCE_CLOSE)
+        .is_empty()));
+    assert_eq!(stats.received_method(method::SOURCE_PREFETCH).len(), 1);
+    let close = &stats.received_method(method::SOURCE_CLOSE)[0];
+    assert_eq!(close["params"], json!({ "bookKey": "k1" }));
+}
+
+#[test]
+fn invalid_books_are_rejected() {
+    let cases = [
+        (
+            "repeated names",
+            json!({ "bookKey": 1, "stableId": "s", "pages": [{ "name": "a" }, { "name": "a" }] }),
+        ),
+        (
+            "empty name",
+            json!({ "bookKey": 1, "stableId": "s", "pages": [{ "name": "" }] }),
+        ),
+        (
+            "null key",
+            json!({ "bookKey": null, "stableId": "s", "pages": [{ "name": "a" }] }),
+        ),
+        (
+            "blank stable id",
+            json!({ "bookKey": 1, "stableId": " ", "pages": [{ "name": "a" }] }),
+        ),
+        ("no pages field", json!({ "bookKey": 1, "stableId": "s" })),
+    ];
+    for (label, result) in cases {
+        let (host, _) = fake_host(book_plugin(result));
+        let error = open(&host).err();
+        assert!(
+            matches!(error, Some(SourceError::Unsupported(_))),
+            "{label}: {error:?}"
+        );
+    }
+    let (host, _) = fake_host(book_plugin(
+        json!({ "bookKey": 1, "stableId": "s", "pages": [] }),
+    ));
+    assert!(matches!(open(&host), Err(SourceError::NoPages(_))));
+}
+
+#[test]
+fn a_book_without_a_title_falls_back_to_the_locator() {
+    let mut result = three_pages();
+    result["title"] = json!("");
+    let (host, _) = fake_host(book_plugin(result));
+    assert_eq!(open(&host).unwrap().title(), "board/1");
+}
+
+#[test]
+fn plugin_errors_reach_the_caller_with_their_user_message() {
+    let (host, _) = fake_host(|io| {
+        serve(io, |io, message| {
+            io.reply_error(
+                &message["id"],
+                -1,
+                "gone",
+                json!({ "userMessage": "삭제된 게시글입니다" }),
+            )
+        })
+    });
+    let error = open(&host).err().unwrap();
+    assert!(matches!(
+        &error,
+        SourceError::Plugin(PluginError::Remote(remote)) if remote.code == -1
+    ));
+    assert_eq!(error.to_string(), "삭제된 게시글입니다");
+}

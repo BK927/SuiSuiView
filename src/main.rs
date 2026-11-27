@@ -44,6 +44,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let store = StateStore::load();
     panic_notice::set_language(store.settings().language);
     let _startup_flash_guard = startup_window::start_flash_guard(startup_window_guard_mode(&store));
+    // Manifests only, and only when a plugin is enabled; no process starts.
+    // It precedes `startup_open_path` so plugin files classify correctly.
+    crate::core::plugin::runtime::install_at_startup(
+        &store.settings().enabled_plugins,
+        store.settings().language,
+    );
     let startup_open_path = startup_open_path();
 
     let restart_bypasses_single_instance =
@@ -204,6 +210,7 @@ fn is_gui_cli_redirect_arg(arg: &std::ffi::OsString) -> bool {
         || arg == "--upscale-bench"
         || arg == "--upscale-quality-scan"
         || arg == "--gpu-copy-bench"
+        || arg == "--plugin-check"
 }
 
 fn startup_open_path() -> Option<PathBuf> {
@@ -212,7 +219,11 @@ fn startup_open_path() -> Option<PathBuf> {
     std::env::args_os().skip(1).map(PathBuf::from).find(|path| {
         matches!(
             classify_path(path),
-            SourceKind::Folder | SourceKind::ZipCbz | SourceKind::SingleImage
+            SourceKind::Folder
+                | SourceKind::ZipCbz
+                | SourceKind::SingleImage
+                | SourceKind::PluginFile
+                | SourceKind::PluginRemote
         )
     })
 }

@@ -528,6 +528,8 @@ impl winit::application::ApplicationHandler<()> for WinitHostApp {
         if let Some(Stage::Glow { egui_glow, .. }) = self.stage.as_mut() {
             egui_glow.destroy();
         }
+        // The window is gone; give running plugins their orderly shutdown.
+        crate::core::plugin::runtime::shutdown_current();
     }
 }
 
