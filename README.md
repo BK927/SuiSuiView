@@ -18,8 +18,8 @@ Open image folders and read in single-page, two-page or continuous vertical view
 **한국어:** 화질부터 조작까지, 내 취향대로 보는 Windows 이미지·만화 뷰어.
 SuiSuiView는 폴더·ZIP·CBZ를 열어 한 페이지·두 페이지·세로 연속 보기로 읽고,
 Anime4K·CuNNy·ACNet 등의 확대 방식과 단축키·마우스 동작을 고를 수 있습니다.
-GPU 업스케일링은 GPU 가속을 켜고 앱을 다시 시작한 뒤 화면 맞춤 모드에서
-사용합니다. 앱 UI는 영어·한국어를 지원합니다.
+GPU 가속은 기본으로 켜져 있으며, GPU 업스케일링은 업스케일러를 고른 뒤
+화면 맞춤 모드에서 사용합니다. 앱 UI는 영어·한국어를 지원합니다.
 
 **Explore SuiSuiView:** [English](https://bk927.github.io/SuiSuiView/) ·
 [한국어](https://bk927.github.io/SuiSuiView/ko/) ·
@@ -56,7 +56,8 @@ The reading samples were made for this project and opened in the actual app.
 | Read local files | Open image folders, `.zip` and `.cbz` without unpacking them yourself; switch between single-page, two-page and vertical reading. |
 | Keep your place | Reading progress and manual bookmarks use the contents of a ZIP/CBZ as its identity, so renaming or moving the same archive keeps them. |
 
-GPU acceleration is optional and requires an app restart when switched. GPU
+GPU acceleration (WGPU) is on by default; turning it off selects the
+low-memory OpenGL renderer, and switching requires an app restart. GPU
 upscaling applies to fit-page, fit-width and fit-height enlargement, not every
 manual zoom level. Results and processing cost depend on the image, settings
 and hardware. ArtCNN options are experimental. Upscaling changes the displayed
@@ -134,7 +135,8 @@ Before making a free GitHub Release public, test the exact ZIP and MSI on a Wind
 10/11 x64 user PC without development tools: extract as a standard user, launch
 offline, open JPEG/PNG/WebP and ZIP/CBZ in paths containing spaces and Korean
 characters, turn pages, switch reading modes, save/reopen settings and bookmarks,
-and exercise both the default renderer and GPU acceleration/restart. Check F1
+and exercise both the default GPU renderer and the low-memory OpenGL renderer
+(switch and restart). Check F1
 notices and record OS, graphics driver, ZIP hash and results. Hosted CI and a
 developer-machine launch do not replace these checks. Publish the matching source
 archive and `SHA256SUMS.txt` alongside the binary ZIP. Builds are unsigned, so
@@ -174,8 +176,9 @@ in disposable test environments until this failure and clean-PC acceptance are
 resolved.
 
 Press `F2` / `Ctrl+O` to open an image or archive, or `F` to open a folder.
-To try GPU upscaling, open Settings with `F5`, enable GPU acceleration in
-Rendering, restart the app, then select an upscaler and a fit mode.
+To try GPU upscaling, select an upscaler and a fit mode. GPU acceleration is on
+by default; if it is off (for example after a GPU startup failure), enable it
+in Settings (`F5`) > Rendering and restart the app.
 
 ## Open And Read
 

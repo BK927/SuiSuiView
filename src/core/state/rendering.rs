@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RendererMode {
-    Wgpu,
     #[default]
+    Wgpu,
     LowMemoryGlow,
 }
 
@@ -14,7 +14,7 @@ impl RendererMode {
     pub fn label(self) -> &'static str {
         match self {
             Self::Wgpu => "고급 GPU 효과 (WGPU)",
-            Self::LowMemoryGlow => "저메모리 기본 (OpenGL)",
+            Self::LowMemoryGlow => "저메모리 (OpenGL)",
         }
     }
 

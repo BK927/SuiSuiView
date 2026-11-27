@@ -602,7 +602,7 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("label.decode.compatibility", "Compatibility"),
     ("label.decode.custom", "Custom"),
     ("label.renderer.wgpu", "Advanced GPU effects (WGPU)"),
-    ("label.renderer.glow", "Low-memory default (OpenGL)"),
+    ("label.renderer.glow", "Low-memory (OpenGL)"),
     ("label.filter.none", "Off"),
     ("label.filter.smooth", "Smooth"),
     ("label.filter.smooth_sharpen", "Smooth + sharpen"),

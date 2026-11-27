@@ -83,7 +83,7 @@ fn settings_defaults_match_viewer_policy() {
     assert!(settings.fast_sampled_scaled_decode);
     assert_eq!(settings.cpu_upscale_filter, CpuScaleFilter::CatmullRom);
     assert_eq!(settings.gpu_effect_mode, GpuEffectMode::Auto);
-    assert_eq!(settings.renderer_mode, RendererMode::LowMemoryGlow);
+    assert_eq!(settings.renderer_mode, RendererMode::Wgpu);
     assert_eq!(settings.wgpu_upscale_method, WgpuUpscaleMethod::None);
     assert!(settings.prefetch_enabled);
     assert!(!settings.progressive_preview_enabled);

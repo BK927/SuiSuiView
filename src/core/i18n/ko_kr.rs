@@ -599,7 +599,7 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("label.decode.compatibility", "호환성 우선"),
     ("label.decode.custom", "커스텀"),
     ("label.renderer.wgpu", "고급 GPU 효과 (WGPU)"),
-    ("label.renderer.glow", "저메모리 기본 (OpenGL)"),
+    ("label.renderer.glow", "저메모리 (OpenGL)"),
     ("label.filter.none", "꺼짐"),
     ("label.filter.smooth", "부드럽게"),
     ("label.filter.smooth_sharpen", "부드럽게+선명하게"),

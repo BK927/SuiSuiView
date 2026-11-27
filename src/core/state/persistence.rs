@@ -678,6 +678,14 @@ mod tests {
     #[test]
     fn gpu_demotion_commits_renderer_and_notice_together_or_not_at_all() {
         let base = unique_base("state-gpu-demotion");
+        let mut initial = PersistedState::default();
+        initial.settings.renderer_mode = RendererMode::LowMemoryGlow;
+        fs::create_dir_all(&base).unwrap();
+        fs::write(
+            base.join("state.json"),
+            serde_json::to_string_pretty(&initial).unwrap(),
+        )
+        .unwrap();
         let mut store = store_at(&base);
         let mut settings = store.settings().clone();
         settings.renderer_mode = RendererMode::Wgpu;

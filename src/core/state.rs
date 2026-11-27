@@ -577,7 +577,7 @@ impl Default for AppSettings {
             monitor_color_management: false,
             cpu_upscale_filter: default_cpu_upscale_filter(),
             gpu_effect_mode: GpuEffectMode::Auto,
-            renderer_mode: RendererMode::LowMemoryGlow,
+            renderer_mode: RendererMode::Wgpu,
             wgpu_upscale_method: WgpuUpscaleMethod::None,
             deband: DebandStrength::Off,
             linear_light_downscale: false,
