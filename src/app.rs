@@ -760,7 +760,7 @@ impl SuiSuiViewApp {
         perf::record_close_book_worker_clear(clear_started, worker_cleared);
         self.clear_local_book_state(status);
         if !worker_cleared {
-            self.set_status("Closed view state; background decode is still finishing briefly.");
+            self.set_status(self.i18n().text("status.close_still_decoding"));
         }
     }
 
@@ -831,18 +831,19 @@ impl SuiSuiViewApp {
     }
 
     fn open_current_in_file_manager(&mut self) {
+        let i18n = self.i18n();
         let Some(target) = self.current_file_manager_target() else {
-            self.notify("No current file to reveal.");
+            self.notify(i18n.text("status.reveal_no_file"));
             return;
         };
-        match platform::reveal_in_file_manager(&target) {
-            Ok(()) => {
-                self.notify(format!("Opened file location: {}", target.display()));
-            }
-            Err(error) => {
-                self.notify(format!("Could not open file location: {error}"));
-            }
-        }
+        let message = match platform::reveal_in_file_manager(&target) {
+            Ok(()) => i18n.with_vars(
+                "status.reveal_opened",
+                &[("path", target.display().to_string())],
+            ),
+            Err(error) => i18n.with_vars("status.reveal_failed", &[("error", error)]),
+        };
+        self.notify(message);
     }
 
     fn current_file_manager_target(&self) -> Option<PathBuf> {
@@ -857,41 +858,45 @@ impl SuiSuiViewApp {
     }
 
     fn copy_current_path(&mut self) {
-        let Some(source) = self.source.as_ref() else {
-            self.notify("No current page path to copy.");
+        let i18n = self.i18n();
+        let page = self.current_page;
+        let Some(text) = self
+            .source
+            .as_ref()
+            .and_then(|source| source.page_display_path(page))
+        else {
+            self.notify(i18n.text("status.copy_path_none"));
             return;
         };
-        let Some(text) = source.page_display_path(self.current_page) else {
-            self.notify("No current page path to copy.");
-            return;
-        };
-        match platform::copy_text_to_clipboard(&text) {
-            Ok(()) => self.notify("Copied current path."),
-            Err(error) => self.notify(format!("Could not copy path: {error}")),
-        }
+        self.notify(match platform::copy_text_to_clipboard(&text) {
+            Ok(()) => i18n.text("status.copy_path_done"),
+            Err(error) => i18n.with_vars("status.copy_path_failed", &[("error", error)]),
+        });
     }
 
     fn copy_current_page_image(&mut self) {
+        let i18n = self.i18n();
         let Some(image) = self.effected_page_image(self.current_page, self.target_long_edge) else {
-            self.notify("Current page is not ready to copy.");
+            self.notify(i18n.text("status.copy_page_not_ready"));
             return;
         };
-        match platform::copy_color_image_to_clipboard(&image) {
-            Ok(()) => self.notify("Copied current page image."),
-            Err(error) => self.notify(format!("Could not copy image: {error}")),
-        }
+        self.notify(match platform::copy_color_image_to_clipboard(&image) {
+            Ok(()) => i18n.text("status.copy_page_done"),
+            Err(error) => i18n.with_vars("status.copy_page_failed", &[("error", error)]),
+        });
     }
 
     fn copy_current_spread_image(&mut self) {
+        let i18n = self.i18n();
         let indices = self.spread_indices();
         let Some(image) = self.compose_spread_image(&indices, self.target_long_edge) else {
-            self.notify("Current spread is not ready to copy.");
+            self.notify(i18n.text("status.copy_display_not_ready"));
             return;
         };
-        match platform::copy_color_image_to_clipboard(&image) {
-            Ok(()) => self.notify("Copied visible spread image."),
-            Err(error) => self.notify(format!("Could not copy spread: {error}")),
-        }
+        self.notify(match platform::copy_color_image_to_clipboard(&image) {
+            Ok(()) => i18n.text("status.copy_display_done"),
+            Err(error) => i18n.with_vars("status.copy_display_failed", &[("error", error)]),
+        });
     }
 
     #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
