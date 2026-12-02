@@ -20,6 +20,22 @@ BASE_URL = "https://bk927.github.io/SuiSuiView/"
 BASE_PATH = "/SuiSuiView/"
 GITHUB_URL = "https://github.com/BK927/SuiSuiView"
 LANGUAGES = {"en": "English", "ko": "한국어", "ja": "日本語", "zh-hans": "简体中文"}
+OG_LOCALES = {"en": "en_US", "ko": "ko_KR", "ja": "ja_JP", "zh-hans": "zh_CN"}
+# The app's own interface languages (src/core/i18n), not the website languages.
+APP_LANGUAGES = ("en", "ko")
+LICENSE_URL = "https://spdx.org/licenses/GPL-3.0-only.html"
+AUTHOR = {"@type": "Person", "name": "BK927", "url": "https://github.com/BK927"}
+SOCIAL_IMAGE = "reading-spread"
+ICON_EXTERNAL = (
+    '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">'
+    '<path d="M6 3.5h6.5V10M12.5 3.5 3.5 12.5" fill="none" stroke="currentColor" '
+    'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+)
+ICON_DOWN = (
+    '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">'
+    '<path d="M8 2.5v11M3.5 9 8 13.5 12.5 9" fill="none" stroke="currentColor" '
+    'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+)
 SCREENSHOTS = (
     "reading-spread", "reading-vertical", "reading-bookmarks",
     "upscale-bilinear", "upscale-anime4k", "upscale-cunny", "custom-controls",
@@ -82,20 +98,112 @@ def figure(name, alt, caption, dimensions, *, hero=False):
     width, height = dimensions[name + ".png"]
     source = BASE_PATH + "assets/" + name + ".png"
     loading = 'fetchpriority="high"' if hero else 'loading="lazy"'
+    # Upscaler captures show one identical crop (see .detail in style.css); the link opens the whole capture.
+    kind = "screenshot detail" if name.startswith("upscale-") else "screenshot"
     return (
-        f'<figure class="screenshot"><a href="{source}" aria-label="{escape(alt)}">'
+        f'<figure class="{kind}"><a href="{source}" aria-label="{escape(alt)}">'
         f'<img src="{source}" alt="{escape(alt)}" width="{width}" height="{height}" '
         f'{loading} decoding="async"></a><figcaption>{escape(caption)}</figcaption></figure>'
     )
 
 
+def json_for_html(value):
+    """Serialize JSON for an inline data block; escaped brackets cannot close the element."""
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
+def structured_data(language, data, dimensions):
+    """Schema.org graph that restates facts already visible on the same page."""
+    page = BASE_URL + route(language)
+    width, height = dimensions[SOCIAL_IMAGE + ".png"]
+    software = BASE_URL + "#software"
+    return {
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "WebSite", "@id": BASE_URL + "#website", "url": BASE_URL,
+                "name": "SuiSuiView", "inLanguage": list(LANGUAGES), "publisher": AUTHOR,
+            },
+            {
+                "@type": "WebPage", "@id": page + "#webpage", "url": page, "name": data["title"],
+                "description": data["description"], "inLanguage": language,
+                "isPartOf": {"@id": BASE_URL + "#website"}, "about": {"@id": software},
+                "primaryImageOfPage": {
+                    "@type": "ImageObject", "url": BASE_URL + "assets/" + SOCIAL_IMAGE + ".png",
+                    "width": width, "height": height,
+                },
+            },
+            {
+                "@type": "SoftwareApplication", "@id": software, "name": "SuiSuiView",
+                "url": BASE_URL, "description": data["intro"],
+                "applicationCategory": "MultimediaApplication",
+                "applicationSubCategory": data["category"], "operatingSystem": "Windows",
+                "inLanguage": list(APP_LANGUAGES), "featureList": data["feature_list"],
+                "screenshot": [BASE_URL + "assets/" + name + ".png" for name in SCREENSHOTS],
+                "license": LICENSE_URL, "author": AUTHOR, "sameAs": [GITHUB_URL],
+            },
+            {
+                "@type": "SoftwareSourceCode", "@id": BASE_URL + "#source",
+                "name": "SuiSuiView", "codeRepository": GITHUB_URL,
+                "programmingLanguage": "Rust", "license": LICENSE_URL, "author": AUTHOR,
+                "targetProduct": {"@id": software},
+            },
+            {
+                "@type": "FAQPage", "@id": page + "#faq", "url": page + "#faq",
+                "inLanguage": language, "isPartOf": {"@id": page + "#webpage"},
+                "mainEntity": [
+                    {"@type": "Question", "name": question,
+                     "acceptedAnswer": {"@type": "Answer", "text": answer}}
+                    for question, answer in data["faq"]
+                ],
+            },
+        ],
+    }
+
+
+def llms_text(locales):
+    """Plain-text site summary for language models (llmstxt.org), built from the English copy."""
+    en = locales["en"]
+    lines = [
+        "# SuiSuiView", "", "> " + en["intro"], "", en["faq"][0][1], "",
+        "- Status: Alpha. " + en["status"],
+        "- Platform: Windows",
+        "- License: GPL-3.0-only",
+        "- App interface languages: English and Korean",
+        *("- " + feature for feature in en["feature_list"]),
+        *(f"- {label}: {text}" for label, text in en["formats"]),
+        "", "## Introduction pages", "",
+        *(f"- [{LANGUAGES[language]}]({BASE_URL}{route(language)}): {locales[language]['title']}"
+          for language in LANGUAGES),
+        "", "## Source", "",
+        f"- [GitHub repository]({GITHUB_URL}): Source code, issues and the full README.",
+        f"- [Build from source]({GITHUB_URL}#build-from-source): Windows prerequisites and build commands.",
+        f"- [License]({GITHUB_URL}/blob/main/LICENSE): GNU General Public License v3.0 only.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def render_page(language, data, template, dimensions):
     values = {key: escape(value) for key, value in data.items() if isinstance(value, str)}
+    social_width, social_height = dimensions[SOCIAL_IMAGE + ".png"]
     values.update(
         lang=language,
         base=BASE_PATH,
         canonical=BASE_URL + route(language),
         github=GITHUB_URL,
+        icon_external=ICON_EXTERNAL,
+        icon_down=ICON_DOWN,
+        structured_data=json_for_html(structured_data(language, data, dimensions)),
+        og_locale=OG_LOCALES[language],
+        og_locale_alternates="\n".join(
+            f'<meta property="og:locale:alternate" content="{OG_LOCALES[lang]}">'
+            for lang in LANGUAGES if lang != language
+        ),
+        social_image=BASE_URL + "assets/" + SOCIAL_IMAGE + ".png",
+        social_width=social_width,
+        social_height=social_height,
         icon_width=dimensions["icon.png"][0],
         icon_height=dimensions["icon.png"][1],
         alternates="\n".join(
@@ -116,9 +224,11 @@ def render_page(language, data, template, dimensions):
             for label, text in data["formats"]
         ),
         build_steps="\n".join(f"<li>{escape(step)}</li>" for step in data["build_steps"]),
+        # The first answer defines the product, so it starts expanded.
         faq="\n".join(
-            f'<details><summary>{escape(question)}</summary><p>{escape(answer)}</p></details>'
-            for question, answer in data["faq"]
+            f'<details{" open" if index == 0 else ""}><summary>{escape(question)}</summary>'
+            f'<p>{escape(answer)}</p></details>'
+            for index, (question, answer) in enumerate(data["faq"])
         ),
     )
     for name in SCREENSHOTS:
@@ -133,7 +243,7 @@ def expected_files():
     return {
         *(route(language) + "index.html" for language in LANGUAGES),
         *("assets/" + name for name in ASSETS),
-        "assets/style.css", "sitemap.xml", ".nojekyll",
+        "assets/style.css", "sitemap.xml", "llms.txt", ".nojekyll",
     }
 
 
@@ -144,7 +254,11 @@ class Page(HTMLParser):
         self.ids = set()
         self.duplicate_ids = set()
         self.headings = []
+        self.scripts = []
+        self.summaries = []
+        self._capture = None
         self.feed(content)
+        self.close()
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -155,6 +269,18 @@ class Page(HTMLParser):
             self.ids.add(attrs["id"])
         if tag in ("h1", "h2", "h3"):
             self.headings.append(int(tag[1]))
+        if tag in ("script", "summary"):
+            self._capture = (tag, [])
+
+    def handle_data(self, data):
+        if self._capture:
+            self._capture[1].append(data)
+
+    def handle_endtag(self, tag):
+        if self._capture and self._capture[0] == tag:
+            text = "".join(self._capture[1])
+            (self.scripts if tag == "script" else self.summaries).append(text)
+            self._capture = None
 
     def attrs(self, tag):
         return [attrs for name, attrs in self.elements if name == tag]
@@ -193,6 +319,35 @@ def output_files(output):
     return files
 
 
+def validate_structured_data(path, page, canonical, language):
+    """One JSON-LD block whose page, software and FAQ entries match the visible page."""
+    if len(page.scripts) != 1:
+        raise ValueError(f"Expected one structured-data block: {path}")
+    try:
+        graph = {node["@type"]: node for node in json.loads(page.scripts[0])["@graph"]}
+    except (ValueError, KeyError, TypeError) as error:
+        raise ValueError(f"Invalid structured data in {path}: {error}") from None
+    required = {"WebSite", "WebPage", "SoftwareApplication", "SoftwareSourceCode", "FAQPage"}
+    if set(graph) != required:
+        raise ValueError(f"Unexpected structured-data types in {path}: {sorted(graph)}")
+    if graph["WebPage"].get("url") != canonical or graph["WebPage"].get("inLanguage") != language:
+        raise ValueError(f"Structured data does not describe this page: {path}")
+    if graph["SoftwareApplication"].get("url") != BASE_URL:
+        raise ValueError(f"Structured data names another application URL: {path}")
+    questions = [item.get("name") for item in graph["FAQPage"].get("mainEntity", [])]
+    if questions != [summary.strip() for summary in page.summaries]:
+        raise ValueError(f"Structured FAQ does not match the visible FAQ: {path}")
+
+
+def validate_llms(output):
+    text = (output / "llms.txt").read_text(encoding="utf-8")
+    if not text.startswith("# SuiSuiView\n\n> ") or "${" in text:
+        raise ValueError("llms.txt must start with the site title and summary")
+    for language in LANGUAGES:
+        if f"]({BASE_URL}{route(language)})" not in text:
+            raise ValueError(f"llms.txt is missing a language page: {language}")
+
+
 def validate(output=OUTPUT):
     actual = output_files(output)
     if actual != expected_files():
@@ -222,7 +377,8 @@ def validate(output=OUTPUT):
         if alternates != expected:
             raise ValueError(f"Incomplete language alternates: {path}")
         for tag, attrs in page.elements:
-            if tag in ("script", "iframe", "object", "embed") or any(key.startswith("on") for key in attrs):
+            data_block = tag == "script" and attrs == {"type": "application/ld+json"}
+            if (tag in ("script", "iframe", "object", "embed") and not data_block) or any(key.startswith("on") for key in attrs):
                 raise ValueError(f"Unexpected active content: {path}")
             if tag == "img":
                 image_path = output / unquote(attrs["src"]).removeprefix(BASE_PATH)
@@ -242,6 +398,7 @@ def validate(output=OUTPUT):
                     continue
                 if url.path and not url.path.startswith(BASE_PATH):
                     raise ValueError(f"Link escapes project base: {attrs[key]}")
+        validate_structured_data(path, page, BASE_URL + route(language), language)
     for path, page in pages.items():
         for _, attrs in page.elements:
             for key in ("href", "src"):
@@ -259,6 +416,7 @@ def validate(output=OUTPUT):
     urls = {node.text for node in sitemap.findall(".//{http://www.sitemaps.org/schemas/sitemap/0.9}loc")}
     if urls != {BASE_URL + route(language) for language in LANGUAGES}:
         raise ValueError("Sitemap does not match the public language pages")
+    validate_llms(output)
 
 
 def build(output=OUTPUT, assets=None):
@@ -282,6 +440,7 @@ def build(output=OUTPUT, assets=None):
         f"<url><loc>{BASE_URL}{route(language)}</loc></url>" for language in LANGUAGES
     ) + "</urlset>\n"
     (output / "sitemap.xml").write_text(sitemap, encoding="utf-8", newline="\n")
+    (output / "llms.txt").write_text(llms_text(locales), encoding="utf-8", newline="\n")
     (output / ".nojekyll").write_bytes(b"")
     validate(output)
     return len(expected_files())

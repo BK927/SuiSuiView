@@ -18,7 +18,10 @@ that same `/SuiSuiView/` path.
 It never copies a repository directory wholesale. Validation rejects
 extra deployed files, missing assets, broken local links and anchors, incorrect
 language metadata and image dimensions, external page dependencies, and active
-content. Existing unexpected output files, symlinks and Windows junctions stop
+content. The one allowed `<script>` is the generated Schema.org JSON-LD data
+block; it must describe the same page and repeat exactly the visible FAQ
+questions, so search and AI summaries cannot drift from the page. The build
+also writes `llms.txt` from the English copy for language-model crawlers. Existing unexpected output files, symlinks and Windows junctions stop
 the build before any output is written; the build never deletes them. All
 locale files must have the same content structure.
 

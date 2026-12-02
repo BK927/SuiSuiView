@@ -11,23 +11,29 @@
   "headline": "Your pages.",
   "headline_second": "Your way to read.",
   "intro": "Image and comic viewer for Windows with Anime4K and other GPU upscalers, customizable controls, smart two-page reading, and ZIP/CBZ support.",
+  "feature_list": [
+    "GPU upscaling with Anime4K, CuNNy and ACNet for fit-mode enlargement",
+    "Single-page, two-page and continuous vertical reading",
+    "Opens image folders, ZIP and CBZ archives without extracting them",
+    "Customizable keyboard, mouse, wheel and toolbar controls",
+    "Reading position and bookmarks that follow a renamed or moved ZIP/CBZ archive"
+  ],
   "cta_github": "View on GitHub",
   "cta_build": "Build from source",
   "status": "In development. No public executable or Microsoft Store release yet.",
   "language_label": "Website language",
   "screens_note": "Actual app captures using original sample artwork. The app interface currently supports English and Korean.",
-  "quality_label": "Choose the image",
   "quality_title": "A closer look, with a choice of upscalers.",
   "quality_intro": "Pick how small images fill your screen. Compare the character of lines, text and flat colors, then keep the method that suits the page and your hardware.",
   "quality_cards": [
     ["Anime4K, CuNNy and ACNet", "Select from several GPU upscaler families, including Anime4K v3.2 CNN x2 S/M, CuNNy and ACNet. ArtCNN is also available as an experimental option."],
     ["Keep your favorites close", "Choose which CPU enlargement filters and GPU upscalers appear in the top bar. Switch between your favorites while reading."],
-    ["More than enlargement", "Adjust display effects such as gamma, inversion and smoothing. GPU options include debanding and linear-light downscaling; the downscaling filters themselves are fixed."]
+    ["More than enlargement", "Adjust display effects such as gamma, brightness, contrast, inversion and smoothing. GPU options include debanding and linear-light downscaling; the downscaling filters themselves are fixed."]
   ],
   "comparison_note": "The same 360 × 504 sample in a 1283 × 851 app window, fit to page at approximately 1.51× display enlargement. These are separate, qualitative captures with the source unchanged. Open each image at full size; this is not a quality benchmark or a claim that one method is always better.",
+  "detail_note": "Each frame shows the same region of its capture, enlarged without smoothing so differences in lines and small text stay visible. Select a frame to open the full capture.",
   "gpu_note_title": "How GPU upscaling works here",
-  "gpu_note": "Enable GPU acceleration in settings and restart the app. GPU super-resolution is used for enlargement in fit modes; manual zoom does not use this super-resolution path. These are viewing effects, not file conversion or an upscaled-image export tool. Results and speed depend on the image, settings and hardware.",
-  "controls_label": "Make it familiar",
+  "gpu_note": "GPU acceleration is on by default. Choose an upscaler and a fit mode: GPU super-resolution is used for enlargement in fit modes; manual zoom does not use this super-resolution path. If GPU acceleration was turned off, for example after a GPU startup failure, enable it in settings and restart the app. These are viewing effects, not file conversion or an upscaled-image export tool. Results and speed depend on the image, settings and hardware.",
   "controls_title": "The controls should fit your hands.",
   "controls_intro": "Keep the shortcuts you already know and put the controls you use within reach. Set up the everyday reading flow, from the first page to the next book.",
   "control_cards": [
@@ -35,7 +41,6 @@
     ["Your screen", "Show or hide top-bar groups, pin the bar, and choose whether to show filenames, page arrows and the status bar. Add a pixel grid when inspecting images at high zoom."],
     ["Your pace", "Choose page-turn or scroll-when-zoomed wheel behavior. Adjust vertical wheel and drag speed, large-image alignment and page transitions."]
   ],
-  "reading_label": "Keep the story moving",
   "reading_title": "From a single image to the next volume.",
   "reading_intro": "Open a folder, ZIP or CBZ directly. One image also opens its neighboring images; opening a folder includes its subfolders, with filenames in natural order.",
   "reading_cards": [
@@ -44,7 +49,6 @@
     ["Move straight to the next book", "Browse neighboring folders, ZIP and CBZ files without returning to Explorer. Set separate end-of-book behavior for images and archives: stop, ask, wrap or move to the next book."],
     ["Come back to the page", "Resume by file identity and find saved scenes in searchable bookmarks with thumbnails. Remember the book's reading mode and vertical position, with an option to remember its zoom level."]
   ],
-  "formats_label": "Local files",
   "formats_title": "What can I open?",
   "formats_intro": "Support follows the current default source build. This is a still-image and local comic viewer; format extensions do not imply animation or HDR display support.",
   "formats": [
@@ -54,7 +58,6 @@
     ["Experimental", "DDS, OpenEXR and Radiance HDR/RGBE. AVIF and first-page previews of PDF-compatible Illustrator (.ai) files require optional builds and their native dependencies."],
     ["Not currently supported", "CBR/RAR, 7Z/CB7, PDF, HEIC/HEIF, JPEG XL, SVG, JPEG XR and RAW."]
   ],
-  "build_label": "Get started",
   "build_title": "Open source today. Distribution is next.",
   "build_intro": "SuiSuiView is in Alpha. You can inspect and build the source now. Public Windows executables and the Microsoft Store edition are not available yet.",
   "planned": "Planned distribution",
@@ -73,16 +76,16 @@
   ],
   "build_note": "The command builds and launches the app. After a successful build, target/release/suisuiview.exe is the local executable. Optional AVIF and Illustrator (.ai) preview builds need additional setup; start with the default features shown here.",
   "readme_link": "Read the full setup and controls",
-  "faq_label": "A few details",
   "faq_title": "Before you start reading.",
   "faq": [
+    ["What is SuiSuiView?", "SuiSuiView is an open-source image and comic viewer for Windows, licensed under GPL-3.0 and written in Rust. It opens image folders, ZIP and CBZ archives directly and shows them in single-page, two-page or continuous vertical view. GPU upscalers such as Anime4K, CuNNy and ACNet can enlarge pages in fit modes, and keyboard, mouse and toolbar controls are customizable. SuiSuiView is in Alpha and currently available as source code; the app interface supports English and Korean."],
     ["Do I need to extract ZIP or CBZ comics?", "No. SuiSuiView reads supported image pages directly from ZIP and CBZ archives. It does not search for or download comics online."],
     ["Will I keep my place if I rename or move an archive?", "With identity-based resume enabled, reopening the same ZIP/CBZ at its new path can restore your reading position. Manual bookmarks follow a moved archive when the old path is gone and the move is unambiguous. Copies keep their own manual-bookmark scope; this is not cloud synchronization."],
     ["Are all settings saved for each book?", "Reading direction, view mode, fit mode and vertical reading position can be restored for a book. Remembering its manual zoom is optional. Image-processing and input settings are not a complete per-book profile system."],
-    ["What do I need for Anime4K and the other GPU upscalers?", "Enable GPU acceleration in settings, restart, and select an upscaler. Super-resolution applies when enlarging in a fit mode. Manual zoom uses a different display path. Image size, scale and hardware affect which path is applicable and how it performs."],
+    ["What do I need for Anime4K and the other GPU upscalers?", "GPU acceleration is on by default, so select an upscaler and use a fit mode. Super-resolution applies when enlarging in a fit mode. Manual zoom uses a different display path. If GPU acceleration is off, enable it in settings and restart. Image size, scale and hardware affect which path is applicable and how it performs."],
     ["Will viewing effects change my original files?", "No. Upscaling, rotation and display effects do not rewrite the source image. The app has separate file-delete commands. Clipboard page or spread copying does not promise the complete GPU super-resolution output."],
     ["Is smart reading powered by AI?", "Smart two-page pairing uses page dimensions. Vertical panel snapping looks for uniform gutters and falls back to regular scrolling. These reading aids do not use a machine-learning model to understand page content."],
-    ["Can I read CBR/RAR or PDF?", "Not in the current app. ZIP and CBZ are the supported comic archives. Optional PDF-compatible Illustrator preview does not add general PDF reading."],
+    ["Can I read CBR/RAR or PDF?", "Not built in. ZIP and CBZ are the supported comic archives. Other formats can only be opened through a plugin you install yourself; SuiSuiView does not bundle or download plugins. Optional PDF-compatible Illustrator preview does not add general PDF reading."],
     ["How are the free and Store editions different?", "The planned free GitHub edition and paid Microsoft Store edition share the same core viewer. GitHub updates are manual. The Store edition offers installation convenience and supports development; its update behavior will be confirmed with the actual package. Neither executable edition is public yet."],
     ["Which languages does the app support?", "The app interface currently supports English and Korean. This introduction is also available in Japanese and Simplified Chinese; those website translations do not add app interface languages."]
   ],

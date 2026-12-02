@@ -89,6 +89,33 @@ class PublicSiteTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "active content"):
             build.validate(self.output)
 
+    def test_inline_script_is_rejected_even_without_a_source(self):
+        self.edit_page("</body>", "<script>document.title = 'x'</script></body>")
+        with self.assertRaisesRegex(ValueError, "active content"):
+            build.validate(self.output)
+
+    def test_structured_data_describes_each_page_and_its_visible_faq(self):
+        for language in build.LANGUAGES:
+            page = build.Page((self.output / build.route(language) / "index.html").read_text(encoding="utf-8"))
+            graph = {node["@type"]: node for node in build.json.loads(page.scripts[0])["@graph"]}
+            self.assertEqual(graph["WebPage"]["url"], build.BASE_URL + build.route(language))
+            self.assertEqual(graph["SoftwareApplication"]["operatingSystem"], "Windows")
+            self.assertEqual(graph["SoftwareSourceCode"]["codeRepository"], build.GITHUB_URL)
+            self.assertEqual(len(graph["FAQPage"]["mainEntity"]), len(page.summaries))
+
+    def test_structured_faq_that_drifts_from_the_page_is_rejected(self):
+        question = build.load_locales()["en"]["faq"][1][0]
+        self.edit_page(build.json_for_html(question), build.json_for_html(question + " (changed)"))
+        with self.assertRaisesRegex(ValueError, "visible FAQ"):
+            build.validate(self.output)
+
+    def test_llms_txt_lists_every_language_page(self):
+        text = (self.output / "llms.txt").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# SuiSuiView\n\n> "))
+        (self.output / "llms.txt").write_text(text.replace(build.BASE_URL + "ja/", build.BASE_URL), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "language page"):
+            build.validate(self.output)
+
     def test_wrong_image_dimensions_are_rejected(self):
         self.edit_page('width="2" height="2"', 'width="3" height="2"')
         with self.assertRaisesRegex(ValueError, "dimensions"):
@@ -138,8 +165,12 @@ class PublicSiteTests(unittest.TestCase):
         template = build.Template((build.SITE / "template.html").read_text(encoding="utf-8"))
         dimensions = {name: (2, 2) for name in build.ASSETS}
         rendered = build.render_page("en", data, template, dimensions)
-        self.assertEqual(build.Page(rendered).attrs("script"), [])
+        page = build.Page(rendered)
+        self.assertEqual(page.attrs("script"), [{"type": "application/ld+json"}])
         self.assertIn("&lt;script&gt;&quot;hello&quot;&lt;/script&gt;", rendered)
+        self.assertNotIn("<script>", page.scripts[0])
+        graph = {node["@type"]: node for node in build.json.loads(page.scripts[0])["@graph"]}
+        self.assertEqual(graph["SoftwareApplication"]["description"], data["intro"])
 
 
 if __name__ == "__main__":
