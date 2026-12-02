@@ -17,7 +17,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
@@ -27,26 +27,44 @@ const ADJACENT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Pages after the one just read that the plugin is told to warm up.
 const PREFETCH_AHEAD: usize = 3;
 
+/// Why a plugin book is opened, sent as `source/open` `intent` (ADR 0006).
+/// A preview open reads a page or two for a thumbnail and may stay open in a
+/// small cache, so a plugin should not take it for the book being read
+/// (and, for example, read ahead of it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OpenIntent {
+    #[default]
+    Read,
+    Preview,
+}
+
 /// Open a file whose extension an enabled plugin claims.
-pub(super) fn open_file_backed(path: &Path) -> Result<(SharedSource, Option<usize>), SourceError> {
+pub(super) fn open_file_backed(
+    path: &Path,
+    intent: OpenIntent,
+) -> Result<(SharedSource, Option<usize>), SourceError> {
     let runtime = runtime::current().ok_or_else(|| unavailable(path))?;
     let (plugin, source) = runtime
         .file_source_for_path(path)
         .ok_or_else(|| unavailable(path))?;
     let host = runtime.host(plugin.id()).ok_or_else(|| unavailable(path))?;
     let absolute = std::path::absolute(path)?;
-    let source = PluginBookSource::open(
+    let source = PluginBookSource::open_with_intent(
         host,
         plugin.id(),
         &source.id,
         &absolute.to_string_lossy(),
         path.to_path_buf(),
+        intent,
     )?;
     Ok((Arc::new(source), None))
 }
 
 /// Open a `suisui-plugin:` virtual path.
-pub(super) fn open_remote(path: &Path) -> Result<(SharedSource, Option<usize>), SourceError> {
+pub(super) fn open_remote(
+    path: &Path,
+    intent: OpenIntent,
+) -> Result<(SharedSource, Option<usize>), SourceError> {
     let location = RemoteBookLocation::parse(path).ok_or_else(|| {
         SourceError::Unsupported("This plugin book location is malformed.".to_owned())
     })?;
@@ -61,12 +79,13 @@ pub(super) fn open_remote(path: &Path) -> Result<(SharedSource, Option<usize>), 
         .remote_source(&location.plugin_id, &location.source_id)
         .ok_or_else(missing)?;
     let host = runtime.host(&location.plugin_id).ok_or_else(missing)?;
-    let source = PluginBookSource::open(
+    let source = PluginBookSource::open_with_intent(
         host,
         &location.plugin_id,
         &location.source_id,
         &location.locator,
         path.to_path_buf(),
+        intent,
     )?;
     Ok((Arc::new(source), None))
 }
@@ -122,8 +141,11 @@ fn unavailable(path: &Path) -> SourceError {
 }
 
 pub struct PluginBookSource {
-    host: Arc<PluginHost>,
-    book_key: Value,
+    plugin_id: String,
+    source_id: String,
+    locator: String,
+    intent: OpenIntent,
+    session: Mutex<Session>,
     path: PathBuf,
     title: String,
     book_id: String,
@@ -131,6 +153,15 @@ pub struct PluginBookSource {
     instance_id: u64,
     /// Highest page index already sent as a prefetch hint.
     hinted_through: AtomicUsize,
+}
+
+/// The process and book key this book is read through. A book key belongs
+/// to one plugin process; after a crash restart, a settings restart or a
+/// rescan that replaced the host, the book is opened again by its locator.
+struct Session {
+    host: Arc<PluginHost>,
+    book_key: Value,
+    generation: u64,
 }
 
 #[derive(Deserialize)]
@@ -161,42 +192,33 @@ impl PluginBookSource {
         locator: &str,
         path: PathBuf,
     ) -> Result<Self, SourceError> {
-        let reply = host
-            .request(
-                method::SOURCE_OPEN,
-                json!({ "sourceId": source_id, "locator": locator }),
-                OPEN_TIMEOUT,
-            )
-            .map_err(SourceError::Plugin)?;
-        let result: OpenResult = serde_json::from_value(reply.result).map_err(|error| {
-            SourceError::Unsupported(format!("The plugin returned an invalid book: {error}"))
-        })?;
-        if result.book_key.is_null() || result.stable_id.trim().is_empty() {
-            return Err(SourceError::Unsupported(
-                "The plugin returned a book without a key or stable id.".to_owned(),
-            ));
-        }
-        if result.pages.is_empty() {
-            return Err(SourceError::NoPages(path));
-        }
-        let mut names = HashSet::new();
-        if result
-            .pages
-            .iter()
-            .any(|page| page.name.is_empty() || !names.insert(page.name.as_str()))
-        {
-            return Err(SourceError::Unsupported(
-                "The plugin returned empty or repeated page names.".to_owned(),
-            ));
-        }
+        Self::open_with_intent(host, plugin_id, source_id, locator, path, OpenIntent::Read)
+    }
+
+    pub fn open_with_intent(
+        host: Arc<PluginHost>,
+        plugin_id: &str,
+        source_id: &str,
+        locator: &str,
+        path: PathBuf,
+        intent: OpenIntent,
+    ) -> Result<Self, SourceError> {
+        let (result, generation) = request_open(&host, source_id, locator, &path, intent)?;
         let title = if result.title.trim().is_empty() {
             fallback_title(&path, locator)
         } else {
             result.title
         };
         Ok(Self {
-            host,
-            book_key: result.book_key,
+            plugin_id: plugin_id.to_owned(),
+            source_id: source_id.to_owned(),
+            locator: locator.to_owned(),
+            intent,
+            session: Mutex::new(Session {
+                host,
+                book_key: result.book_key,
+                generation,
+            }),
             book_id: plugin_book_id(plugin_id, &result.stable_id),
             path,
             title,
@@ -204,6 +226,65 @@ impl PluginBookSource {
             instance_id: next_source_instance_id(),
             hinted_through: AtomicUsize::new(0),
         })
+    }
+
+    /// The host and key to read through, reopening the book when its host
+    /// was replaced or restarted since the key was issued.
+    fn session(&self) -> Result<(Arc<PluginHost>, Value, u64), SourceError> {
+        let mut session = lock(&self.session);
+        // A settings change or rescan may have given this plugin a new host.
+        let host = runtime::current()
+            .and_then(|runtime| runtime.host(&self.plugin_id))
+            .unwrap_or_else(|| Arc::clone(&session.host));
+        host.start().map_err(SourceError::Plugin)?;
+        let generation = host.generation();
+        if !Arc::ptr_eq(&host, &session.host) || generation != session.generation {
+            let (reopened, generation) = request_open(
+                &host,
+                &self.source_id,
+                &self.locator,
+                &self.path,
+                self.intent,
+            )?;
+            let same_pages = reopened.pages.len() == self.pages.len()
+                && reopened
+                    .pages
+                    .iter()
+                    .zip(&self.pages)
+                    .all(|(new, old)| new.name == old.name);
+            if !same_pages {
+                return Err(SourceError::Unsupported(
+                    "The book changed in the plugin; open it again.".to_owned(),
+                ));
+            }
+            *session = Session {
+                host: Arc::clone(&host),
+                book_key: reopened.book_key,
+                generation,
+            };
+        }
+        Ok((host, session.book_key.clone(), session.generation))
+    }
+
+    /// One request with this book's key. If the process changed while the
+    /// request was in flight, the key may have reached a different process,
+    /// so the answer is discarded and the request is made once more.
+    fn request(
+        &self,
+        method: &str,
+        params: impl Fn(&Value) -> Value,
+        timeout: Duration,
+    ) -> Result<crate::core::plugin::host::Reply, SourceError> {
+        let mut last_error = PluginError::Crashed;
+        for _ in 0..2 {
+            let (host, key, generation) = self.session()?;
+            match host.request(method, params(&key), timeout) {
+                _ if host.generation() != generation => last_error = PluginError::Crashed,
+                Err(error @ (PluginError::Stopped | PluginError::Crashed)) => last_error = error,
+                other => return other.map_err(SourceError::Plugin),
+            }
+        }
+        Err(SourceError::Plugin(last_error))
     }
 
     fn check_index(&self, index: usize) -> Result<(), SourceError> {
@@ -217,11 +298,13 @@ impl PluginBookSource {
         }
     }
 
-    fn read(&self, method: &str, params: Value, timeout: Duration) -> Result<Vec<u8>, SourceError> {
-        let reply = self
-            .host
-            .request(method, params, timeout)
-            .map_err(SourceError::Plugin)?;
+    fn read(
+        &self,
+        method: &str,
+        params: impl Fn(&Value) -> Value,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, SourceError> {
+        let reply = self.request(method, params, timeout)?;
         reply
             .attachment
             .map(|attachment| attachment.bytes)
@@ -241,9 +324,10 @@ impl PluginBookSource {
         let first = (index + 1).max(previous + 1);
         let indices: Vec<usize> = (first..=last).collect();
         if !indices.is_empty() {
-            self.host.notify(
+            let session = lock(&self.session);
+            session.host.notify(
                 method::SOURCE_PREFETCH,
-                json!({ "bookKey": self.book_key, "indices": indices }),
+                json!({ "bookKey": session.book_key, "indices": indices }),
             );
         }
     }
@@ -305,7 +389,7 @@ impl BookSource for PluginBookSource {
         self.check_index(index)?;
         let bytes = self.read(
             method::SOURCE_READ_PAGE,
-            json!({ "bookKey": self.book_key, "index": index, "variant": "original" }),
+            |key| json!({ "bookKey": key, "index": index, "variant": "original" }),
             READ_TIMEOUT,
         )?;
         self.hint_after(index);
@@ -316,7 +400,7 @@ impl BookSource for PluginBookSource {
         self.check_index(index)?;
         let prefix = self.read(
             method::SOURCE_READ_PREFIX,
-            json!({ "bookKey": self.book_key, "index": index, "maxBytes": max_bytes }),
+            |key| json!({ "bookKey": key, "index": index, "maxBytes": max_bytes }),
             PREFIX_TIMEOUT,
         );
         let mut bytes = match prefix {
@@ -339,9 +423,58 @@ impl BookSource for PluginBookSource {
 
 impl Drop for PluginBookSource {
     fn drop(&mut self) {
-        self.host
-            .notify(method::SOURCE_CLOSE, json!({ "bookKey": self.book_key }));
+        let session = lock(&self.session);
+        session
+            .host
+            .notify(method::SOURCE_CLOSE, json!({ "bookKey": session.book_key }));
     }
+}
+
+/// `source/open`, validated. Returns the result and the host generation
+/// that issued its book key.
+fn request_open(
+    host: &PluginHost,
+    source_id: &str,
+    locator: &str,
+    path: &Path,
+    intent: OpenIntent,
+) -> Result<(OpenResult, u64), SourceError> {
+    let mut params = json!({ "sourceId": source_id, "locator": locator });
+    if intent == OpenIntent::Preview {
+        // Omitted for reading, so plugins written before `intent` see the
+        // same request as always.
+        params["intent"] = json!("preview");
+    }
+    let reply = host
+        .request(method::SOURCE_OPEN, params, OPEN_TIMEOUT)
+        .map_err(SourceError::Plugin)?;
+    let generation = host.generation();
+    let result: OpenResult = serde_json::from_value(reply.result).map_err(|error| {
+        SourceError::Unsupported(format!("The plugin returned an invalid book: {error}"))
+    })?;
+    if result.book_key.is_null() || result.stable_id.trim().is_empty() {
+        return Err(SourceError::Unsupported(
+            "The plugin returned a book without a key or stable id.".to_owned(),
+        ));
+    }
+    if result.pages.is_empty() {
+        return Err(SourceError::NoPages(path.to_path_buf()));
+    }
+    let mut names = HashSet::new();
+    if result
+        .pages
+        .iter()
+        .any(|page| page.name.is_empty() || !names.insert(page.name.as_str()))
+    {
+        return Err(SourceError::Unsupported(
+            "The plugin returned empty or repeated page names.".to_owned(),
+        ));
+    }
+    Ok((result, generation))
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// `book_id` of a plugin book: the plugin's `stableId` namespaced by the

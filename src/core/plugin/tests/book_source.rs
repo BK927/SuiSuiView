@@ -2,7 +2,7 @@ use super::fake::{serve, FakeIo, FakeLauncher, FakeStats};
 use super::wait_for;
 use crate::core::plugin::host::{HostConfig, PluginError, PluginHost};
 use crate::core::plugin::protocol::{method, InitializeParams, METHOD_NOT_FOUND};
-use crate::core::source::plugin::{plugin_book_id, PluginBookSource};
+use crate::core::source::plugin::{plugin_book_id, OpenIntent, PluginBookSource};
 use crate::core::source::{BookSource, PageReadSourceKind, SourceError};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -203,4 +203,108 @@ fn plugin_errors_reach_the_caller_with_their_user_message() {
         SourceError::Plugin(PluginError::Remote(remote)) if remote.code == -1
     ));
     assert_eq!(error.to_string(), "삭제된 게시글입니다");
+}
+
+/// Each process issues its own book key and rejects keys from other
+/// processes, as a real plugin would after a restart. Page names come from
+/// `names` so a test can change the book between processes.
+fn restarting_plugin(
+    names: Arc<std::sync::Mutex<Vec<&'static str>>>,
+) -> impl Fn(FakeIo) + Send + Sync + 'static {
+    let launches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    move |io| {
+        let key = format!(
+            "process-{}",
+            launches.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        );
+        let names = Arc::clone(&names);
+        serve(io, move |io, message| {
+            let id = &message["id"];
+            match message["method"].as_str() {
+                Some(method::SOURCE_OPEN) => {
+                    let pages: Vec<Value> = names
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|name| json!({ "name": name }))
+                        .collect();
+                    io.reply(
+                        id,
+                        json!({ "bookKey": key, "stableId": "s", "title": "t", "pages": pages }),
+                    );
+                }
+                Some(method::SOURCE_READ_PAGE) if message["params"]["bookKey"] == key.as_str() => {
+                    io.reply_attachment(id, json!({}), "image/png", key.as_bytes())
+                }
+                Some(method::SOURCE_READ_PAGE) => {
+                    io.reply_error(id, -1, "unknown book key", Value::Null)
+                }
+                _ => {}
+            }
+        })
+    }
+}
+
+#[test]
+fn a_book_reopens_itself_after_the_plugin_restarts() {
+    let names = Arc::new(std::sync::Mutex::new(vec!["001.png", "002.png"]));
+    let (host, stats) = fake_host(restarting_plugin(Arc::clone(&names)));
+    let book = open(&host).unwrap();
+    assert_eq!(book.read_page(0).unwrap(), b"process-0");
+
+    // The process dies; the next read starts a new one, reopens the book by
+    // its locator and reads with the new key.
+    assert!(host.request("fake/crash", Value::Null, LONG).is_err());
+    assert_eq!(book.read_page(1).unwrap(), b"process-1");
+    assert_eq!(stats.launches(), 2);
+    assert_eq!(stats.received_method(method::SOURCE_OPEN).len(), 2);
+    let reopen = &stats.received_method(method::SOURCE_OPEN)[1];
+    assert_eq!(
+        reopen["params"],
+        json!({ "sourceId": "post", "locator": "board/1" })
+    );
+
+    // An orderly stop (a settings change restarts plugins) behaves the same.
+    host.stop();
+    assert_eq!(book.read_page(0).unwrap(), b"process-2");
+}
+
+#[test]
+fn a_preview_open_says_so_and_keeps_saying_so_when_reopened() {
+    let names = Arc::new(std::sync::Mutex::new(vec!["001.png", "002.png"]));
+    let (host, stats) = fake_host(restarting_plugin(Arc::clone(&names)));
+    let book = PluginBookSource::open_with_intent(
+        Arc::clone(&host),
+        "fake",
+        "post",
+        "board/1",
+        PathBuf::from("suisui-plugin:fake/post/board%2F1"),
+        OpenIntent::Preview,
+    )
+    .unwrap();
+    assert_eq!(book.read_page(0).unwrap(), b"process-0");
+    assert!(host.request("fake/crash", Value::Null, LONG).is_err());
+    assert_eq!(book.read_page(1).unwrap(), b"process-1");
+    let opens = stats.received_method(method::SOURCE_OPEN);
+    assert_eq!(opens.len(), 2);
+    for open in &opens {
+        assert_eq!(
+            open["params"],
+            json!({ "sourceId": "post", "locator": "board/1", "intent": "preview" })
+        );
+    }
+}
+
+#[test]
+fn a_book_whose_pages_changed_in_the_new_process_asks_to_be_opened_again() {
+    let names = Arc::new(std::sync::Mutex::new(vec!["001.png", "002.png"]));
+    let (host, _) = fake_host(restarting_plugin(Arc::clone(&names)));
+    let book = open(&host).unwrap();
+    *names.lock().unwrap() = vec!["001.png", "new.png"];
+    host.stop();
+    let error = book.read_page(0).unwrap_err();
+    assert!(
+        matches!(&error, SourceError::Unsupported(message) if message.contains("open it again")),
+        "{error:?}"
+    );
 }

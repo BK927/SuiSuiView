@@ -75,7 +75,7 @@ pub(super) fn run(dir: &std::path::Path, options: PluginCheckOptions) -> Result<
     let params = InitializeParams::new(
         "en-US",
         runtime::image_media_types(),
-        runtime::load_settings(&plugin),
+        plugin.settings.clone(),
     );
     let host = Arc::new(PluginHost::new(
         Box::new(plugin.launcher()),

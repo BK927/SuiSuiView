@@ -72,6 +72,16 @@ pub struct Contributions {
     pub catalogs: Vec<CatalogContribution>,
     #[serde(default)]
     pub settings: Vec<SettingSpec>,
+    #[serde(default)]
+    pub actions: Vec<ActionContribution>,
+}
+
+/// A button in Settings > Plugins (for example "Log in"). Pressing it sends
+/// `action/run {actionId}`; the result's `message` is shown next to it.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct ActionContribution {
+    pub id: String,
+    pub title: LocalizedText,
 }
 
 /// A file-backed source claims `extensions`; a remote source claims a
@@ -254,6 +264,7 @@ impl PluginManifest {
         self.validate_sources()?;
         self.validate_catalogs()?;
         validate_settings(&self.contributes.settings)?;
+        validate_actions(&self.contributes.actions)?;
         validate_permissions(&self.permissions)
     }
 
@@ -411,6 +422,19 @@ impl SettingSpec {
                 .is_some_and(|value| self.options.iter().any(|option| option.value == value)),
         }
     }
+}
+
+fn validate_actions(actions: &[ActionContribution]) -> Result<(), ManifestError> {
+    let mut ids = HashSet::new();
+    for action in actions {
+        if !is_short_id(&action.id) || !ids.insert(action.id.as_str()) {
+            return invalid(format!("action id {:?} is invalid or repeated", action.id));
+        }
+        if action.title.is_blank() {
+            return invalid(format!("action {:?} has an empty title", action.id));
+        }
+    }
+    Ok(())
 }
 
 fn validate_permissions(permissions: &Permissions) -> Result<(), ManifestError> {

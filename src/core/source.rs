@@ -333,6 +333,22 @@ pub fn classify_path(path: &Path) -> SourceKind {
 }
 
 pub fn open_source_from_path(path: &Path) -> Result<(SharedSource, Option<usize>), SourceError> {
+    open_source_with_intent(path, plugin::OpenIntent::Read)
+}
+
+/// Like `open_source_from_path`, for a quick look at a page or two (a
+/// bookmark thumbnail) rather than reading. Only plugin books differ: the
+/// plugin is told, so it does not take the book for the one being read.
+pub fn open_source_from_path_for_preview(
+    path: &Path,
+) -> Result<(SharedSource, Option<usize>), SourceError> {
+    open_source_with_intent(path, plugin::OpenIntent::Preview)
+}
+
+fn open_source_with_intent(
+    path: &Path,
+    intent: plugin::OpenIntent,
+) -> Result<(SharedSource, Option<usize>), SourceError> {
     let _stall_scope = crate::core::stall_trace::scope(crate::core::stall_trace::Stage::OpenSource);
     match classify_path(path) {
         SourceKind::Folder => {
@@ -341,8 +357,8 @@ pub fn open_source_from_path(path: &Path) -> Result<(SharedSource, Option<usize>
         SourceKind::ZipCbz => {
             ZipCbzSource::open(path).map(|source| (Arc::new(source) as SharedSource, None))
         }
-        SourceKind::PluginFile => plugin::open_file_backed(path),
-        SourceKind::PluginRemote => plugin::open_remote(path),
+        SourceKind::PluginFile => plugin::open_file_backed(path, intent),
+        SourceKind::PluginRemote => plugin::open_remote(path, intent),
         SourceKind::SingleImage => {
             let metadata = fs::metadata(path)?;
             if !metadata.is_file() {

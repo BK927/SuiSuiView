@@ -39,6 +39,7 @@ pub mod method {
     pub const CATALOG_DESCRIBE: &str = "catalog/describe";
     pub const CATALOG_LIST: &str = "catalog/list";
     pub const CATALOG_READ_THUMBNAIL: &str = "catalog/readThumbnail";
+    pub const ACTION_RUN: &str = "action/run";
 }
 
 #[derive(Debug)]

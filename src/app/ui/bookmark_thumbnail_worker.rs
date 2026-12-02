@@ -8,7 +8,7 @@ use super::bookmark_thumbnails::{
 };
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use crate::core::perf_trace::{self, PerfField};
-use crate::core::source::{open_source_from_path, BookSource, SharedSource};
+use crate::core::source::{open_source_from_path_for_preview, BookSource, SharedSource};
 use crate::core::state::StateStore;
 use crate::core::worker::{prepare_image_with_options, DecodeOptions, PREVIEW_TARGET_LONG_EDGE};
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
@@ -167,7 +167,9 @@ impl ThumbnailWorkerState {
                 if let Some(cached) = self.sources.get(&path) {
                     return Ok((cached.source.clone(), cached.forced_page));
                 }
-                let (source, forced_page) = open_source_from_path(&path).map_err(|_| ())?;
+                // A preview open: plugin books are not taken for the book being read.
+                let (source, forced_page) =
+                    open_source_from_path_for_preview(&path).map_err(|_| ())?;
                 self.sources.put(
                     path,
                     CachedThumbnailSource {

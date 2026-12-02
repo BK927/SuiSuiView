@@ -14,8 +14,6 @@ use crate::core::formats::descriptor_for_extension;
 use crate::core::i18n::{Language, ResolvedLanguage};
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
@@ -31,10 +29,6 @@ pub struct CatalogEntry {
     /// Thumbnails start hidden until the user shows them.
     pub content_warning: bool,
 }
-
-/// Per-plugin setting values, next to `plugin.json`.
-pub const SETTINGS_FILE_NAME: &str = "settings.json";
-const MAX_SETTINGS_BYTES: u64 = 256 * 1024;
 
 /// Media types a plugin may return, by the extension that names them in
 /// `formats.rs`. Only formats the core decodes today are advertised.
@@ -117,32 +111,63 @@ pub fn rescan_in_background(done: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new()
         .name("suisuiview-plugin-scan".to_owned())
         .spawn(move || {
-            let registry = default_plugins_dir()
-                .map(|dir| PluginRegistry::scan(&dir))
-                .unwrap_or_default();
-            let retired = {
-                let _transition = lock(&TRANSITION);
-                let (next, retired) = match current() {
-                    Some(current) => {
-                        current.successor(Some(registry), current.enabled.clone(), current.language)
-                    }
-                    None => (
-                        PluginRuntime::with_registry(
-                            Some(registry),
-                            BTreeSet::new(),
-                            Language::Auto,
-                        ),
-                        Vec::new(),
-                    ),
-                };
-                replace(Some(Arc::new(next)));
-                retired
-            };
-            for host in retired {
-                host.shutdown();
-            }
+            rescan_now();
             done();
         });
+}
+
+/// Save one plugin's setting values, then rescan so the plugin restarts with
+/// them (its manifest-and-settings snapshot changed, so its host is retired
+/// and the next request starts a fresh process). Runs on a background
+/// thread; `done` gets the outcome.
+pub fn save_settings_in_background(
+    plugin_id: String,
+    values: Map<String, Value>,
+    done: impl FnOnce(Result<(), String>) + Send + 'static,
+) {
+    let _ = std::thread::Builder::new()
+        .name("suisuiview-plugin-settings".to_owned())
+        .spawn(move || {
+            let plugin = current().and_then(|runtime| runtime.plugin(&plugin_id).cloned());
+            let result = match plugin {
+                Some(plugin) => super::settings::save(
+                    &plugin.dir,
+                    &plugin.manifest.contributes.settings,
+                    &values,
+                )
+                .map(|_| ())
+                .map_err(|error| error.to_string()),
+                None => Err(format!("plugin \"{plugin_id}\" is not installed")),
+            };
+            if result.is_ok() {
+                rescan_now();
+            }
+            done(result);
+        });
+}
+
+/// Blocking rescan and install; retired hosts are shut down before returning.
+fn rescan_now() {
+    let registry = default_plugins_dir()
+        .map(|dir| PluginRegistry::scan(&dir))
+        .unwrap_or_default();
+    let retired = {
+        let _transition = lock(&TRANSITION);
+        let (next, retired) = match current() {
+            Some(current) => {
+                current.successor(Some(registry), current.enabled.clone(), current.language)
+            }
+            None => (
+                PluginRuntime::with_registry(Some(registry), BTreeSet::new(), Language::Auto),
+                Vec::new(),
+            ),
+        };
+        replace(Some(Arc::new(next)));
+        retired
+    };
+    for host in retired {
+        host.shutdown();
+    }
 }
 
 fn shutdown_in_background(hosts: Vec<Arc<PluginHost>>) {
@@ -287,8 +312,9 @@ impl PluginRuntime {
         entries
     }
 
-    /// The host for an enabled plugin, created on first use. Creating it
-    /// reads `settings.json`; the process starts on the first request.
+    /// The host for an enabled plugin, created on first use with the setting
+    /// values read at scan time; no I/O. The process starts on the first
+    /// request.
     pub fn host(&self, plugin_id: &str) -> Option<Arc<PluginHost>> {
         if !self.is_enabled(plugin_id) {
             return None;
@@ -297,7 +323,7 @@ impl PluginRuntime {
         let mut hosts = lock(&self.hosts);
         let host = hosts.entry(plugin_id.to_owned()).or_insert_with(|| {
             let params =
-                InitializeParams::new(self.locale, image_media_types(), load_settings(plugin));
+                InitializeParams::new(self.locale, image_media_types(), plugin.settings.clone());
             Arc::new(PluginHost::new(
                 Box::new(plugin.launcher()),
                 params,
@@ -327,7 +353,7 @@ impl PluginRuntime {
         }
     }
 
-    fn plugin(&self, plugin_id: &str) -> Option<&InstalledPlugin> {
+    pub fn plugin(&self, plugin_id: &str) -> Option<&InstalledPlugin> {
         self.registry.as_ref()?.get(plugin_id)
     }
 }
@@ -347,42 +373,6 @@ pub fn image_media_types() -> Vec<String> {
         })
         .map(|(_, media_type)| (*media_type).to_owned())
         .collect()
-}
-
-/// Stored values from `settings.json` that fit the manifest schema, with the
-/// manifest defaults for missing or invalid ones. Unknown keys are dropped.
-pub fn load_settings(plugin: &InstalledPlugin) -> Map<String, Value> {
-    let stored = read_settings_file(&plugin.dir.join(SETTINGS_FILE_NAME));
-    let mut values = Map::new();
-    for spec in &plugin.manifest.contributes.settings {
-        let value = stored
-            .get(&spec.key)
-            .filter(|value| spec.accepts(value))
-            .or(spec.default.as_ref());
-        if let Some(value) = value {
-            values.insert(spec.key.clone(), value.clone());
-        }
-    }
-    values
-}
-
-fn read_settings_file(path: &Path) -> Map<String, Value> {
-    let Ok(file) = File::open(path) else {
-        return Map::new();
-    };
-    let mut bytes = Vec::new();
-    if file
-        .take(MAX_SETTINGS_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-        || bytes.len() as u64 > MAX_SETTINGS_BYTES
-    {
-        return Map::new();
-    }
-    match serde_json::from_slice(&bytes) {
-        Ok(Value::Object(values)) => values,
-        _ => Map::new(),
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

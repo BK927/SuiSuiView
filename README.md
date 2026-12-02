@@ -264,7 +264,10 @@ per-book file.
   selected image and comic file types.
 - Plugins: lists the plugins installed in the profile's `plugins` folder, what
   each one opens and the permissions it declares, and turns them on or off.
-  Installed plugins stay off until you enable them.
+  Installed plugins stay off until you enable them. A plugin's own settings
+  (for example image quality) are edited here too; a change restarts that
+  plugin, and books already open keep reading. Buttons a plugin declares (for
+  example Log in) appear under it once it is enabled, with the plugin's reply.
 - View, keyboard, and mouse: visible viewer UI, top-bar scaler quick picks,
   customizable keyboard shortcuts, double-click maximize, middle-click
   fullscreen, and wheel behavior.

@@ -1,7 +1,8 @@
 use super::temp_test_dir;
 use crate::core::i18n::Language;
 use crate::core::plugin::registry::PluginRegistry;
-use crate::core::plugin::runtime::{image_media_types, load_settings, PluginRuntime};
+use crate::core::plugin::runtime::{image_media_types, PluginRuntime};
+use crate::core::plugin::settings;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
@@ -149,11 +150,43 @@ fn stored_settings_are_checked_against_the_schema() {
     )
     .unwrap();
     let registry = PluginRegistry::scan(&root);
-    let values = load_settings(registry.get("synth").unwrap());
+    let plugin = registry.get("synth").unwrap();
     assert_eq!(
-        Value::Object(values),
+        Value::Object(plugin.settings.clone()),
         json!({ "variant": "b", "pages": 4, "token": "t" })
     );
+
+    // Saving keeps only schema-valid values and is what the next scan reads.
+    let specs = &plugin.manifest.contributes.settings;
+    let edited = json!({ "variant": "a", "pages": 6, "blur": "yes", "unknown": 2 });
+    let effective = settings::save(&plugin.dir, specs, edited.as_object().unwrap()).unwrap();
+    assert_eq!(
+        Value::Object(effective.clone()),
+        json!({ "variant": "a", "pages": 6 })
+    );
+    let stored: Value =
+        serde_json::from_slice(&fs::read(plugin.dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(stored, json!({ "variant": "a", "pages": 6 }));
+    assert!(!plugin.dir.join("settings.json.tmp").exists());
+    let rescanned = PluginRegistry::scan(&root);
+    assert_eq!(rescanned.get("synth").unwrap().settings, effective);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn changed_settings_retire_the_plugin_host() {
+    let (root, registry) = fixture("runtime-settings-restart");
+    let first =
+        PluginRuntime::with_registry(Some(registry.clone()), enabled(&["synth"]), Language::EnUs);
+    let host = first.host("synth").unwrap();
+    let mut changed = registry;
+    let mut plugin = changed.get("synth").unwrap().clone();
+    plugin.settings.insert("variant".into(), json!("display"));
+    changed = PluginRegistry::from_plugins(vec![plugin, changed.get("other").unwrap().clone()]);
+    let (second, retired) = first.successor(Some(changed), enabled(&["synth"]), Language::EnUs);
+    assert_eq!(retired.len(), 1);
+    assert!(Arc::ptr_eq(&retired[0], &host));
+    assert!(second.existing_host("synth").is_none());
     let _ = fs::remove_dir_all(&root);
 }
 

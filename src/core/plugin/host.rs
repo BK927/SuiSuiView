@@ -134,6 +134,9 @@ pub struct PluginHost {
 #[derive(Default)]
 struct HostState {
     connection: Option<Arc<Connection>>,
+    /// Successful launches so far. Plugin-side state (book keys) belongs to
+    /// one generation and is meaningless in the next.
+    generation: u64,
     handshake: Option<InitializeResult>,
     failures: u32,
     retry_at: Option<Instant>,
@@ -228,6 +231,12 @@ impl PluginHost {
         lock(&self.state).handshake.clone()
     }
 
+    /// Number of successful launches. It changes whenever the plugin process
+    /// was replaced, which invalidates the plugin's own handles.
+    pub fn generation(&self) -> u64 {
+        lock(&self.state).generation
+    }
+
     /// Recent stderr output, kept across restarts and never written to disk.
     pub fn stderr_tail(&self) -> String {
         lock(&self.stderr_tail).text()
@@ -311,6 +320,7 @@ impl PluginHost {
                     return Err(PluginError::Stopped);
                 }
                 state.connection = Some(Arc::clone(&connection));
+                state.generation += 1;
                 state.handshake = Some(handshake);
                 state.retry_at = None;
                 Ok(connection)

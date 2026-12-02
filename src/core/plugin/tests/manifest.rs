@@ -271,3 +271,30 @@ fn localized_text_falls_back_from_exact_tag_to_language_to_english() {
     assert_eq!(without_english.resolve("fr"), "絵");
     assert_eq!(LocalizedText::Plain("RAR".into()).resolve("ko-KR"), "RAR");
 }
+
+#[test]
+fn actions_parse_and_reject_bad_entries() {
+    let manifest = edited(|manifest| {
+        manifest["contributes"]["actions"] = json!([
+            { "id": "login", "title": { "ko-KR": "로그인", "en": "Log in" } },
+            { "id": "logout", "title": "Log out" }
+        ]);
+    })
+    .unwrap();
+    let actions = &manifest.contributes.actions;
+    assert_eq!(actions.len(), 2);
+    assert_eq!(actions[0].title.resolve("ko-KR"), "로그인");
+
+    for bad in [
+        json!([{ "id": "Login", "title": "x" }]),
+        json!([{ "id": "login", "title": "" }]),
+        json!([{ "id": "a", "title": "x" }, { "id": "a", "title": "y" }]),
+        json!([{ "title": "no id" }]),
+    ] {
+        let result = edited(|manifest| manifest["contributes"]["actions"] = bad.clone());
+        assert!(
+            matches!(result, Err(ManifestError::Invalid(_))),
+            "{bad}: {result:?}"
+        );
+    }
+}

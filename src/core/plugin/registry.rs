@@ -32,6 +32,9 @@ pub fn default_plugins_dir() -> Option<PathBuf> {
 pub struct InstalledPlugin {
     pub dir: PathBuf,
     pub manifest: PluginManifest,
+    /// Effective setting values read with the manifest (`settings.rs`), so
+    /// starting a plugin reads no file.
+    pub settings: serde_json::Map<String, serde_json::Value>,
 }
 
 impl InstalledPlugin {
@@ -104,6 +107,15 @@ pub struct PluginRegistry {
 }
 
 impl PluginRegistry {
+    /// Tests: a registry of already loaded plugins, no claim checks.
+    #[cfg(test)]
+    pub(crate) fn from_plugins(plugins: Vec<InstalledPlugin>) -> Self {
+        Self {
+            plugins,
+            problems: Vec::new(),
+        }
+    }
+
     /// A missing or unreadable plugins directory is an empty registry.
     pub fn scan(plugins_dir: &Path) -> Self {
         let Ok(entries) = fs::read_dir(plugins_dir) else {
@@ -209,9 +221,11 @@ fn load_plugin(dir_name: &str, dir: &Path) -> Result<InstalledPlugin, ProblemRea
     if !manifest.command_path(dir).is_file() {
         return Err(ProblemReason::MissingCommand);
     }
+    let settings = super::settings::load(dir, &manifest.contributes.settings);
     Ok(InstalledPlugin {
         dir: dir.to_path_buf(),
         manifest,
+        settings,
     })
 }
 

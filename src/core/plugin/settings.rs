@@ -1,0 +1,79 @@
+//! Per-plugin setting values in `plugins/<id>/settings.json`.
+//!
+//! Values are checked against the manifest's schema on load and on save;
+//! missing or invalid values fall back to the manifest default and unknown
+//! keys are dropped. Both functions do file I/O and run off the UI thread
+//! (registry scans and the settings save job).
+
+use super::manifest::SettingSpec;
+use serde_json::{Map, Value};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::Path;
+
+pub const SETTINGS_FILE_NAME: &str = "settings.json";
+const MAX_SETTINGS_BYTES: u64 = 256 * 1024;
+
+/// Effective values: stored ones that fit the schema, else the defaults.
+pub fn load(plugin_dir: &Path, specs: &[SettingSpec]) -> Map<String, Value> {
+    effective(&read_file(&plugin_dir.join(SETTINGS_FILE_NAME)), specs)
+}
+
+/// Write the values that fit the schema and return the effective values.
+/// The file is replaced atomically, so a crash never leaves half a file.
+pub fn save(
+    plugin_dir: &Path,
+    specs: &[SettingSpec],
+    values: &Map<String, Value>,
+) -> io::Result<Map<String, Value>> {
+    let stored: Map<String, Value> = specs
+        .iter()
+        .filter_map(|spec| {
+            let value = values.get(&spec.key)?;
+            spec.accepts(value)
+                .then(|| (spec.key.clone(), value.clone()))
+        })
+        .collect();
+    let path = plugin_dir.join(SETTINGS_FILE_NAME);
+    let temporary = plugin_dir.join(format!("{SETTINGS_FILE_NAME}.tmp"));
+    {
+        let mut file = File::create(&temporary)?;
+        file.write_all(&serde_json::to_vec_pretty(&Value::Object(stored.clone()))?)?;
+        file.sync_all()?;
+    }
+    fs::rename(&temporary, &path)?;
+    Ok(effective(&stored, specs))
+}
+
+fn effective(stored: &Map<String, Value>, specs: &[SettingSpec]) -> Map<String, Value> {
+    let mut values = Map::new();
+    for spec in specs {
+        let value = stored
+            .get(&spec.key)
+            .filter(|value| spec.accepts(value))
+            .or(spec.default.as_ref());
+        if let Some(value) = value {
+            values.insert(spec.key.clone(), value.clone());
+        }
+    }
+    values
+}
+
+fn read_file(path: &Path) -> Map<String, Value> {
+    let Ok(file) = File::open(path) else {
+        return Map::new();
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_SETTINGS_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > MAX_SETTINGS_BYTES
+    {
+        return Map::new();
+    }
+    match serde_json::from_slice(&bytes) {
+        Ok(Value::Object(values)) => values,
+        _ => Map::new(),
+    }
+}
