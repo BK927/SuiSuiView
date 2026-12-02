@@ -1,0 +1,12 @@
+# Release toolchain. CI, scripts/build-windows.ps1, the packaged source and
+# local builds all read this file, so the exe used day to day is built the
+# same way as the one that ships.
+#
+# Not a freeze: bump `channel` when a dependency or tool needs a newer Rust, or
+# every few releases. When you do, refresh licenses/rust-standard-library/
+# (ORIGIN.txt names the version) and the Rust line in THIRD_PARTY_NOTICES.txt,
+# then run `cargo test --locked` and scripts/build-windows.ps1.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

@@ -12,9 +12,10 @@ $previousEncodedFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $previousTargetDir = $env:CARGO_TARGET_DIR
 $previousAssociationManifest = $env:SUISUIVIEW_ASSOCIATIONS_MANIFEST
 try {
+    $channel = (Select-String -LiteralPath rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
     $compiler = rustc --version
-    if ($LASTEXITCODE -ne 0 -or $compiler -notmatch '^rustc 1\.99\.1 ') {
-        throw 'Select the release toolchain first: rustup override set 1.99.1'
+    if ($LASTEXITCODE -ne 0 -or $compiler -notmatch ('^rustc ' + [regex]::Escape($channel) + ' ')) {
+        throw "rustc does not match rust-toolchain.toml ($channel). Run: rustup toolchain install"
     }
     $commit = git rev-parse HEAD
     if ($LASTEXITCODE -ne 0) { throw 'Cannot identify source commit.' }

@@ -107,6 +107,7 @@ def main() -> None:
     if os.environ.get('RUSTFLAGS') != '-C target-feature=+crt-static':
         raise RuntimeError('Run scripts/build-windows.ps1 to build the reviewed static-CRT configuration')
     version = tomllib.loads((ROOT / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+    toolchain = tomllib.loads((ROOT / 'rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']['channel']
     commit = run('git', 'rev-parse', 'HEAD').strip()
     name = f'SuiSuiView-{version}-windows-x64'
     source_name = f'SuiSuiView-{version}-source'
@@ -205,10 +206,11 @@ def main() -> None:
             f'Corresponding Source: {source_archive.name}, supplied alongside the binary ZIP.\n'
             'Includes Cargo.lock, patched winit, native library sources, build scripts,\n'
             'and vendored Cargo dependencies. See LICENSE for GPL-3.0-only terms.\n'
-            'Extract with tar -xf. Install Rust 1.99.1 (MSVC), VS C++ tools and a Windows SDK.\n'
+            f'Extract with tar -xf. Install Rust {toolchain} (MSVC; rust-toolchain.toml names it),\n'
+            'VS C++ tools and a Windows SDK.\n'
             'In the extracted source directory, build without fetching crates:\n'
             "$env:RUSTFLAGS='-C target-feature=+crt-static'\n"
-            'cargo +1.99.1 build --release --frozen --target x86_64-pc-windows-msvc --bin suisuiview\n'
+            f'cargo +{toolchain} build --release --frozen --target x86_64-pc-windows-msvc --bin suisuiview\n'
             'The compiler and Windows SDK are separate build prerequisites.\n'
         )
         (source / 'SOURCE_BUILD.txt').write_text(source_instructions, encoding='utf-8')

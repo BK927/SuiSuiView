@@ -78,8 +78,9 @@ On Windows, install:
    with **Desktop development with C++**, including the MSVC C++ build tools and
    a Windows SDK. The default build compiles bundled native libraries as well as
    Rust code.
-3. [Rust through rustup](https://www.rust-lang.org/tools/install), using the
-   stable **MSVC** toolchain (`stable-x86_64-pc-windows-msvc` for Windows x64).
+3. [Rust through rustup](https://www.rust-lang.org/tools/install) with the
+   **MSVC** host. The repository's `rust-toolchain.toml` selects the exact Rust
+   version, and rustup downloads it on the first build.
 
 Open a new PowerShell window after installation, then run:
 
@@ -113,11 +114,13 @@ folders and both archive extensions (18 cases / 108 pages). A failure blocks
 packaging. Source tests also cover prefixes, CRC errors, malformed data and
 LZMA streams without an end marker.
 
-For the same packaging locally, use PowerShell 7, Python 3.12+, Rust **1.99.1**
-MSVC and the C++ build tools described above. Commit the public source first:
+For the same packaging locally, use PowerShell 7, Python 3.12+, the Rust MSVC
+version pinned in `rust-toolchain.toml` (rustup uses it automatically inside the
+repository) and the C++ build tools described above. Commit the public source
+first:
 
 ```powershell
-rustup override set 1.99.1
+rustup toolchain install
 cargo install cargo-about --locked --version 0.9.2 --features cli
 python -m pip install Pillow==11.3.0
 ./scripts/build-windows.ps1
