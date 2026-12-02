@@ -18,6 +18,9 @@ pub(in crate::app) const TEXT_PRIMARY: Color32 = Color32::from_rgb(235, 238, 242
 pub(in crate::app) const TEXT_MUTED: Color32 = Color32::from_rgb(168, 172, 180);
 
 pub(in crate::app) fn apply_app_theme(ctx: &egui::Context) {
+    // The app is dark-only. Following the system theme would swap in egui's
+    // stock light style on light-mode Windows, under our light text colors.
+    ctx.set_theme(egui::ThemePreference::Dark);
     let mut style = (*ctx.style()).clone();
     style.visuals = egui::Visuals::dark();
     style.visuals.panel_fill = VIEWER_BG;
@@ -48,4 +51,23 @@ pub(in crate::app) fn subtle_stroke() -> Stroke {
 
 pub(in crate::app) fn selected_stroke() -> Stroke {
     Stroke::new(1.4_f32, SELECT_STROKE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_theme_holds_when_windows_reports_light_mode() {
+        let ctx = egui::Context::default();
+        apply_app_theme(&ctx);
+        let input = egui::RawInput {
+            system_theme: Some(egui::Theme::Light),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |_| {});
+        let style = ctx.style();
+        assert!(style.visuals.dark_mode);
+        assert_eq!(style.visuals.widgets.inactive.bg_fill, CONTROL_FILL);
+    }
 }
