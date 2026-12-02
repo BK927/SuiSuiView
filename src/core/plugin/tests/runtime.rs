@@ -174,6 +174,37 @@ fn stored_settings_are_checked_against_the_schema() {
 }
 
 #[test]
+fn manifests_and_settings_saved_with_a_utf8_bom_still_load() {
+    // Notepad and Windows PowerShell 5.1 can save JSON with a UTF-8 BOM.
+    let root = temp_test_dir("runtime-bom");
+    let mut plugin = manifest(
+        "synth",
+        "1.0.0",
+        json!([{ "id": "file", "extensions": ["synthbook"] }]),
+    );
+    plugin["contributes"]["settings"] =
+        json!([{ "key": "token", "type": "string", "title": "Token" }]);
+    install(&root, plugin.clone());
+    let dir = root.join("synth");
+    let with_bom =
+        |value: &Value| [b"\xEF\xBB\xBF".as_slice(), value.to_string().as_bytes()].concat();
+    fs::write(dir.join("plugin.json"), with_bom(&plugin)).unwrap();
+    fs::write(
+        dir.join("settings.json"),
+        with_bom(&json!({ "token": "t" })),
+    )
+    .unwrap();
+
+    let registry = PluginRegistry::scan(&root);
+    let plugin = registry.get("synth").expect("BOM-prefixed manifest loads");
+    assert_eq!(
+        Value::Object(plugin.settings.clone()),
+        json!({ "token": "t" })
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn changed_settings_retire_the_plugin_host() {
     let (root, registry) = fixture("runtime-settings-restart");
     let first =

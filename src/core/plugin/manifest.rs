@@ -218,6 +218,8 @@ impl LocalizedText {
 
 impl PluginManifest {
     pub fn parse(bytes: &[u8]) -> Result<Self, ManifestError> {
+        // Text editors may save a hand-written manifest with a UTF-8 BOM.
+        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
         let manifest: Self = serde_json::from_slice(bytes)
             .map_err(|error| ManifestError::Invalid(error.to_string()))?;
         manifest.validate()?;

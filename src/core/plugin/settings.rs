@@ -72,7 +72,9 @@ fn read_file(path: &Path) -> Map<String, Value> {
     {
         return Map::new();
     }
-    match serde_json::from_slice(&bytes) {
+    // Text editors may save a hand-edited file with a UTF-8 BOM.
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    match serde_json::from_slice(bytes) {
         Ok(Value::Object(values)) => values,
         _ => Map::new(),
     }

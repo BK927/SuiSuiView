@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) fn parse_persisted_state(text: &str) -> serde_json::Result<PersistedState> {
+    // Text editors may save a hand-edited file with a UTF-8 BOM.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let strict_error = match serde_json::from_str::<PersistedState>(text) {
         Ok(state) => return Ok(state),
         Err(error) => error,
@@ -110,6 +112,17 @@ mod tests {
 
     fn settings_json(settings: serde_json::Value) -> String {
         serde_json::json!({ "version": 4, "settings": settings }).to_string()
+    }
+
+    #[test]
+    fn a_utf8_bom_from_a_text_editor_is_accepted() {
+        let mut settings = serde_json::to_value(AppSettings::default()).unwrap();
+        settings["top_bar_pinned"] = false.into();
+        let text = format!("\u{feff}{}", settings_json(settings));
+
+        let state = parse_persisted_state(&text).unwrap();
+
+        assert!(!state.settings.top_bar_pinned);
     }
 
     #[test]
