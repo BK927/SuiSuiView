@@ -141,7 +141,7 @@ cipher 0.5.2
 License: MIT OR Apache-2.0
 Source: https://github.com/RustCrypto/traits
 
-clipboard-win 5.4.1
+clipboard-win 5.4.3
 License: BSL-1.0
 Source: https://github.com/DoumanAsh/clipboard-win
 
@@ -318,7 +318,7 @@ foreign-types-shared 0.3.1
 License: MIT OR Apache-2.0
 Source: https://github.com/sfackler/foreign-types
 
-form_urlencoded 1.2.2
+form_urlencoded 1.2.3
 License: MIT OR Apache-2.0
 Source: https://github.com/servo/rust-url
 
@@ -482,11 +482,11 @@ khronos-egl 6.0.0
 License: MIT OR Apache-2.0
 Source: https://github.com/timothee-haudebourg/khronos-egl
 
-lcms2 6.1.1
+lcms2 6.3.0
 License: MIT
 Source: https://github.com/kornelski/rust-lcms2.git
 
-lcms2-sys 4.0.6
+lcms2-sys 4.2.0
 License: MIT
 Source: https://github.com/kornelski/rust-lcms2-sys.git
 
@@ -610,7 +610,7 @@ percent-encoding 2.3.2
 License: MIT OR Apache-2.0
 Source: https://github.com/servo/rust-url/
 
-pin-project-lite 0.2.17
+pin-project-lite 0.2.19
 License: Apache-2.0 OR MIT
 Source: https://github.com/taiki-e/pin-project-lite
 
@@ -854,7 +854,7 @@ unicode-width 0.2.2
 License: MIT OR Apache-2.0
 Source: https://github.com/unicode-rs/unicode-width
 
-url 2.5.8
+url 2.5.9
 License: MIT OR Apache-2.0
 Source: https://github.com/servo/rust-url
 
@@ -870,7 +870,7 @@ web-time 1.1.0
 License: MIT OR Apache-2.0
 Source: https://github.com/daxpedda/web-time
 
-webbrowser 1.2.1
+webbrowser 1.2.8
 License: MIT OR Apache-2.0
 Source: https://github.com/amodm/webbrowser-rs
 
@@ -1228,7 +1228,7 @@ litigation is filed.
 Additional Default Native Libraries
 -----------------------------------
 
-Little CMS (lcms2-sys 4.0.6): MIT, Copyright (c) 2023 Marti Maria Saguer.
+Little CMS 2.20 (lcms2-sys 4.2.0): MIT, Copyright (c) 1998-2026 Marti Maria Saguer.
 LZMA/XZ now use lzma-rust2 0.23.0 (Apache-2.0); bzip2 uses libbz2-rs-sys
 0.2.5 (bzip2-1.0.6). The previous lzma-sys/xz2 and bzip2-sys native libraries
 are no longer linked. Their replacements and original license files are
