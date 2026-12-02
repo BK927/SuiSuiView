@@ -338,6 +338,7 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("settings.file_associations.actions.title", "Windows 기본 앱"),
     ("settings.file_associations.actions.desc", "SuiSuiView를 선택 가능한 기본 앱 후보로 등록합니다."),
     ("settings.file_associations.note", "등록은 기본 앱을 직접 바꾸지 않습니다. Windows 기본 앱 설정에서 SuiSuiView를 선택해야 적용됩니다."),
+    ("settings.file_associations.packaged_desc", "Microsoft Store 설치판은 이미지와 만화 파일의 '연결 프로그램'에 SuiSuiView를 자동으로 추가합니다. 기본 앱으로 쓰려면 Windows 기본 앱 설정에서 선택하세요."),
     ("settings.file_associations.register_and_open", "등록하고 기본 앱 열기"),
     ("settings.file_associations.open_default_apps", "기본 앱 설정 열기"),
     ("settings.file_associations.unregister", "등록 제거"),

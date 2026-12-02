@@ -157,6 +157,10 @@ impl FileAssociationSelection {
 
 impl SuiSuiViewApp {
     pub(in crate::app) fn show_file_association_settings(&mut self, ui: &mut egui::Ui, i18n: I18n) {
+        if platform::is_packaged() {
+            self.show_packaged_file_association_note(ui, i18n);
+            return;
+        }
         let targets = available_targets();
         self.file_association_selection
             .sync_with_registration(&targets);
@@ -345,6 +349,24 @@ impl SuiSuiViewApp {
                 &[("error", error)],
             )),
         }
+    }
+
+    /// The Store package declares its file types in its manifest, so there is
+    /// nothing to register here; only the Windows default-app choice remains.
+    fn show_packaged_file_association_note(&mut self, ui: &mut egui::Ui, i18n: I18n) {
+        setting_group(
+            ui,
+            &i18n.text("settings.file_associations.actions.title"),
+            &i18n.text("settings.file_associations.packaged_desc"),
+            |ui| {
+                if ui
+                    .button(i18n.text("settings.file_associations.open_default_apps"))
+                    .clicked()
+                {
+                    self.open_windows_default_apps(i18n);
+                }
+            },
+        );
     }
 }
 

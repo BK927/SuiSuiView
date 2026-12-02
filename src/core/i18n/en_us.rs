@@ -338,6 +338,7 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("settings.file_associations.actions.title", "Windows Default Apps"),
     ("settings.file_associations.actions.desc", "Register SuiSuiView as a candidate app for selected file types."),
     ("settings.file_associations.note", "Registration does not change defaults directly. Choose SuiSuiView in Windows Default Apps to apply it."),
+    ("settings.file_associations.packaged_desc", "This Microsoft Store install adds SuiSuiView to Open with for image and comic files. To make it the default, choose it in Windows Default Apps."),
     ("settings.file_associations.register_and_open", "Register and open Default Apps"),
     ("settings.file_associations.open_default_apps", "Open Default Apps"),
     ("settings.file_associations.unregister", "Remove registration"),

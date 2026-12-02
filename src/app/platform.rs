@@ -104,7 +104,8 @@ pub(in crate::app) fn copy_color_image_to_clipboard(image: &ColorImage) -> Resul
 pub(in crate::app) fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        let args = windows_explorer_select_arguments(path);
+        let path = package::path_for_explorer(path);
+        let args = windows_explorer_select_arguments(&path);
         Command::new("explorer.exe")
             .args(args)
             .spawn()
@@ -187,7 +188,11 @@ pub(in crate::app) fn windows_explorer_select_arguments(path: &Path) -> [OsStrin
 #[cfg(target_os = "windows")]
 mod associations;
 #[cfg(target_os = "windows")]
+mod package;
+#[cfg(target_os = "windows")]
 pub(in crate::app) use associations::{
     open_windows_default_apps_for_suisuiview, register_file_associations,
     registered_file_extensions, unregister_file_associations,
 };
+#[cfg(target_os = "windows")]
+pub(in crate::app) use package::{is_packaged, packaged_app_user_model_id};

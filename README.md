@@ -165,6 +165,12 @@ asks you to choose the default application. Generic ZIP remains opt-in. Keep a
 portable folder in a permanent location after registering it, and unregister
 that copy before moving or deleting it.
 
+The Microsoft Store edition is an MSIX package built from the same verified ZIP
+(`scripts/build_msix.py`; the Store signs it). Its manifest declares the image
+and CBZ file types, so Settings > File associations only opens Windows Default
+Apps there. It keeps its own settings and bookmarks, does not share them with
+ZIP or MSI copies, and Windows removes them when the app is uninstalled.
+
 Installer builds use GNOME msitools/wixl 0.106, verified against its published
 SHA-256. The build tools are separate prerequisites and are not installed on
 users' PCs. Only first-party installer dialogs are included. CI tests MSI
@@ -394,8 +400,10 @@ On Windows, SuiSuiView keeps its data in these places:
 
 To remove everything, unregister file associations in Settings (or uninstall
 the MSI), close the app, and delete the folders above. Uninstalling the MSI
-keeps the data folders. A settings file that cannot be read at all is renamed
-to `state.json.unreadable-<time>` and replaced with defaults.
+keeps the data folders. The Microsoft Store edition keeps the same files under
+`%LOCALAPPDATA%\Packages\<package>\LocalCache\` instead, and uninstalling it
+removes them. A settings file that cannot be read at all is renamed to
+`state.json.unreadable-<time>` and replaced with defaults.
 
 Two things are remembered per book:
 

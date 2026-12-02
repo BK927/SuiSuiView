@@ -266,12 +266,16 @@ fn registered_extensions_in(
 }
 
 pub(in crate::app) fn open_windows_default_apps_for_suisuiview() -> Result<(), String> {
-    let context = Context::current()?;
-    Command::new("explorer.exe")
-        .arg(format!(
+    // A packaged app registers through its manifest, under its own AUMID.
+    let target = match super::packaged_app_user_model_id() {
+        Some(aumid) => format!("ms-settings:defaultapps?registeredAUMID={aumid}"),
+        None => format!(
             "ms-settings:defaultapps?registeredAppUser={}",
-            context.id
-        ))
+            Context::current()?.id
+        ),
+    };
+    Command::new("explorer.exe")
+        .arg(target)
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())

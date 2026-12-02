@@ -137,6 +137,47 @@ jobs:
           path: target/msi-fixtures/
           retention-days: 7
 
+  windows-msix:
+    needs: windows-x64
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install Pillow==11.3.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64-${{ github.sha }}
+          path: dist
+      - name: Package the verified ZIP as an unsigned Store MSIX
+        shell: pwsh
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $archive = @(Get-ChildItem dist -Filter '*-windows-x64.zip')
+          if ($archive.Count -ne 1) { throw 'Expected one Windows ZIP' }
+          Expand-Archive $archive[0].FullName -DestinationPath "$env:RUNNER_TEMP\payload"
+          $payload = @(Get-ChildItem "$env:RUNNER_TEMP\payload" -Directory)
+          if ($payload.Count -ne 1) { throw 'Expected one payload folder' }
+          # The Store identity comes from repository variables set after the
+          # Partner Center reservation; until then the package is a test build.
+          $identity = if ($env:MSIX_IDENTITY_NAME) {
+            @('--identity-name', $env:MSIX_IDENTITY_NAME, '--publisher', $env:MSIX_PUBLISHER,
+              '--publisher-display-name', $env:MSIX_PUBLISHER_DISPLAY_NAME)
+          } else { @('--test-identity') }
+          python scripts/build_msix.py --payload $payload[0].FullName --output msix @identity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-msix-${{ github.sha }}
+          path: msix/
+          if-no-files-found: error
+          retention-days: 30
+
   windows-msi-validation:
     needs: windows-msi
     runs-on: windows-2022
