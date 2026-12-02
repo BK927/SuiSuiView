@@ -25,20 +25,15 @@ impl StateStore {
             .and_then(|text| serde_json::from_str::<PersistedState>(&text).ok())
             .unwrap_or_default();
         state.settings.normalize_product_choices();
-        if looks_like_maximized_rect_artifact(&state.window) {
-            state.window = WindowPlacement::default();
-        }
 
-        let mut store = Self {
+        Self {
             path,
             books_dir,
             state,
             pending_books: BTreeMap::new(),
             state_dirty: false,
             books: Default::default(),
-        };
-        store.import_legacy_bookmarks();
-        store
+        }
     }
 
     pub fn book_record(&self, book_id: &str) -> Option<BookRecord> {
@@ -420,39 +415,6 @@ fn merge_setting_values(
     ))
 }
 
-/// One-time heal for window placement corrupted by the pre-fix maximize bug,
-/// where the *maximized* rect (the monitor work area plus the invisible resize
-/// borders) was persisted as the normal geometry with `maximized == false`. That
-/// artifact is unmistakable: a non-maximized placement whose physical origin is
-/// negative on both axes (the resize-border overhang a maximized window sits at)
-/// paired with an implausibly tall restore height. A genuine normal window can
-/// never produce that combination, so reset it to the default rather than
-/// restoring the window off-screen at monitor size. The real fix (native
-/// GetWindowPlacement + visibility gating) prevents new corruption; this only
-/// cleans the existing one. Intentionally narrow — it targets the observed
-/// corruption, not a general "too big" heuristic.
-fn looks_like_maximized_rect_artifact(placement: &WindowPlacement) -> bool {
-    if placement.maximized {
-        return false;
-    }
-    // `normal_rect_px` did not exist before the fix that made placement a pure
-    // GetWindowPlacement round-trip, so its presence proves this state was written
-    // by a build that can no longer produce the corruption. Without this the
-    // heuristic is not one-time at all: a tall window on a monitor arranged left
-    // of and above the primary has a legitimately negative origin on both axes,
-    // and gets reset to the default size on every single launch.
-    if placement.normal_rect_px.is_some() {
-        return false;
-    }
-    let Some([x, y]) = placement.outer_position_px else {
-        return false;
-    };
-    let Some([_, height]) = placement.inner_size else {
-        return false;
-    };
-    x < 0 && y < 0 && height > 1800.0
-}
-
 fn looks_like_archive_book(record: &BookRecord) -> bool {
     record
         .known_paths
@@ -466,63 +428,4 @@ fn path_looks_like_archive(path: &str) -> bool {
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "zip" | "cbz"))
-}
-
-#[cfg(test)]
-mod window_heal_tests {
-    use super::{looks_like_maximized_rect_artifact, WindowPlacement};
-
-    #[test]
-    fn heals_saved_maximized_rect_artifact() {
-        // Exact corrupt values observed in the field: the maximized rect of a
-        // left portrait monitor saved as normal geometry with maximized=false.
-        let placement = WindowPlacement {
-            inner_size: Some([1152.0, 1977.0]),
-            outer_position: Some([-1159.0, -7.0]),
-            outer_position_px: Some([-1449, -9]),
-            normal_rect_px: None,
-            maximized: false,
-        };
-        assert!(looks_like_maximized_rect_artifact(&placement));
-    }
-
-    #[test]
-    fn keeps_sane_placement() {
-        let placement = WindowPlacement {
-            inner_size: Some([1280.0, 820.0]),
-            outer_position: Some([100.0, 100.0]),
-            outer_position_px: Some([100, 100]),
-            normal_rect_px: None,
-            maximized: false,
-        };
-        assert!(!looks_like_maximized_rect_artifact(&placement));
-    }
-
-    #[test]
-    fn keeps_a_tall_left_and_above_placement_written_by_a_fixed_build() {
-        // Same shape as the artifact, but carrying `normal_rect_px` — only a build
-        // past the placement fix writes that, so this is a real window the user
-        // put on a portrait monitor arranged left of and above the primary.
-        let placement = WindowPlacement {
-            inner_size: Some([1152.0, 1900.0]),
-            outer_position: Some([-1159.0, -7.0]),
-            outer_position_px: Some([-1449, -9]),
-            normal_rect_px: Some([-1449, -9, -297, 1891]),
-            maximized: false,
-        };
-        assert!(!looks_like_maximized_rect_artifact(&placement));
-    }
-
-    #[test]
-    fn ignores_genuinely_maximized_placement() {
-        // A real maximized window carries maximized=true and must not be reset.
-        let placement = WindowPlacement {
-            inner_size: Some([1152.0, 1977.0]),
-            outer_position: Some([-1159.0, -7.0]),
-            outer_position_px: Some([-1449, -9]),
-            normal_rect_px: None,
-            maximized: true,
-        };
-        assert!(!looks_like_maximized_rect_artifact(&placement));
-    }
 }

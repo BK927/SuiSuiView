@@ -29,11 +29,6 @@ pub trait BookSource: Send + Sync {
     fn title(&self) -> &str;
     fn source_path(&self) -> &Path;
     fn book_id(&self) -> &str;
-    /// Previous identity generation for a source that can be migrated safely
-    /// only after the store also verifies its persisted path.
-    fn legacy_book_id(&self) -> Option<String> {
-        None
-    }
     fn page_count(&self) -> usize;
     /// Identity of the page for bookmarks, positions and lookups.
     fn page_name(&self, index: usize) -> Option<&str>;
@@ -413,7 +408,6 @@ pub struct FolderSource {
     root: PathBuf,
     title: String,
     book_id: String,
-    legacy_book_id: String,
     pages: Vec<FolderPage>,
     page_ids: Vec<PageId>,
     index_by_id: HashMap<PageId, usize>,
@@ -478,7 +472,6 @@ impl FolderSource {
             .unwrap_or("Folder")
             .to_owned();
         let book_id = frozen_book_id.unwrap_or_else(|| folder_book_id(&pages));
-        let legacy_book_id = legacy_folder_book_id(&pages);
 
         let page_ids: Vec<PageId> = pages
             .iter()
@@ -496,7 +489,6 @@ impl FolderSource {
             root,
             title,
             book_id,
-            legacy_book_id,
             pages,
             page_ids,
             index_by_id,
@@ -584,10 +576,6 @@ impl BookSource for FolderSource {
 
     fn source_instance_id(&self) -> u64 {
         self.instance_id
-    }
-
-    fn legacy_book_id(&self) -> Option<String> {
-        Some(self.legacy_book_id.clone())
     }
 
     fn source_cache_id(&self) -> u64 {
@@ -896,19 +884,6 @@ fn folder_book_id(pages: &[FolderPage]) -> String {
         hasher.update(&[0]);
     }
     format!("folder-v2:{}", hasher.finalize().to_hex())
-}
-
-fn legacy_folder_book_id(pages: &[FolderPage]) -> String {
-    let mut hasher = Hasher::new();
-    hasher.update(b"suisuiview:folder-v1\0");
-    hasher.update(&(pages.len() as u64).to_le_bytes());
-    for page in pages {
-        hasher.update(page.relative_name.as_bytes());
-        hasher.update(&[0]);
-        hasher.update(&page.byte_size.to_le_bytes());
-        hasher.update(&[0]);
-    }
-    format!("folder:{}", hasher.finalize().to_hex())
 }
 
 /// Bounded content identity for folder pages. Reading every byte of a large

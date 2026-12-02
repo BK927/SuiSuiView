@@ -622,8 +622,6 @@ pub struct PersistedState {
     pub window: WindowPlacement,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast_start_failure: Option<FastStartFailureNotice>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub books: BTreeMap<String, BookRecord>,
 }
 
 impl Default for PersistedState {
@@ -633,7 +631,6 @@ impl Default for PersistedState {
             settings: AppSettings::default(),
             window: WindowPlacement::default(),
             fast_start_failure: None,
-            books: BTreeMap::new(),
         }
     }
 }

@@ -69,7 +69,7 @@ fn adopt_record_does_not_use_a_canonical_alias_as_race_free_path_proof() {
 
     assert_eq!(
         store
-            .adopt_record_for_path("folder-v2:new", Some("folder:legacy"), &folder)
+            .adopt_record_for_path("folder-v2:new", &folder)
             .unwrap(),
         BookRecordAdoption::NotNeeded
     );
@@ -113,7 +113,7 @@ fn adopt_record_treats_a_canonical_alias_as_a_distinct_scope() {
 
     assert_eq!(
         store
-            .adopt_record_for_path("folder-v2:new", Some("folder:legacy"), &folder)
+            .adopt_record_for_path("folder-v2:new", &folder)
             .unwrap(),
         BookRecordAdoption::Conflict
     );
@@ -163,39 +163,6 @@ fn background_fork_keeps_pending_positions_without_copying_the_book_cache() {
     assert_eq!(background.pending_books["zip:background"].last_page, 8);
     assert!(background.books.borrow().records.is_empty());
     assert!(!background.books.borrow().all_loaded);
-    assert!(background.state.books.is_empty());
-}
-
-#[test]
-fn background_fork_does_not_clone_legacy_monolithic_book_records() {
-    let mut store = test_store("background-legacy-books");
-    store.state.books.insert(
-        "legacy:only".into(),
-        super::BookRecord {
-            book_id: "legacy:only".into(),
-            title: "Legacy".into(),
-            last_page: 3,
-            last_page_name: Some("004.jpg".into()),
-            total_pages: 10,
-            known_paths: vec!["C:/synthetic/legacy".into()],
-            reading_direction: ReadingDirection::RightToLeft,
-            fit_mode: FitMode::FitPage,
-            manual_zoom: None,
-            view_mode: None,
-            strip_offset_frac: None,
-            smart_spread_phase: 0,
-            path_positions: Default::default(),
-            page_bookmarks: Vec::new(),
-            upscale_probe: None,
-            updated_at: 1,
-        },
-    );
-
-    let background = store.fork_for_background();
-
-    assert!(background.state.books.is_empty());
-    assert_eq!(background.settings(), store.settings());
-    assert_eq!(background.window_placement(), store.window_placement());
 }
 
 #[test]
@@ -231,7 +198,7 @@ fn prepare_book_for_open_rekeys_and_resolves_only_the_automatic_position() {
 
     let background = store.fork_for_background();
     let hint = background
-        .discover_book_record_adoption("folder-v2:after", Some("folder:before"), path)
+        .discover_book_record_adoption("folder-v2:after", path)
         .unwrap();
     let prepared = store
         .prepare_book_for_open_from_hint("folder-v2:after", path, false, hint)
@@ -266,7 +233,7 @@ fn prepare_book_for_open_does_not_turn_a_manual_bookmark_into_resume() {
 
     let background = store.fork_for_background();
     let hint = background
-        .discover_book_record_adoption("folder-v2:manual-only", None, path)
+        .discover_book_record_adoption("folder-v2:manual-only", path)
         .unwrap();
     let prepared = store
         .prepare_book_for_open_from_hint("folder-v2:manual-only", path, true, hint)
@@ -335,7 +302,7 @@ fn ui_finalize_keeps_new_ui_resume_and_fresh_manual_metadata() {
         .set_book_upscale_probe("zip:prepared", probe.clone())
         .unwrap();
     let hint = background
-        .discover_book_record_adoption("zip:prepared", None, path)
+        .discover_book_record_adoption("zip:prepared", path)
         .unwrap();
 
     assert!(ui.upsert_book_record_deferred(BookRecordInput {
@@ -364,44 +331,6 @@ fn ui_finalize_keeps_new_ui_resume_and_fresh_manual_metadata() {
 }
 
 #[test]
-fn preferred_prepare_candidate_still_fails_closed_on_another_matching_record() {
-    let base = unique_base("prepare-preferred-ambiguous");
-    let path = Path::new("C:/synthetic/shared-folder");
-    let mut store = store_at(&base);
-    for book_id in ["folder:preferred", "folder:competing"] {
-        store
-            .upsert_book_record(BookRecordInput {
-                book_id,
-                title: "Shared folder",
-                last_page: 1,
-                last_page_name: Some("002.jpg"),
-                total_pages: 8,
-                path,
-                reading_direction: ReadingDirection::RightToLeft,
-                fit_mode: FitMode::FitPage,
-                manual_zoom: None,
-                view_mode: None,
-                strip_offset_frac: None,
-                smart_spread_phase: 0,
-            })
-            .unwrap();
-    }
-
-    let background = store.fork_for_background();
-    let hint = background
-        .discover_book_record_adoption("folder-v2:new", Some("folder:preferred"), path)
-        .unwrap();
-    let prepared = store
-        .prepare_book_for_open_from_hint("folder-v2:new", path, false, hint)
-        .unwrap();
-
-    assert_eq!(prepared.adoption, BookRecordAdoption::Ambiguous);
-    assert!(store.book_record("folder-v2:new").is_none());
-    assert!(store.book_record("folder:preferred").is_some());
-    assert!(store.book_record("folder:competing").is_some());
-}
-
-#[test]
 fn stale_adoption_hint_cannot_rekey_after_path_scope_changes() {
     let base = unique_base("prepare-stale-hint");
     let path = Path::new("C:/synthetic/stale-folder");
@@ -423,7 +352,7 @@ fn stale_adoption_hint_cannot_rekey_after_path_scope_changes() {
     .unwrap();
     let background = ui.fork_for_background();
     let hint = background
-        .discover_book_record_adoption("folder-v2:new", Some("folder:old"), path)
+        .discover_book_record_adoption("folder-v2:new", path)
         .unwrap();
 
     let mut other = store_at(&base);
@@ -467,7 +396,7 @@ fn ui_pending_competitor_invalidates_a_background_candidate_hint() {
     .unwrap();
     let hint = ui
         .fork_for_background()
-        .discover_book_record_adoption("folder-v2:new", Some("folder:old"), path)
+        .discover_book_record_adoption("folder-v2:new", path)
         .unwrap();
 
     assert!(ui.upsert_book_record_deferred(BookRecordInput {
@@ -515,15 +444,9 @@ fn fallback_candidate_stales_if_the_destination_becomes_pending_exact() {
     .unwrap();
     let hint = ui
         .fork_for_background()
-        .discover_book_record_adoption("folder-v2:new", None, path)
+        .discover_book_record_adoption("folder-v2:new", path)
         .unwrap();
-    assert!(matches!(
-        hint,
-        BookRecordAdoptionHint::Candidate {
-            preferred: false,
-            ..
-        }
-    ));
+    assert!(matches!(hint, BookRecordAdoptionHint::Candidate { .. }));
 
     assert!(ui.upsert_book_record_deferred(BookRecordInput {
         book_id: "folder-v2:new",
@@ -554,7 +477,7 @@ fn ui_pending_candidate_invalidates_a_background_not_found_hint() {
     let mut ui = store_at(&base);
     let hint = ui
         .fork_for_background()
-        .discover_book_record_adoption("folder-v2:new", None, path)
+        .discover_book_record_adoption("folder-v2:new", path)
         .unwrap();
     assert!(matches!(hint, BookRecordAdoptionHint::NotFound { .. }));
 
@@ -601,7 +524,7 @@ fn destination_exact_hint_ignores_a_new_old_identity_pending_candidate() {
     .unwrap();
     let hint = ui
         .fork_for_background()
-        .discover_book_record_adoption("folder-v2:destination", None, path)
+        .discover_book_record_adoption("folder-v2:destination", path)
         .unwrap();
     assert!(matches!(
         hint,
@@ -632,52 +555,6 @@ fn destination_exact_hint_ignores_a_new_old_identity_pending_candidate() {
 }
 
 #[test]
-fn destination_exact_hint_stales_if_its_preferred_pending_candidate_appears() {
-    let base = unique_base("prepare-destination-preferred-pending");
-    let path = Path::new("C:/synthetic/destination-preferred-pending");
-    let mut ui = store_at(&base);
-    ui.upsert_book_record(BookRecordInput {
-        book_id: "folder-v2:destination",
-        title: "Destination",
-        last_page: 5,
-        last_page_name: None,
-        total_pages: 8,
-        path,
-        reading_direction: ReadingDirection::RightToLeft,
-        fit_mode: FitMode::FitPage,
-        manual_zoom: None,
-        view_mode: None,
-        strip_offset_frac: None,
-        smart_spread_phase: 0,
-    })
-    .unwrap();
-    let hint = ui
-        .fork_for_background()
-        .discover_book_record_adoption("folder-v2:destination", Some("folder:preferred"), path)
-        .unwrap();
-
-    assert!(ui.upsert_book_record_deferred(BookRecordInput {
-        book_id: "folder:preferred",
-        title: "Preferred",
-        last_page: 2,
-        last_page_name: None,
-        total_pages: 8,
-        path,
-        reading_direction: ReadingDirection::RightToLeft,
-        fit_mode: FitMode::FitPage,
-        manual_zoom: None,
-        view_mode: None,
-        strip_offset_frac: None,
-        smart_spread_phase: 0,
-    }));
-
-    assert!(matches!(
-        ui.prepare_book_for_open_from_hint("folder-v2:destination", path, false, hint),
-        Err(PrepareBookForOpenError::StaleHint)
-    ));
-}
-
-#[test]
 fn value_only_resume_update_keeps_an_adoption_hint_valid() {
     let base = unique_base("prepare-resume-value-hint");
     let path = Path::new("C:/synthetic/resume-folder");
@@ -699,7 +576,7 @@ fn value_only_resume_update_keeps_an_adoption_hint_valid() {
     .unwrap();
     let hint = ui
         .fork_for_background()
-        .discover_book_record_adoption("folder-v2:new", Some("folder:old"), path)
+        .discover_book_record_adoption("folder-v2:new", path)
         .unwrap();
 
     assert!(ui.upsert_book_record_deferred(BookRecordInput {
@@ -748,7 +625,7 @@ fn non_scope_manual_metadata_update_keeps_an_adoption_hint_valid() {
         .unwrap();
     let hint = ui
         .fork_for_background()
-        .discover_book_record_adoption("folder-v2:new", Some("folder:old"), path)
+        .discover_book_record_adoption("folder-v2:new", path)
         .unwrap();
 
     ui.upsert_page_bookmark("folder:old", path, 1, "After", Some("002.jpg".into()))
@@ -806,7 +683,7 @@ fn background_discovery_recovers_an_abandoned_odd_revision() {
 
     let hint = store
         .fork_for_background()
-        .discover_book_record_adoption("folder-v2:missing", None, Path::new("C:/synthetic/missing"))
+        .discover_book_record_adoption("folder-v2:missing", Path::new("C:/synthetic/missing"))
         .unwrap();
 
     let revision: u64 = fs::read_to_string(base.join("books").join(".catalog-revision"))
@@ -825,7 +702,7 @@ fn discovery_hint_variants_carry_the_stable_revision() {
     let store = test_store("hint-revisions");
     let hint = store
         .fork_for_background()
-        .discover_book_record_adoption("folder-v2:missing", None, Path::new("C:/synthetic/missing"))
+        .discover_book_record_adoption("folder-v2:missing", Path::new("C:/synthetic/missing"))
         .unwrap();
     assert!(matches!(
         hint,

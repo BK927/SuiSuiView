@@ -2,7 +2,6 @@ use super::{BookRecord, StateStore};
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use crate::core::perf_trace::{self, PerfField};
 use directories::ProjectDirs;
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -182,50 +181,6 @@ impl StateStore {
         self.pending_books.remove(book_id);
         Ok(())
     }
-
-    // One-time import from the old monolithic state.json. During beta the resume
-    // history is disposable, so keep only the manual page bookmarks and discard
-    // the reading positions; books without bookmarks are dropped entirely.
-    pub(super) fn import_legacy_bookmarks(&mut self) {
-        if self.state.books.is_empty() {
-            return;
-        }
-        let book_ids: Vec<_> = self.state.books.keys().cloned().collect();
-        let mut removable = Vec::new();
-        for book_id in book_ids {
-            let Some(record) = self.state.books.get(&book_id).cloned() else {
-                continue;
-            };
-            if record.page_bookmarks.is_empty() {
-                removable.push(book_id);
-                continue;
-            }
-            let rescued = BookRecord {
-                book_id: record.book_id,
-                title: record.title,
-                last_page: 0,
-                last_page_name: None,
-                total_pages: record.total_pages,
-                known_paths: record.known_paths,
-                reading_direction: record.reading_direction,
-                fit_mode: record.fit_mode,
-                manual_zoom: None,
-                view_mode: None,
-                strip_offset_frac: None,
-                smart_spread_phase: 0,
-                path_positions: BTreeMap::new(),
-                page_bookmarks: record.page_bookmarks,
-                upscale_probe: record.upscale_probe,
-                updated_at: record.updated_at,
-            };
-            if self.merge_legacy_bookmark_record(&rescued).is_ok() {
-                removable.push(book_id);
-            }
-        }
-        // The split records are already durable. If cleanup fails, retain the
-        // monolithic copies in memory and on disk so a later launch can retry.
-        let _ = self.remove_legacy_book_records(&removable);
-    }
 }
 
 pub(super) fn state_file_path() -> PathBuf {
@@ -295,6 +250,7 @@ pub(super) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use crate::core::state::{FitMode, PageBookmark, PersistedState, ReadingDirection};
+    use std::collections::BTreeMap;
     use std::hint::black_box;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Instant, SystemTime, UNIX_EPOCH};

@@ -46,14 +46,9 @@ pub(in crate::app) fn prepare_source_open(
     let _stall_scope =
         crate::core::stall_trace::scope(crate::core::stall_trace::Stage::PrepareBook);
     let bookmark_path = bookmark_path_for_open(origin, opened_path, source.as_ref());
-    let legacy_book_id = source.legacy_book_id();
     let mut attempt = 0;
     let adoption_hint = loop {
-        match store.discover_book_record_adoption(
-            source.book_id(),
-            legacy_book_id.as_deref(),
-            bookmark_path,
-        ) {
+        match store.discover_book_record_adoption(source.book_id(), bookmark_path) {
             Ok(hint) => break hint,
             Err(error)
                 if error.kind() == std::io::ErrorKind::WouldBlock

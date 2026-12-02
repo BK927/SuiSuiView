@@ -28,7 +28,6 @@ use catalog::{
     restore_book_record, stabilize_book_catalog_locked, write_book_migration_journal,
     write_book_redirect, BookMigrationJournal,
 };
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -52,21 +51,10 @@ pub struct PreparedBookState {
 /// catalog revision is rechecked before the UI store acts on the hint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BookRecordAdoptionHint {
-    Candidate {
-        book_id: String,
-        preferred: bool,
-        revision: u64,
-    },
-    DestinationExact {
-        preferred_old_book_id: Option<String>,
-        revision: u64,
-    },
-    NotFound {
-        revision: u64,
-    },
-    Ambiguous {
-        revision: u64,
-    },
+    Candidate { book_id: String, revision: u64 },
+    DestinationExact { revision: u64 },
+    NotFound { revision: u64 },
+    Ambiguous { revision: u64 },
 }
 
 impl BookRecordAdoptionHint {
@@ -156,10 +144,6 @@ impl StateStore {
             settings: self.state.settings.clone(),
             window: self.state.window.clone(),
             fast_start_failure: self.state.fast_start_failure.clone(),
-            // Legacy monolithic records are never consulted by background
-            // adoption discovery. Avoid an O(library) deep clone on every open
-            // when a previous legacy-import cleanup could not be persisted.
-            books: BTreeMap::new(),
         };
         Self {
             path: self.path.clone(),
@@ -176,10 +160,9 @@ impl StateStore {
     pub fn discover_book_record_adoption(
         &self,
         book_id: &str,
-        preferred_old_book_id: Option<&str>,
         path: &Path,
     ) -> io::Result<BookRecordAdoptionHint> {
-        self.discover_book_record_adoption_unlocked(book_id, preferred_old_book_id, path)
+        self.discover_book_record_adoption_unlocked(book_id, path)
     }
 
     /// Revalidate a background hint and resolve the latest automatic resume in
@@ -203,23 +186,16 @@ impl StateStore {
     /// become unreachable under an id nothing will ask for again. The app causes
     /// this itself: deleting one page from a folder book re-opens the same folder
     /// with a fresh fingerprint.
-    ///
-    /// `preferred_old_book_id` is the legacy fingerprint of the just-opened
-    /// source. Looking it up first makes the common v1-to-v2 upgrade O(1), but
-    /// the path must still match; a weak legacy fingerprint alone never proves
-    /// that a moved folder is the same book.
     pub fn adopt_record_for_path(
         &mut self,
         book_id: &str,
-        preferred_old_book_id: Option<&str>,
         path: &Path,
     ) -> io::Result<BookRecordAdoption> {
-        // Compatibility path for non-loader callers. A stale catalog simply
-        // retries discovery; loader integration can retry asynchronously.
+        // Synchronous wrapper for callers outside the loader. A stale catalog
+        // simply retries discovery; loader integration can retry asynchronously.
         for _ in 0..3 {
             let background = self.fork_for_background();
-            let hint =
-                background.discover_book_record_adoption(book_id, preferred_old_book_id, path)?;
+            let hint = background.discover_book_record_adoption(book_id, path)?;
             match self.prepare_book_for_open_from_hint(book_id, path, false, hint) {
                 Ok(prepared) => return Ok(prepared.adoption),
                 Err(PrepareBookForOpenError::StaleHint) => continue,
@@ -235,7 +211,6 @@ impl StateStore {
     pub(super) fn discover_book_record_adoption_unlocked(
         &self,
         book_id: &str,
-        preferred_old_book_id: Option<&str>,
         path: &Path,
     ) -> io::Result<BookRecordAdoptionHint> {
         let wanted = path_key(path);
@@ -255,12 +230,8 @@ impl StateStore {
                 stabilize_book_catalog_locked(books_dir)?;
                 continue;
             }
-            let hint = self.discover_book_record_adoption_at_revision(
-                book_id,
-                preferred_old_book_id,
-                &wanted,
-                revision,
-            )?;
+            let hint =
+                self.discover_book_record_adoption_at_revision(book_id, &wanted, revision)?;
             if read_book_catalog_revision(books_dir)? == revision {
                 return Ok(hint);
             }
@@ -274,7 +245,6 @@ impl StateStore {
     fn discover_book_record_adoption_at_revision(
         &self,
         book_id: &str,
-        preferred_old_book_id: Option<&str>,
         wanted: &str,
         revision: u64,
     ) -> io::Result<BookRecordAdoptionHint> {
@@ -282,37 +252,8 @@ impl StateStore {
         let destination_has_exact_path = destination
             .as_ref()
             .is_some_and(|record| record_references_exact_path(record, wanted));
-        let preferred = match preferred_old_book_id.filter(|old_id| *old_id != book_id) {
-            Some(old_id) => self
-                .active_record_with_pending_fresh(old_id)?
-                .filter(|record| record_references_exact_path(record, wanted)),
-            None => None,
-        };
-
-        if let Some(preferred) = preferred {
-            let has_competing_candidate = self
-                .load_active_records_with_pending_fresh()?
-                .iter()
-                .any(|record| {
-                    record.book_id != book_id
-                        && record.book_id != preferred.book_id
-                        && record_references_exact_path(record, wanted)
-                });
-            return Ok(if has_competing_candidate {
-                BookRecordAdoptionHint::Ambiguous { revision }
-            } else {
-                BookRecordAdoptionHint::Candidate {
-                    book_id: preferred.book_id,
-                    preferred: true,
-                    revision,
-                }
-            });
-        }
         if destination_has_exact_path {
-            return Ok(BookRecordAdoptionHint::DestinationExact {
-                preferred_old_book_id: preferred_old_book_id.map(ToOwned::to_owned),
-                revision,
-            });
+            return Ok(BookRecordAdoptionHint::DestinationExact { revision });
         }
 
         let records = self.load_active_records_with_pending_fresh()?;
@@ -326,7 +267,6 @@ impl StateStore {
             [] => BookRecordAdoptionHint::NotFound { revision },
             [record] => BookRecordAdoptionHint::Candidate {
                 book_id: record.book_id.clone(),
-                preferred: false,
                 revision,
             },
             _ => BookRecordAdoptionHint::Ambiguous { revision },
@@ -378,9 +318,7 @@ impl StateStore {
         let destination = self.active_record_with_pending_fresh(book_id)?;
         let hint_still_matches = match &hint {
             BookRecordAdoptionHint::Candidate {
-                book_id: candidate,
-                preferred,
-                ..
+                book_id: candidate, ..
             } => {
                 let candidate_is_exact = self
                     .active_record_with_pending_fresh(candidate)?
@@ -388,23 +326,11 @@ impl StateStore {
                 let destination_is_exact = destination
                     .as_ref()
                     .is_some_and(|record| record_references_exact_path(record, &wanted));
-                candidate_is_exact && (*preferred || !destination_is_exact)
+                candidate_is_exact && !destination_is_exact
             }
-            BookRecordAdoptionHint::DestinationExact {
-                preferred_old_book_id,
-                ..
-            } => {
-                let destination_is_exact = destination
-                    .as_ref()
-                    .is_some_and(|record| record_references_exact_path(record, &wanted));
-                let preferred_became_candidate = match preferred_old_book_id {
-                    Some(preferred) if preferred != book_id => self
-                        .active_record_with_pending_fresh(preferred)?
-                        .is_some_and(|record| record_references_exact_path(&record, &wanted)),
-                    _ => false,
-                };
-                destination_is_exact && !preferred_became_candidate
-            }
+            BookRecordAdoptionHint::DestinationExact { .. } => destination
+                .as_ref()
+                .is_some_and(|record| record_references_exact_path(record, &wanted)),
             BookRecordAdoptionHint::NotFound { .. } => destination
                 .as_ref()
                 .is_none_or(|record| !record_references_exact_path(record, &wanted)),

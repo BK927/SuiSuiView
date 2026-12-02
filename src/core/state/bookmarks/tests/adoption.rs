@@ -24,9 +24,7 @@ fn adopt_record_for_path_rekeys_an_edited_folder_and_keeps_bookmarks() {
 
     // One image was added, so the content fingerprint is a different book id.
     assert_eq!(
-        store
-            .adopt_record_for_path("folder:after", Some("folder:before"), folder)
-            .unwrap(),
+        store.adopt_record_for_path("folder:after", folder).unwrap(),
         BookRecordAdoption::Adopted
     );
 
@@ -74,9 +72,7 @@ fn adopt_record_reloads_the_source_before_rekeying() {
         .unwrap();
 
     assert_eq!(
-        first
-            .adopt_record_for_path("folder:after", None, folder)
-            .unwrap(),
+        first.adopt_record_for_path("folder:after", folder).unwrap(),
         BookRecordAdoption::Adopted
     );
     let reopened = store_at(&base);
@@ -135,7 +131,7 @@ fn stale_cross_process_resume_write_cannot_recreate_a_retired_identity() {
 
     assert_eq!(
         migrator
-            .adopt_record_for_path("folder-v2:after", None, folder)
+            .adopt_record_for_path("folder-v2:after", folder)
             .unwrap(),
         BookRecordAdoption::Adopted
     );
@@ -176,7 +172,7 @@ fn stale_cross_process_manual_write_reports_the_retired_record_instead_of_recrea
 
     assert_eq!(
         migrator
-            .adopt_record_for_path("folder-v2:after", None, folder)
+            .adopt_record_for_path("folder-v2:after", folder)
             .unwrap(),
         BookRecordAdoption::Adopted
     );
@@ -212,15 +208,11 @@ fn returning_to_an_old_content_identity_reactivates_it_without_a_redirect_cycle(
         })
         .unwrap();
     assert_eq!(
-        store
-            .adopt_record_for_path("folder-v2:b", None, folder)
-            .unwrap(),
+        store.adopt_record_for_path("folder-v2:b", folder).unwrap(),
         BookRecordAdoption::Adopted
     );
     assert_eq!(
-        store
-            .adopt_record_for_path("folder-v2:a", None, folder)
-            .unwrap(),
+        store.adopt_record_for_path("folder-v2:a", folder).unwrap(),
         BookRecordAdoption::Adopted
     );
 
@@ -290,7 +282,7 @@ fn interrupted_identity_migration_is_completed_from_its_journal() {
     let mut recovered = store_at(&base);
     assert_eq!(
         recovered
-            .adopt_record_for_path("folder-v2:new", None, folder)
+            .adopt_record_for_path("folder-v2:new", folder)
             .unwrap(),
         BookRecordAdoption::NotNeeded
     );
@@ -303,7 +295,7 @@ fn interrupted_identity_migration_is_completed_from_its_journal() {
 }
 
 #[test]
-fn adopt_record_surfaces_rekey_errors_without_creating_a_destination() {
+fn adopt_record_leaves_a_corrupt_candidate_untouched() {
     let base = unique_base("adopt-record-error");
     let folder = Path::new("C:/books/edited-folder");
     let mut store = store_at(&base);
@@ -329,10 +321,10 @@ fn adopt_record_surfaces_rekey_errors_without_creating_a_destination() {
     let corrupt = b"{ truncated";
     fs::write(&old_record_path, corrupt).unwrap();
 
-    let error = store
-        .adopt_record_for_path("folder:after", Some("folder:before"), folder)
-        .expect_err("a malformed source record must stop the re-key");
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    // Path discovery skips records it cannot parse, so a corrupt record is
+    // never re-keyed, merged or rewritten.
+    let adoption = store.adopt_record_for_path("folder:after", folder).unwrap();
+    assert_eq!(adoption, BookRecordAdoption::NotNeeded);
     assert!(store.book_record("folder:after").is_none());
     assert_eq!(fs::read(old_record_path).unwrap(), corrupt);
 }
@@ -390,7 +382,7 @@ fn adopt_record_merges_into_a_destination_for_another_path() {
 
     assert_eq!(
         first
-            .adopt_record_for_path("folder:after", None, old_path)
+            .adopt_record_for_path("folder:after", old_path)
             .unwrap(),
         BookRecordAdoption::Adopted
     );
@@ -434,7 +426,7 @@ fn adopt_record_for_path_does_nothing_when_the_id_already_resolves() {
 
     assert_eq!(
         store
-            .adopt_record_for_path("folder:intact", None, folder)
+            .adopt_record_for_path("folder:intact", folder)
             .unwrap(),
         BookRecordAdoption::NotNeeded
     );
@@ -463,7 +455,7 @@ fn adopt_record_for_path_ignores_records_from_other_paths() {
 
     assert_eq!(
         store
-            .adopt_record_for_path("folder:new", None, Path::new("C:/books/unrelated"),)
+            .adopt_record_for_path("folder:new", Path::new("C:/books/unrelated"),)
             .unwrap(),
         BookRecordAdoption::NotNeeded
     );
@@ -495,7 +487,7 @@ fn adopt_record_does_not_trust_a_moved_legacy_fingerprint_without_path_proof() {
 
     assert_eq!(
         store
-            .adopt_record_for_path("folder-v2:new", Some("folder:legacy"), moved_path)
+            .adopt_record_for_path("folder-v2:new", moved_path)
             .unwrap(),
         BookRecordAdoption::NotNeeded
     );
@@ -532,7 +524,7 @@ fn adopt_record_refuses_to_move_other_copy_scopes() {
 
     assert_eq!(
         store
-            .adopt_record_for_path("folder-v2:edited-a", None, first_path)
+            .adopt_record_for_path("folder-v2:edited-a", first_path)
             .unwrap(),
         BookRecordAdoption::Conflict
     );
@@ -568,11 +560,12 @@ fn adopt_record_keeps_both_records_when_current_path_bookmarks_conflict() {
         .upsert_page_bookmark("folder:legacy", folder, 2, "Legacy mark", None)
         .unwrap();
 
+    // The destination already owns this path, so nothing is re-keyed into it.
     assert_eq!(
         store
-            .adopt_record_for_path("folder-v2:new", Some("folder:legacy"), folder)
+            .adopt_record_for_path("folder-v2:new", folder)
             .unwrap(),
-        BookRecordAdoption::Conflict
+        BookRecordAdoption::NotNeeded
     );
     assert_eq!(store.page_bookmarks("folder:legacy").len(), 1);
     assert!(store.page_bookmarks("folder-v2:new").is_empty());
@@ -603,7 +596,7 @@ fn adopt_record_does_not_pick_the_newest_of_ambiguous_candidates() {
 
     assert_eq!(
         store
-            .adopt_record_for_path("folder-v2:new", None, folder)
+            .adopt_record_for_path("folder-v2:new", folder)
             .unwrap(),
         BookRecordAdoption::Ambiguous
     );
@@ -650,7 +643,7 @@ fn manual_only_adoption_does_not_invent_an_automatic_resume_position() {
 
     assert_eq!(
         store
-            .adopt_record_for_path("folder-v2:new", Some("folder:legacy"), folder)
+            .adopt_record_for_path("folder-v2:new", folder)
             .unwrap(),
         BookRecordAdoption::Adopted
     );

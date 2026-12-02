@@ -40,14 +40,13 @@ fn folder_book_id_uses_bounded_content_identity_not_only_name_and_size() {
 }
 
 #[test]
-fn folder_identity_exposes_legacy_id_for_path_verified_migration() {
-    let dir = temp_test_dir("folder-legacy-id");
+fn folder_identity_uses_the_v2_fingerprint() {
+    let dir = temp_test_dir("folder-v2-id");
     fs::write(dir.join("page.jpg"), b"synthetic image contents").unwrap();
 
     let source = FolderSource::open(&dir).unwrap();
 
     assert!(source.book_id().starts_with("folder-v2:"));
-    assert!(source.legacy_book_id().unwrap().starts_with("folder:"));
 }
 
 #[test]

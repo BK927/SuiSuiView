@@ -13,7 +13,6 @@ fn old_state_without_settings_loads_defaults() {
 
     assert_eq!(state.settings, AppSettings::default());
     assert_eq!(state.window, WindowPlacement::default());
-    assert!(state.books.is_empty());
 }
 
 #[test]

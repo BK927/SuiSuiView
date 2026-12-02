@@ -7,7 +7,6 @@
 //! silently erase another app instance's newer fields.
 
 use super::book_files;
-use super::bookmarks::page_bookmark_order;
 use super::open_prepare::{
     book_record_path_scope_changed, read_book_redirect, run_book_catalog_mutation_locked,
     with_stable_book_catalog,
@@ -86,22 +85,6 @@ impl StateStore {
             &[PerfField::Bool("success", result.is_ok())],
         );
         result
-    }
-
-    pub(super) fn remove_legacy_book_records(&mut self, book_ids: &[String]) -> io::Result<()> {
-        if book_ids.is_empty() {
-            return Ok(());
-        }
-        self.mutate_state_file(|state| {
-            for book_id in book_ids {
-                state.books.remove(book_id);
-            }
-            ((), true)
-        })?;
-        for book_id in book_ids {
-            self.state.books.remove(book_id);
-        }
-        Ok(())
     }
 
     /// Persist an automatic-reading-position snapshot without replacing manual
@@ -183,34 +166,6 @@ impl StateStore {
         })
     }
 
-    /// Import the manual-bookmark domain from the legacy monolithic state
-    /// without replacing a newer split record's automatic reading position.
-    /// Re-running this after a failed `state.json` cleanup is idempotent.
-    pub(super) fn merge_legacy_bookmark_record(&mut self, legacy: &BookRecord) -> io::Result<()> {
-        let books_dir = self.books_dir.clone();
-        with_stable_book_catalog(&books_dir, |revision| {
-            if read_book_redirect(&books_dir, &legacy.book_id)?.is_some() {
-                return Ok(());
-            }
-            let path = book_record_path(&books_dir, &legacy.book_id);
-            let latest = read_book_record_fresh(&path, &legacy.book_id)?;
-            let (merged, changed) = merge_legacy_bookmark_record(latest.clone(), legacy);
-            if changed {
-                let write = || write_book_record_atomic(&path, &merged);
-                if book_record_path_scope_changed(latest.as_ref(), Some(&merged)) {
-                    run_book_catalog_mutation_locked(&books_dir, revision, write)?;
-                } else {
-                    write()?;
-                }
-            }
-            self.books
-                .borrow_mut()
-                .records
-                .insert(merged.book_id.clone(), merged);
-            Ok(())
-        })
-    }
-
     pub(super) fn ensure_book_record_shell_transaction(
         &mut self,
         book_id: &str,
@@ -274,47 +229,6 @@ fn manual_record_shell(book_id: &str, title: &str, total_pages: usize) -> BookRe
         upscale_probe: None,
         updated_at: 0,
     }
-}
-
-fn merge_legacy_bookmark_record(
-    latest: Option<BookRecord>,
-    legacy: &BookRecord,
-) -> (BookRecord, bool) {
-    let Some(mut merged) = latest else {
-        return (legacy.clone(), true);
-    };
-    let mut changed = false;
-    for legacy_path in &legacy.known_paths {
-        if !merged.known_paths.contains(legacy_path) {
-            merged.known_paths.push(legacy_path.clone());
-            changed = true;
-        }
-    }
-    for legacy_bookmark in &legacy.page_bookmarks {
-        match merged.page_bookmarks.iter_mut().find(|bookmark| {
-            bookmark.source_path == legacy_bookmark.source_path
-                && bookmark.page == legacy_bookmark.page
-        }) {
-            Some(bookmark) if legacy_bookmark.updated_at > bookmark.updated_at => {
-                *bookmark = legacy_bookmark.clone();
-                changed = true;
-            }
-            Some(_) => {}
-            None => {
-                merged.page_bookmarks.push(legacy_bookmark.clone());
-                changed = true;
-            }
-        }
-    }
-    if merged.upscale_probe.is_none() && legacy.upscale_probe.is_some() {
-        merged.upscale_probe.clone_from(&legacy.upscale_probe);
-        changed = true;
-    }
-    if changed {
-        merged.page_bookmarks.sort_by(page_bookmark_order);
-        merged.updated_at = merged.updated_at.max(legacy.updated_at);
-    }
-    (merged, changed)
 }
 
 pub(super) fn merge_reading_record(latest: Option<BookRecord>, update: &BookRecord) -> BookRecord {
@@ -467,7 +381,7 @@ fn read_state_fresh(path: &Path) -> io::Result<Option<PersistedState>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{merge_legacy_bookmark_record, merge_reading_record, state_lock_path};
+    use super::{merge_reading_record, state_lock_path};
     use crate::core::state::{
         AppSettings, BookRecord, FastStartFailureNotice, FitMode, PageBookmark, PersistedState,
         ReadingDirection, ReadingPosition, RendererMode, StateStore, WindowPlacement,
@@ -508,55 +422,6 @@ mod tests {
 
         assert_eq!(merged.last_page, 2);
         assert_eq!(merged.last_page_name.as_deref(), Some("002.jpg"));
-    }
-
-    #[test]
-    fn legacy_bookmarks_merge_without_replacing_the_newer_reading_position() {
-        let mut latest = record_at(7, 30);
-        latest.page_bookmarks.push(PageBookmark {
-            page: 2,
-            source_path: "book.cbz".into(),
-            title: "Newer manual mark".into(),
-            page_name: Some("003.jpg".into()),
-            pinned: false,
-            created_at: 20,
-            updated_at: 30,
-        });
-        let mut legacy = record_at(1, 10);
-        legacy.page_bookmarks.extend([
-            PageBookmark {
-                page: 2,
-                source_path: "book.cbz".into(),
-                title: "Older duplicate".into(),
-                page_name: Some("003.jpg".into()),
-                pinned: false,
-                created_at: 1,
-                updated_at: 10,
-            },
-            PageBookmark {
-                page: 4,
-                source_path: "book.cbz".into(),
-                title: "Legacy only".into(),
-                page_name: Some("005.jpg".into()),
-                pinned: false,
-                created_at: 1,
-                updated_at: 10,
-            },
-        ]);
-
-        let (merged, changed) = merge_legacy_bookmark_record(Some(latest), &legacy);
-
-        assert!(changed);
-        assert_eq!(merged.last_page, 7);
-        assert_eq!(merged.page_bookmarks.len(), 2);
-        assert!(merged
-            .page_bookmarks
-            .iter()
-            .any(|bookmark| bookmark.title == "Newer manual mark"));
-        assert!(merged
-            .page_bookmarks
-            .iter()
-            .any(|bookmark| bookmark.title == "Legacy only"));
     }
 
     #[test]
@@ -636,11 +501,10 @@ mod tests {
     }
 
     #[test]
-    fn single_setting_update_preserves_notice_and_legacy_books() {
+    fn single_setting_update_preserves_notice() {
         let base = unique_base("state-domain-preservation");
         let mut state = PersistedState::default();
         state.fast_start_failure = Some(notice("existing", false));
-        state.books.insert("zip:legacy".into(), record_at(3, 10));
         fs::create_dir_all(&base).unwrap();
         fs::write(
             base.join("state.json"),
@@ -655,7 +519,6 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(base.join("state.json")).unwrap()).unwrap();
         assert!(!persisted.settings.top_bar_pinned);
         assert_eq!(persisted.fast_start_failure.unwrap().stage, "existing");
-        assert!(persisted.books.contains_key("zip:legacy"));
     }
 
     #[test]
