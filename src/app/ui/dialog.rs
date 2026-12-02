@@ -67,7 +67,7 @@ pub(in crate::app) fn show_sized_frame(
 pub(in crate::app) fn setting_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     Frame::new()
         .fill(Color32::from_rgb(29, 32, 36))
-        .stroke(Stroke::new(1.0, Color32::from_rgb(58, 63, 70)))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(58, 63, 70)))
         .corner_radius(CornerRadius::same(7))
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, add_contents);
@@ -103,7 +103,7 @@ pub(in crate::app) fn nav_button(
     let stroke = if selected {
         theme::selected_stroke()
     } else {
-        Stroke::new(1.0, Color32::TRANSPARENT)
+        Stroke::new(1.0_f32, Color32::TRANSPARENT)
     };
     let color = if selected {
         theme::TEXT_PRIMARY

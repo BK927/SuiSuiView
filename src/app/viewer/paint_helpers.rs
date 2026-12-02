@@ -21,7 +21,7 @@ impl SuiSuiViewApp {
         color: Color32,
         tint: Color32,
     ) {
-        let stroke = Stroke::new(1.0, color.gamma_multiply(tint.a() as f32 / 255.0));
+        let stroke = Stroke::new(1.0_f32, color.gamma_multiply(tint.a() as f32 / 255.0));
         painter.rect_stroke(rect, 2.0, stroke, StrokeKind::Inside);
         painter.text(
             rect.center(),

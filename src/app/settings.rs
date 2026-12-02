@@ -328,7 +328,7 @@ impl SuiSuiViewApp {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(dialog_rect), |ui| {
                     egui::Frame::new()
                         .fill(egui::Color32::from_rgb(23, 25, 29))
-                        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(76, 82, 92)))
+                        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(76, 82, 92)))
                         .corner_radius(egui::CornerRadius::same(8))
                         .inner_margin(egui::Margin::symmetric(16, 14))
                         .show(ui, |ui| {
@@ -362,7 +362,7 @@ impl SuiSuiViewApp {
                                                 i18n.text("settings.gpu_confirm.restart_now"),
                                             )
                                             .fill(theme::ACCENT)
-                                            .stroke(egui::Stroke::new(1.0, theme::ACCENT_HOVER)),
+                                            .stroke(egui::Stroke::new(1.0_f32, theme::ACCENT_HOVER)),
                                         )
                                         .clicked()
                                     {
@@ -374,7 +374,7 @@ impl SuiSuiViewApp {
                                             egui::Button::new(i18n.text("common.cancel"))
                                                 .fill(egui::Color32::from_rgb(38, 41, 47))
                                                 .stroke(egui::Stroke::new(
-                                                    1.0,
+                                                    1.0_f32,
                                                     egui::Color32::from_rgb(58, 64, 73),
                                                 )),
                                         )

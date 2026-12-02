@@ -126,7 +126,7 @@ impl SuiSuiViewApp {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(dialog_rect), |ui| {
                     egui::Frame::new()
                         .fill(egui::Color32::from_rgb(23, 25, 29))
-                        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(76, 82, 92)))
+                        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(76, 82, 92)))
                         .corner_radius(egui::CornerRadius::same(8))
                         .inner_margin(egui::Margin::symmetric(16, 14))
                         .show(ui, |ui| {

@@ -134,7 +134,7 @@ impl SuiSuiViewApp {
                 egui::pos2(x, viewport.top()),
                 egui::pos2(x, viewport.bottom()),
             ],
-            egui::Stroke::new(1.0, Color32::WHITE),
+            egui::Stroke::new(1.0_f32, Color32::WHITE),
         );
         let sides = [self.debug_compare.left, self.debug_compare.right]
             .map(|side| self.effective_comparison_side(side));

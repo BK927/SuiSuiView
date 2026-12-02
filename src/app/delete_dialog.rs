@@ -121,7 +121,7 @@ impl SuiSuiViewApp {
                     Frame::new()
                         .fill(Color32::from_rgb(23, 25, 29))
                         .stroke(Stroke::new(
-                            1.0,
+                            1.0_f32,
                             if is_permanent {
                                 theme::ACCENT_HOVER
                             } else {
@@ -185,7 +185,7 @@ impl SuiSuiViewApp {
                                     let confirm_stroke = selected_button_stroke(
                                         pending.selected_action == DeleteDialogAction::Confirm,
                                         Stroke::new(
-                                            1.0,
+                                            1.0_f32,
                                             if is_permanent {
                                                 theme::ACCENT_HOVER
                                             } else {
@@ -210,7 +210,7 @@ impl SuiSuiViewApp {
                                     }
                                     let cancel_stroke = selected_button_stroke(
                                         pending.selected_action == DeleteDialogAction::Cancel,
-                                        Stroke::new(1.0, Color32::from_rgb(58, 64, 73)),
+                                        Stroke::new(1.0_f32, Color32::from_rgb(58, 64, 73)),
                                     );
                                     if ui
                                         .add_sized(

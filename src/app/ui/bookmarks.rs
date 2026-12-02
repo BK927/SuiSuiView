@@ -278,7 +278,7 @@ impl SuiSuiViewApp {
                 egui::Button::new(icons::icon_text(icons::DELETE, &label))
                     .min_size(egui::vec2(108.0, 40.0))
                     .fill(Color32::from_rgb(38, 41, 47))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(58, 64, 73))),
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(58, 64, 73))),
             )
             .on_hover_text(if self.bookmark_filter == BookmarkFilter::ThisBook {
                 self.i18n().text("bookmark.clear_this_book.help")
@@ -341,7 +341,7 @@ impl SuiSuiViewApp {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(dialog_rect), |ui| {
                     Frame::new()
                         .fill(Color32::from_rgb(23, 25, 29))
-                        .stroke(Stroke::new(1.0, Color32::from_rgb(76, 82, 92)))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(76, 82, 92)))
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::symmetric(16, 14))
                         .show(ui, |ui| {
@@ -368,7 +368,7 @@ impl SuiSuiViewApp {
                                             [82.0, 34.0],
                                             egui::Button::new(i18n.text("common.delete"))
                                                 .fill(theme::ACCENT)
-                                                .stroke(Stroke::new(1.0, theme::ACCENT_HOVER)),
+                                                .stroke(Stroke::new(1.0_f32, theme::ACCENT_HOVER)),
                                         )
                                         .clicked()
                                     {
@@ -380,7 +380,7 @@ impl SuiSuiViewApp {
                                             egui::Button::new(i18n.text("common.cancel"))
                                                 .fill(Color32::from_rgb(38, 41, 47))
                                                 .stroke(Stroke::new(
-                                                    1.0,
+                                                    1.0_f32,
                                                     Color32::from_rgb(58, 64, 73),
                                                 )),
                                         )
@@ -415,7 +415,7 @@ impl SuiSuiViewApp {
                 egui::pos2(rect.left(), rect.bottom() - 1.0),
                 egui::pos2(rect.right(), rect.bottom() - 1.0),
             ],
-            Stroke::new(1.0, Color32::from_rgb(45, 50, 57)),
+            Stroke::new(1.0_f32, Color32::from_rgb(45, 50, 57)),
         );
 
         for (index, filter) in filters.into_iter().enumerate() {
@@ -520,7 +520,7 @@ impl SuiSuiViewApp {
             } else {
                 theme::ROW_FILL
             })
-            .stroke(Stroke::new(1.0, Color32::from_rgb(49, 53, 60)))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(49, 53, 60)))
             .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(7, 6));
 
@@ -577,7 +577,7 @@ impl SuiSuiViewApp {
             painter.rect_stroke(
                 frame_response.response.rect,
                 CornerRadius::same(6),
-                Stroke::new(1.0, Color32::from_rgb(64, 70, 80)),
+                Stroke::new(1.0_f32, Color32::from_rgb(64, 70, 80)),
                 StrokeKind::Inside,
             );
         }
@@ -771,7 +771,7 @@ impl SuiSuiViewApp {
 fn bookmark_search_box(ui: &mut egui::Ui, search: &mut String, width: f32, i18n: I18n) {
     Frame::new()
         .fill(theme::INPUT_FILL)
-        .stroke(Stroke::new(1.0, Color32::from_rgb(58, 64, 73)))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(58, 64, 73)))
         .corner_radius(CornerRadius::same(7))
         .inner_margin(Margin::symmetric(12, 4))
         .show(ui, |ui| {
@@ -840,7 +840,7 @@ fn show_bookmark_thumbnail(ui: &mut egui::Ui, thumbnail: BookmarkThumbnailState)
     painter.rect_stroke(
         rect,
         CornerRadius::same(4),
-        Stroke::new(1.0, Color32::from_rgb(62, 66, 74)),
+        Stroke::new(1.0_f32, Color32::from_rgb(62, 66, 74)),
         StrokeKind::Inside,
     );
 
@@ -907,12 +907,12 @@ fn empty_bookmark_message(ui: &mut egui::Ui, text: &str, max_height: f32) {
     painter.rect_stroke(
         rect,
         CornerRadius::same(7),
-        Stroke::new(1.0, Color32::from_rgb(41, 46, 54)),
+        Stroke::new(1.0_f32, Color32::from_rgb(41, 46, 54)),
         StrokeKind::Inside,
     );
 
     let icon_center = egui::pos2(rect.center().x, rect.center().y - 20.0);
-    painter.circle_stroke(icon_center, 32.0, Stroke::new(1.6, theme::ACCENT));
+    painter.circle_stroke(icon_center, 32.0, Stroke::new(1.6_f32, theme::ACCENT));
     painter.text(
         icon_center,
         Align2::CENTER_CENTER,

@@ -113,7 +113,7 @@ impl SuiSuiViewApp {
         let indices = key_binding_indices(&draft.key_bindings, command);
         egui::Frame::new()
             .fill(theme::ROW_FILL)
-            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(43, 47, 53)))
+            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(43, 47, 53)))
             .inner_margin(egui::Margin::symmetric(10, 4))
             .show(ui, |ui| {
                 let (command_width, key_width, _) = shortcut_column_widths(ui.available_width());
@@ -585,7 +585,7 @@ fn shortcut_groups() -> [ShortcutGroup; 5] {
 fn keyboard_table_header(ui: &mut egui::Ui, i18n: I18n) {
     egui::Frame::new()
         .fill(egui::Color32::from_rgb(21, 25, 30))
-        .stroke(egui::Stroke::new(1.0, theme::SUBTLE_STROKE))
+        .stroke(egui::Stroke::new(1.0_f32, theme::SUBTLE_STROKE))
         .corner_radius(egui::CornerRadius::same(6))
         .inner_margin(egui::Margin::symmetric(14, 8))
         .show(ui, |ui| {
@@ -634,7 +634,7 @@ fn shortcut_group_header(ui: &mut egui::Ui, group: ShortcutGroup, i18n: I18n) {
     ui.add_space(8.0);
     egui::Frame::new()
         .fill(egui::Color32::from_rgb(17, 22, 27))
-        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(39, 44, 50)))
+        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(39, 44, 50)))
         .inner_margin(egui::Margin::symmetric(14, 8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {

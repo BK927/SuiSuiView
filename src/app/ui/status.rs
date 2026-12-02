@@ -60,7 +60,7 @@ impl SuiSuiViewApp {
             .show(ctx, |ui| {
                 Frame::new()
                     .fill(Color32::from_rgb(31, 33, 36))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(74, 78, 84)))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(74, 78, 84)))
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(10, 7))
                     .show(ui, |ui| {

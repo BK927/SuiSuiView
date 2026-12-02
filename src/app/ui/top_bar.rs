@@ -447,7 +447,7 @@ fn top_bar_frame(alpha: f32) -> Frame {
     Frame::new()
         .fill(theme::TOOLBAR_FILL.linear_multiply(alpha))
         .stroke(Stroke::new(
-            1.0,
+            1.0_f32,
             theme::SUBTLE_STROKE.linear_multiply(alpha),
         ))
         .inner_margin(Margin::symmetric(14, 7))
@@ -687,7 +687,7 @@ fn bookmark_toolbar_button(
 
     let fill = Color32::from_rgb(27, 29, 33);
     let hover_fill = Color32::from_rgb(38, 41, 47);
-    let stroke = Stroke::new(1.0, Color32::from_rgb(172, 31, 80));
+    let stroke = Stroke::new(1.0_f32, Color32::from_rgb(172, 31, 80));
     let icon_color = if can_bookmark_page {
         theme::ACCENT_HOVER
     } else {
@@ -735,8 +735,8 @@ fn bookmark_toolbar_button(
     let left = egui::pos2(center.x - 5.0, center.y - 2.5);
     let mid = egui::pos2(center.x, center.y + 3.0);
     let right = egui::pos2(center.x + 5.0, center.y - 2.5);
-    painter.line_segment([left, mid], Stroke::new(1.7, menu_color));
-    painter.line_segment([mid, right], Stroke::new(1.7, menu_color));
+    painter.line_segment([left, mid], Stroke::new(1.7_f32, menu_color));
+    painter.line_segment([mid, right], Stroke::new(1.7_f32, menu_color));
 
     BookmarkToolbarButtonResponse {
         bookmark_clicked: response.clicked() && icon_hovered,

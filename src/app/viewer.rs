@@ -207,7 +207,7 @@ impl SuiSuiViewApp {
             painter.rect_stroke(
                 rect.shrink(0.5),
                 0.0,
-                Stroke::new(1.0, ui::theme::SUBTLE_STROKE),
+                Stroke::new(1.0_f32, ui::theme::SUBTLE_STROKE),
                 StrokeKind::Inside,
             );
         }

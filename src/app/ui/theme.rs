@@ -25,27 +25,27 @@ pub(in crate::app) fn apply_app_theme(ctx: &egui::Context) {
     style.visuals.extreme_bg_color = INPUT_FILL;
     style.visuals.faint_bg_color = Color32::from_rgb(28, 31, 35);
     style.visuals.selection.bg_fill = CONTROL_FILL_ACTIVE;
-    style.visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_MUTED);
+    style.visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_MUTED);
     style.visuals.widgets.inactive.bg_fill = CONTROL_FILL;
-    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, SUBTLE_STROKE);
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, SUBTLE_STROKE);
     style.visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
     style.visuals.widgets.hovered.bg_fill = CONTROL_FILL_HOVER;
-    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(92, 97, 106));
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(92, 97, 106));
     style.visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
     style.visuals.widgets.active.bg_fill = CONTROL_FILL_ACTIVE;
-    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0, SELECT_STROKE);
+    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, SELECT_STROKE);
     style.visuals.widgets.active.corner_radius = CornerRadius::same(6);
-    style.visuals.window_stroke = Stroke::new(1.0, SUBTLE_STROKE);
+    style.visuals.window_stroke = Stroke::new(1.0_f32, SUBTLE_STROKE);
     style.spacing.button_padding = egui::vec2(12.0, 7.0);
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     ctx.set_style(style);
 }
 
 pub(in crate::app) fn subtle_stroke() -> Stroke {
-    Stroke::new(1.0, SUBTLE_STROKE)
+    Stroke::new(1.0_f32, SUBTLE_STROKE)
 }
 
 pub(in crate::app) fn selected_stroke() -> Stroke {
-    Stroke::new(1.4, SELECT_STROKE)
+    Stroke::new(1.4_f32, SELECT_STROKE)
 }

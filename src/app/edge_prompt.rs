@@ -48,7 +48,7 @@ impl SuiSuiViewApp {
             .show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(Color32::from_rgb(8, 9, 11))
-                    .stroke(Stroke::new(1.2, ui::theme::SUBTLE_STROKE))
+                    .stroke(Stroke::new(1.2_f32, ui::theme::SUBTLE_STROKE))
                     .corner_radius(egui::CornerRadius::same(14))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 10],
@@ -150,7 +150,7 @@ fn edge_prompt_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
         )
         .min_size(Vec2::new(220.0, 34.0))
         .fill(Color32::from_rgb(5, 6, 8))
-        .stroke(Stroke::new(1.0, Color32::from_rgb(52, 55, 60))),
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(52, 55, 60))),
     )
 }
 
