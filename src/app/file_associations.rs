@@ -44,6 +44,8 @@ struct FileAssociationTarget {
 #[derive(Debug, Clone)]
 pub(in crate::app) struct FileAssociationSelection {
     selected_target_ids: BTreeSet<&'static str>,
+    /// Whether the selection was read back from this copy's registration.
+    synced_with_registration: bool,
 }
 
 impl Default for FileAssociationSelection {
@@ -54,11 +56,43 @@ impl Default for FileAssociationSelection {
                 .filter(|target| target.default_selected)
                 .map(|target| target.id)
                 .collect(),
+            synced_with_registration: false,
         }
     }
 }
 
 impl FileAssociationSelection {
+    /// Shows the registration as it is: without this, the defaults reappear
+    /// on every launch and Register would silently replace earlier choices.
+    /// Nothing registered yet keeps the defaults.
+    fn sync_with_registration(&mut self, targets: &[FileAssociationTarget]) {
+        if self.synced_with_registration {
+            return;
+        }
+        self.synced_with_registration = true;
+        let known = all_known_extensions(targets);
+        let Ok(registered) = platform::registered_file_extensions(&known) else {
+            return;
+        };
+        if registered.is_empty() {
+            return;
+        }
+        self.select_registered(targets, &registered);
+    }
+
+    fn select_registered(&mut self, targets: &[FileAssociationTarget], registered: &[String]) {
+        self.selected_target_ids = targets
+            .iter()
+            .filter(|target| {
+                target
+                    .extensions
+                    .iter()
+                    .any(|extension| registered.iter().any(|r| r == extension))
+            })
+            .map(|target| target.id)
+            .collect();
+    }
+
     fn retain_available_targets(&mut self, targets: &[FileAssociationTarget]) {
         self.selected_target_ids
             .retain(|id| targets.iter().any(|target| target.id == *id));
@@ -124,6 +158,8 @@ impl FileAssociationSelection {
 impl SuiSuiViewApp {
     pub(in crate::app) fn show_file_association_settings(&mut self, ui: &mut egui::Ui, i18n: I18n) {
         let targets = available_targets();
+        self.file_association_selection
+            .sync_with_registration(&targets);
         self.file_association_selection
             .retain_available_targets(&targets);
 
@@ -500,5 +536,20 @@ mod tests {
         let extensions = selection.selected_extensions(&targets);
 
         assert!(extensions.contains(&".zip"));
+    }
+
+    #[test]
+    fn registered_extensions_select_the_targets_that_own_them() {
+        let targets = available_targets();
+        let mut selection = FileAssociationSelection::default();
+
+        selection.select_registered(&targets, &[".cbz".to_owned(), ".jpeg".to_owned()]);
+
+        let selected: std::collections::BTreeSet<_> = targets
+            .iter()
+            .filter(|target| selection.is_selected(**target))
+            .map(|target| target.id)
+            .collect();
+        assert_eq!(selected, ["cbz", "jpeg"].into_iter().collect());
     }
 }

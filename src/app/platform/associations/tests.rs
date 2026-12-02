@@ -343,3 +343,17 @@ fn windows_registry_round_trip_uses_only_a_unique_test_root() {
         assert!(registry.read(&change.key, &change.name).unwrap().is_none());
     }
 }
+
+#[test]
+fn registered_extensions_read_back_only_this_copys_selection() {
+    let portable = Context::for_executable(Path::new("C:\\Viewer\\suisuiview.exe"), false).unwrap();
+    let other = Context::for_executable(Path::new("D:\\copy\\suisuiview.exe"), false).unwrap();
+    let known = ["png", "jpg", "cbz"];
+    let mut registry = MemoryRegistry::default();
+    apply(&mut registry, &plan(&portable, &["png"], &known).unwrap()).unwrap();
+    apply(&mut registry, &plan(&other, &["cbz"], &known).unwrap()).unwrap();
+
+    let registered = registered_extensions_in(&registry, &portable, &known).unwrap();
+
+    assert_eq!(registered, vec![".png".to_owned()]);
+}

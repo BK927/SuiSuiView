@@ -189,5 +189,5 @@ mod associations;
 #[cfg(target_os = "windows")]
 pub(in crate::app) use associations::{
     open_windows_default_apps_for_suisuiview, register_file_associations,
-    unregister_file_associations,
+    registered_file_extensions, unregister_file_associations,
 };

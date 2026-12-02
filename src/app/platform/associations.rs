@@ -241,6 +241,30 @@ pub(in crate::app) fn unregister_file_associations(known: &[&str]) -> Result<(),
     update(&[], known)
 }
 
+/// Extensions this copy currently registers, so the settings page can show the
+/// real registration instead of the defaults.
+pub(in crate::app) fn registered_file_extensions(known: &[&str]) -> Result<Vec<String>, String> {
+    registered_extensions_in(&WindowsRegistry, &Context::current()?, known)
+}
+
+fn registered_extensions_in(
+    registry: &impl Registry,
+    context: &Context,
+    known: &[&str],
+) -> Result<Vec<String>, String> {
+    let associations = format!("{}\\FileAssociations", context.capabilities());
+    let mut registered = Vec::new();
+    for extension in known
+        .iter()
+        .filter_map(|extension| normalize(extension).ok())
+    {
+        if registry.read(&associations, &extension)?.is_some() {
+            registered.push(extension);
+        }
+    }
+    Ok(registered)
+}
+
 pub(in crate::app) fn open_windows_default_apps_for_suisuiview() -> Result<(), String> {
     let context = Context::current()?;
     Command::new("explorer.exe")
