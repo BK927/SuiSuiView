@@ -1272,8 +1272,8 @@ AMD FidelityFX Super Resolution 1.0
 License: MIT
 Copyright: Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
 Source: https://github.com/GPUOpen-Effects/FidelityFX-FSR
-Note: SuiSuiView includes a WGSL port of the FSR1 EASU and RCAS equations for
-experimental display-upscale evaluation.
+Note: SuiSuiView includes a WGSL port of the FSR1 EASU and RCAS equations,
+used by the display upscaler and the benchmark tools.
 
 NVIDIA Image Scaling
 License: MIT
@@ -1298,8 +1298,9 @@ ArtCNN
 License: MIT
 Copyright: Copyright (c) 2024 Joao Chrisostomo, Kacper Michajłow
 Source: https://github.com/Artoriuz/ArtCNN
-  Note: The `--upscale-bench`, hidden display, and `--artcnn-render`
-  experiments include generated WGSL ports derived from these GLSL shaders:
+  Note: The experimental display upscalers, `--upscale-bench`, and
+  `--artcnn-render` include generated WGSL ports derived from these GLSL
+  shaders:
   `GLSL/ArtCNN_C4F16.glsl`
   (`33d06265dcc83f0e521aa7343571022b3d76c9c4b05f98b61f75a5efd67bd921`),
   `GLSL/ArtCNN_C4F16_DN.glsl`
@@ -1312,8 +1313,7 @@ Source: https://github.com/Artoriuz/ArtCNN
   (`9eb5fe4d4448bfeaa3752c733b6a17f815dce612809a55df5ee64aa670871d83`),
   and `GLSL/ArtCNN_C4F32_DS.glsl`
   (`e7e7adbec118c8f5547dbadac25b0ab96e7944c57f7022324985ca415dc84bd0`).
-  The port predicts luma and merges source chroma in the final pass. It is not
-  exposed as a user-facing display mode yet.
+  The port predicts luma and merges source chroma in the final pass.
 
 SPAN
 License: Apache-2.0
@@ -1359,16 +1359,13 @@ Source: https://github.com/funnyplanter/CuNNy
   `mpv/soft/CuNNy-4x12-SOFT.glsl`, and
   `mpv/soft/CuNNy-4x16-SOFT.glsl`, and
   `mpv/soft/CuNNy-4x24-SOFT.glsl`, and
-  `mpv/soft/CuNNy-4x32-SOFT.glsl`, and
   `mpv/ds/CuNNy-faster-DS.glsl`, and
   `mpv/ds/CuNNy-fast-DS.glsl`, and
   `mpv/ds/CuNNy-2x12-DS.glsl`, and
   `mpv/ds/CuNNy-3x12-DS.glsl`, and
   `mpv/ds/CuNNy-4x12-DS.glsl`, and
   `mpv/ds/CuNNy-4x16-DS.glsl`, and
-  `mpv/ds/CuNNy-4x24-DS.glsl`, and
-  `mpv/ds/CuNNy-4x32-DS.glsl`, and
-  `mpv/ds/CuNNy-8x32-DS.glsl`. SuiSuiView is GPL-3.0-only, so the
+  `mpv/ds/CuNNy-4x24-DS.glsl`. SuiSuiView is GPL-3.0-only, so the
   GPL/LGPL-compatible source terms are accepted here. The corresponding
   generated WGSL source is included in the repository.
   The LGPL version 3 text is also supplied in licenses/LGPL-3.0.txt.
