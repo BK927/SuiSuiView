@@ -474,6 +474,9 @@ impl AppSettings {
         if !self.wgpu_upscale_method.user_selectable() {
             self.wgpu_upscale_method = WgpuUpscaleMethod::Auto;
         }
+        // There is no setting for this any more; a saved CpuOnly would silently
+        // turn off every GPU effect, upscaler and deband pass.
+        self.gpu_effect_mode = GpuEffectMode::Auto;
 
         self.fixed_2x_sr_min_scale_pct = self
             .fixed_2x_sr_min_scale_pct

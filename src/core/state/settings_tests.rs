@@ -525,3 +525,15 @@ fn compare_is_hidden_by_default_but_explicit_preferences_survive() {
         assert_eq!(restored.compare, visible);
     }
 }
+
+#[test]
+fn a_saved_cpu_only_effect_mode_is_normalized_to_auto() {
+    let mut settings = AppSettings {
+        gpu_effect_mode: GpuEffectMode::CpuOnly,
+        ..AppSettings::default()
+    };
+
+    settings.normalize_product_choices();
+
+    assert_eq!(settings.gpu_effect_mode, GpuEffectMode::Auto);
+}

@@ -4,7 +4,7 @@ use super::{
     settings_rendering, settings_view, SuiSuiViewApp,
 };
 use crate::core::i18n::I18n;
-use crate::core::state::{AppSettings, GpuEffectMode, Language, RendererMode, WgpuUpscaleMethod};
+use crate::core::state::{AppSettings, Language, RendererMode, WgpuUpscaleMethod};
 use egui::{self, RichText};
 
 /// egui temp-memory key for the settings draft held while a value is dragged.
@@ -116,10 +116,6 @@ impl SuiSuiViewApp {
         let mut changed = false;
         let fast_start_failure_notice = self.fast_start_failure_notice.clone();
         let mut fast_start_action = None;
-        if draft.gpu_effect_mode != GpuEffectMode::Auto {
-            draft.gpu_effect_mode = GpuEffectMode::Auto;
-            changed = true;
-        }
         let mut active_section = self.settings_section;
         let i18n = self.i18n();
         // Display-cache payload estimates, not process RAM or driver VRAM. egui
