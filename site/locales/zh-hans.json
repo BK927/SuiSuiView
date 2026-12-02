@@ -21,6 +21,16 @@
   "cta_github": "在 GitHub 查看",
   "cta_build": "从源码构建",
   "status": "开发中。尚未公开可执行文件或 Microsoft Store 版本。",
+  "status_short": "仅提供源代码构建",
+  "strip_scale": "适配宽度 约1.8倍",
+  "credit": "Give My Regards to Black Jack · SHUHO SATO",
+  "proof_alts": {
+    "bilinear": "在 SuiSuiView 中用 WGSL Bilinear 放大的漫画页面局部",
+    "anime4k": "同一局部用 Anime4K v3.2 CNN x2 M 放大",
+    "cunny": "同一局部用 CuNNy veryfast NVL 放大"
+  },
+  "proof_note": "这是在 SuiSuiView 中对同一区域的实际截图：作者允许自由使用的 Give My Regards to Black Jack 日文版第 1 卷第 95 页（原始页面 1414 × 2000 像素），在 2542 像素宽的窗口中以单页、适配宽度约 1.8 倍显示，并按算法分别截图。这不是画质基准测试，也不表示某种算法始终更好。",
+  "loupe_hint": "将指针移到图条上，可用放大镜比较三张图的同一位置。",
   "language_label": "介绍页面语言",
   "screens_note": "截图来自实际应用，使用自行创作的示例图片。应用界面目前支持英语和韩语。",
   "quality_title": "小图片，也能按你的偏好放大。",
@@ -30,8 +40,6 @@
     ["常用设置放在手边", "选择在顶部工具栏中显示哪些 CPU 放大滤镜和 GPU 放大算法，阅读时即可切换。"],
     ["不只是放大", "可调整伽马、亮度、对比度、反色、平滑等显示效果。GPU 还提供去色带和线性光缩小选项；缩小滤镜本身为固定设置。"]
   ],
-  "comparison_note": "在同一 1283 × 851 应用窗口中，将 360 × 504 的示例适配页面，显示放大约 1.51 倍后分别截图。原始图片未被修改。打开图片可查看原始尺寸；这些只是视觉示例，不是画质基准测试，也不表示某种算法始终更好。",
-  "detail_note": "每张图显示截图中的同一区域，未经平滑处理直接放大，便于查看线条和小字的差异。点击图片可打开完整截图。",
   "gpu_note_title": "如何使用 GPU 放大",
   "gpu_note": "GPU 加速默认开启。选择放大算法并使用适配模式即可：GPU 超分辨率用于适配模式下的放大，手动缩放不使用这条超分辨率处理路径。如果 GPU 加速因启动失败等原因被关闭，请在设置中启用并重启应用。这些是阅读时的显示效果，不是图片转换或超分辨率图片导出工具。效果与速度取决于图片、设置和硬件。",
   "controls_title": "让查看器适应你的操作习惯。",
@@ -60,7 +68,6 @@
   ],
   "build_title": "现在可用源码，发行版正在准备。",
   "build_intro": "SuiSuiView 目前处于 Alpha 阶段。你可以查看源码并自行构建。Windows 可执行文件和 Microsoft Store 版本尚未公开。",
-  "planned": "计划中的发行方式",
   "github_title": "免费的 GitHub 版",
   "github_body": "免费提供具有相同核心查看功能的可执行文件和源码。新版本发布后，由用户从 GitHub 手动下载并更新。",
   "store_title": "付费的 Microsoft Store 版",
@@ -94,11 +101,8 @@
     "reading-spread": ["SuiSuiView 以双页模式显示原创几何漫画页面", "双页阅读 · 实际应用中的原创示例"],
     "reading-vertical": ["SuiSuiView 以纵向阅读模式显示原创示例画格", "纵向阅读 · 连续浏览本地图片"],
     "reading-bookmarks": ["SuiSuiView 书签面板中的示例页面缩略图", "书签 · 通过缩略图返回保存的页面"],
-    "upscale-bilinear": ["在 SuiSuiView 中使用 WGSL Bilinear 放大的示例", "WGSL Bilinear · 适配页面 · 约 1.51 倍"],
-    "upscale-anime4k": ["在 SuiSuiView 中使用 Anime4K v3.2 CNN x2 M 放大的同一示例", "Anime4K v3.2 CNN x2 M · 适配页面 · 约 1.51 倍"],
-    "upscale-cunny": ["在 SuiSuiView 中使用 CuNNy veryfast NVL 放大的同一示例", "CuNNy veryfast NVL · 适配页面 · 约 1.51 倍"],
-    "custom-controls": ["SuiSuiView 键盘设置中将 Ctrl+Right 分配给下一页", "1. 键盘 · 将 Ctrl+Right 分配给下一页"],
-    "custom-mouse": ["SuiSuiView 鼠标设置中将向下滚轮分配给上一页", "2. 鼠标 · 将向下滚轮设为上一页"],
-    "custom-toolbar": ["SuiSuiView 固定顶部工具栏，并提供 CuNNy veryfast NVL 快捷选项", "3. 工具栏 · 固定工具栏，把 CuNNy 放在手边"]
+    "custom-controls": ["SuiSuiView 键盘设置中将 Ctrl+Right 分配给下一页", "键盘 · 将 Ctrl+Right 分配给下一页"],
+    "custom-mouse": ["SuiSuiView 鼠标设置中将向下滚轮分配给上一页", "鼠标 · 将向下滚轮设为上一页"],
+    "custom-toolbar": ["SuiSuiView 固定顶部工具栏，并提供 CuNNy veryfast NVL 快捷选项", "工具栏 · 固定工具栏，把 CuNNy 放在手边"]
   }
 }

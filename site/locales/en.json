@@ -21,6 +21,16 @@
   "cta_github": "View on GitHub",
   "cta_build": "Build from source",
   "status": "In development. No public executable or Microsoft Store release yet.",
+  "status_short": "source build only",
+  "strip_scale": "≈1.8× fit width",
+  "credit": "Give My Regards to Black Jack · SHUHO SATO",
+  "proof_alts": {
+    "bilinear": "Detail of a manga page enlarged with WGSL Bilinear in SuiSuiView",
+    "anime4k": "The same detail enlarged with Anime4K v3.2 CNN x2 M",
+    "cunny": "The same detail enlarged with CuNNy veryfast NVL"
+  },
+  "proof_note": "Real SuiSuiView captures of the same area: Give My Regards to Black Jack vol. 1, page 95, from the author's free-to-use files (source page 1414 × 2000 px), shown as a single page in fit width at about 1.8× in a 2542 px wide window. These are separate qualitative captures, not a benchmark or a claim that one method is always better.",
+  "loupe_hint": "Point at a strip to compare the same spot in all three under a loupe.",
   "language_label": "Website language",
   "screens_note": "Actual app captures using original sample artwork. The app interface currently supports English and Korean.",
   "quality_title": "A closer look, with a choice of upscalers.",
@@ -30,8 +40,6 @@
     ["Keep your favorites close", "Choose which CPU enlargement filters and GPU upscalers appear in the top bar. Switch between your favorites while reading."],
     ["More than enlargement", "Adjust display effects such as gamma, brightness, contrast, inversion and smoothing. GPU options include debanding and linear-light downscaling; the downscaling filters themselves are fixed."]
   ],
-  "comparison_note": "The same 360 × 504 sample in a 1283 × 851 app window, fit to page at approximately 1.51× display enlargement. These are separate, qualitative captures with the source unchanged. Open each image at full size; this is not a quality benchmark or a claim that one method is always better.",
-  "detail_note": "Each frame shows the same region of its capture, enlarged without smoothing so differences in lines and small text stay visible. Select a frame to open the full capture.",
   "gpu_note_title": "How GPU upscaling works here",
   "gpu_note": "GPU acceleration is on by default. Choose an upscaler and a fit mode: GPU super-resolution is used for enlargement in fit modes; manual zoom does not use this super-resolution path. If GPU acceleration was turned off, for example after a GPU startup failure, enable it in settings and restart the app. These are viewing effects, not file conversion or an upscaled-image export tool. Results and speed depend on the image, settings and hardware.",
   "controls_title": "The controls should fit your hands.",
@@ -60,7 +68,6 @@
   ],
   "build_title": "Open source today. Distribution is next.",
   "build_intro": "SuiSuiView is in Alpha. You can inspect and build the source now. Public Windows executables and the Microsoft Store edition are not available yet.",
-  "planned": "Planned distribution",
   "github_title": "Free on GitHub",
   "github_body": "Free executables and source code, with the same core viewer. Download new versions from GitHub and update them yourself.",
   "store_title": "Paid on Microsoft Store",
@@ -94,11 +101,8 @@
     "reading-spread": ["SuiSuiView showing original geometric comic pages in two-page view", "Two-page reading · Original sample pages in the actual app"],
     "reading-vertical": ["SuiSuiView displaying original sample panels in vertical reading mode", "Vertical view · Read a local image sequence as a continuous strip"],
     "reading-bookmarks": ["The SuiSuiView bookmark panel with sample-page thumbnails", "Bookmarks · Return to saved pages from their thumbnails"],
-    "upscale-bilinear": ["The original sample enlarged with WGSL Bilinear in SuiSuiView", "WGSL Bilinear · Fit to page · ≈1.51×"],
-    "upscale-anime4k": ["The same sample enlarged with Anime4K v3.2 CNN x2 M in SuiSuiView", "Anime4K v3.2 CNN x2 M · Fit to page · ≈1.51×"],
-    "upscale-cunny": ["The same sample enlarged with CuNNy veryfast NVL in SuiSuiView", "CuNNy veryfast NVL · Fit to page · ≈1.51×"],
-    "custom-controls": ["SuiSuiView keyboard settings with Ctrl+Right assigned to the next page", "1. Keyboard · Assign Ctrl+Right to the next page"],
-    "custom-mouse": ["SuiSuiView mouse settings with wheel down assigned to the previous page", "2. Mouse · Set wheel down to the previous page"],
-    "custom-toolbar": ["SuiSuiView with a pinned top bar and CuNNy veryfast NVL available in its quick controls", "3. Toolbar · Pin the bar and keep CuNNy within reach"]
+    "custom-controls": ["SuiSuiView keyboard settings with Ctrl+Right assigned to the next page", "Keyboard · Assign Ctrl+Right to the next page"],
+    "custom-mouse": ["SuiSuiView mouse settings with wheel down assigned to the previous page", "Mouse · Set wheel down to the previous page"],
+    "custom-toolbar": ["SuiSuiView with a pinned top bar and CuNNy veryfast NVL available in its quick controls", "Toolbar · Pin the bar and keep CuNNy within reach"]
   }
 }

@@ -21,6 +21,16 @@
   "cta_github": "GitHubで見る",
   "cta_build": "ソースからビルド",
   "status": "開発中です。実行ファイルとMicrosoft Store版はまだ公開していません。",
+  "status_short": "ソースビルドのみ",
+  "strip_scale": "幅に合わせる 約1.8倍",
+  "credit": "ブラックジャックによろしく · 佐藤秀峰",
+  "proof_alts": {
+    "bilinear": "SuiSuiViewでWGSL Bilinearを使って拡大した漫画ページの一部",
+    "anime4k": "同じ部分をAnime4K v3.2 CNN x2 Mで拡大した画面",
+    "cunny": "同じ部分をCuNNy veryfast NVLで拡大した画面"
+  },
+  "proof_note": "SuiSuiViewで同じ範囲を実際にキャプチャしました。作者が自由利用を認めている『ブラックジャックによろしく』1巻95ページ（元のページは1414 × 2000ピクセル）を、幅2542ピクセルのウィンドウで単ページ・幅に合わせる表示（約1.8倍）にして、方式ごとに撮影しています。画質ベンチマークや、特定の方式が常に優れるという主張ではありません。",
+  "loupe_hint": "帯にポインターを合わせると、3枚の同じ位置をルーペで比べられます。",
   "language_label": "紹介ページの言語",
   "screens_note": "自作のサンプルを実際のアプリで開いた画面です。アプリのUIは現在、英語と韓国語に対応しています。",
   "quality_title": "小さな画像を、好みの方法で大きく。",
@@ -30,8 +40,6 @@
     ["よく使う設定を手元に", "上部バーに表示するCPU拡大フィルターとGPUアップスケーラーを選び、読みながら切り替えられます。"],
     ["拡大以外の画質設定も", "ガンマ、明るさ、コントラスト、色反転、スムージングなどの表示効果を調整できます。GPUではデバンディングとリニアライトでの縮小も選べます。縮小フィルター自体は固定です。"]
   ],
-  "comparison_note": "同じ360 × 504のサンプルを、1283 × 851のアプリウィンドウで画面に合わせて約1.51倍に拡大し、個別に撮影しています。元の画像は変更していません。各画像を開くと元のサイズで確認できます。画質ベンチマークや、特定の方式が常に優れるという主張ではありません。",
-  "detail_note": "各画像はキャプチャの同じ範囲を補間せずに拡大し、線や小さな文字の違いが見えるようにしています。画像を選ぶとキャプチャ全体を開きます。",
   "gpu_note_title": "GPUアップスケーリングの使い方",
   "gpu_note": "GPUアクセラレーションは初期設定で有効です。アップスケーラーを選び、フィットモードで表示してください。GPU超解像はフィットモードで拡大するときに使われ、手動ズームではこの超解像処理を使いません。GPUの起動エラーなどで無効になっている場合は、設定で有効にしてアプリを再起動してください。閲覧時の表示機能であり、画像変換や高解像度画像の書き出し機能ではありません。結果と処理速度は画像、設定、ハードウェアによって変わります。",
   "controls_title": "操作を、自分の手に合わせる。",
@@ -60,7 +68,6 @@
   ],
   "build_title": "今はソースから。配布版は準備中。",
   "build_intro": "SuiSuiViewはAlpha段階です。現在はソースの確認とビルドができます。Windows実行ファイルとMicrosoft Store版はまだ公開していません。",
-  "planned": "配布予定",
   "github_title": "無料のGitHub版",
   "github_body": "同じ主要機能を持つビューアの実行ファイルとソースコードを無料で提供します。更新時はGitHubから新しいバージョンを手動で入手します。",
   "store_title": "有料のMicrosoft Store版",
@@ -94,11 +101,8 @@
     "reading-spread": ["自作の幾何学模様の漫画ページを見開きで表示するSuiSuiView", "見開き表示 · 実際のアプリで開いた自作サンプル"],
     "reading-vertical": ["自作サンプルのコマを縦読みで表示するSuiSuiView", "縦読み · ローカル画像をつなげて読む"],
     "reading-bookmarks": ["サンプルページのサムネイルが並ぶSuiSuiViewのブックマークパネル", "ブックマーク · サムネイルから保存したページへ"],
-    "upscale-bilinear": ["SuiSuiViewでWGSL Bilinearを使って拡大したサンプル", "WGSL Bilinear · 画面に合わせる · 約1.51倍"],
-    "upscale-anime4k": ["SuiSuiViewでAnime4K v3.2 CNN x2 Mを使って拡大した同じサンプル", "Anime4K v3.2 CNN x2 M · 画面に合わせる · 約1.51倍"],
-    "upscale-cunny": ["SuiSuiViewでCuNNy veryfast NVLを使って拡大した同じサンプル", "CuNNy veryfast NVL · 画面に合わせる · 約1.51倍"],
-    "custom-controls": ["次のページにCtrl+Rightを割り当てたSuiSuiViewのキーボード設定", "1. キーボード · 次のページにCtrl+Rightを割り当て"],
-    "custom-mouse": ["ホイール下に前のページを割り当てたSuiSuiViewのマウス設定", "2. マウス · ホイール下を前のページに設定"],
-    "custom-toolbar": ["固定した上部バーからCuNNy veryfast NVLを選べるSuiSuiView", "3. ツールバー · バーを固定し、CuNNyを手元に"]
+    "custom-controls": ["次のページにCtrl+Rightを割り当てたSuiSuiViewのキーボード設定", "キーボード · 次のページにCtrl+Rightを割り当て"],
+    "custom-mouse": ["ホイール下に前のページを割り当てたSuiSuiViewのマウス設定", "マウス · ホイール下を前のページに設定"],
+    "custom-toolbar": ["固定した上部バーからCuNNy veryfast NVLを選べるSuiSuiView", "ツールバー · バーを固定し、CuNNyを手元に"]
   }
 }

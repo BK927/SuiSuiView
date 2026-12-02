@@ -21,6 +21,16 @@
   "cta_github": "GitHub에서 보기",
   "cta_build": "소스로 빌드하기",
   "status": "개발 중입니다. 실행 파일과 Microsoft Store판은 아직 공개되지 않았습니다.",
+  "status_short": "소스 빌드만 제공",
+  "strip_scale": "너비 맞춤 약 1.8배",
+  "credit": "Give My Regards to Black Jack · SHUHO SATO",
+  "proof_alts": {
+    "bilinear": "SuiSuiView에서 WGSL Bilinear로 확대한 만화 페이지 일부",
+    "anime4k": "같은 부분을 Anime4K v3.2 CNN x2 M으로 확대한 화면",
+    "cunny": "같은 부분을 CuNNy veryfast NVL로 확대한 화면"
+  },
+  "proof_note": "같은 부분을 SuiSuiView에서 실제로 캡처했습니다. 작가가 자유 이용을 허락한 Give My Regards to Black Jack(일본어판) 1권 95쪽이며, 원본 페이지는 1414 × 2000픽셀입니다. 2542픽셀 폭 창에서 한 페이지·너비 맞춤으로 약 1.8배 확대해 방식별로 따로 찍었습니다. 화질 벤치마크나 특정 방식이 항상 더 좋다는 주장은 아닙니다.",
+  "loupe_hint": "띠 위에 포인터를 올리면 세 장의 같은 지점을 루페로 비교할 수 있습니다.",
   "language_label": "소개 페이지 언어",
   "screens_note": "직접 만든 샘플을 실제 앱에서 연 화면입니다. 앱 UI는 현재 한국어와 영어를 지원합니다.",
   "quality_title": "작은 이미지도, 원하는 방식으로 크게.",
@@ -30,8 +40,6 @@
     ["자주 쓰는 설정은 툴바에", "CPU 확대 필터와 GPU 업스케일러 중 자주 쓰는 항목을 상단 바에 배치하고, 읽는 도중에 바꿔볼 수 있습니다."],
     ["확대 외의 화질 설정도", "감마·밝기·대비·색 반전·부드럽게 보기 등 표시 효과를 조절하세요. GPU에서는 디밴딩과 선형광 축소 옵션도 제공합니다. 축소 필터 자체는 고정되어 있습니다."]
   ],
-  "comparison_note": "같은 360 × 504 샘플을 1283 × 851 앱 창에서 화면 맞춤으로 약 1.51배 확대해 각각 캡처했습니다. 원본을 변경하지 않은 시각적 예시입니다. 이미지를 열면 원래 크기로 볼 수 있으며, 화질 벤치마크나 특정 방식이 항상 더 좋다는 주장은 아닙니다.",
-  "detail_note": "각 이미지는 캡처의 같은 영역을 보간 없이 확대해 선과 작은 글자의 차이가 드러나도록 보여줍니다. 이미지를 누르면 전체 캡처를 열 수 있습니다.",
   "gpu_note_title": "GPU 업스케일링 사용 방법",
   "gpu_note": "GPU 가속은 기본으로 켜져 있습니다. 업스케일러를 고르고 맞춤 모드를 사용하세요. GPU 초해상도는 맞춤 모드의 확대에 사용하며, 수동 확대에서는 이 초해상도 경로를 사용하지 않습니다. GPU 시작 오류 등으로 GPU 가속이 꺼졌다면 설정에서 켜고 앱을 다시 시작하세요. 감상 중 표시 효과이며 파일 변환이나 업스케일 이미지 내보내기 기능은 아닙니다. 결과와 속도는 이미지·설정·하드웨어에 따라 달라집니다.",
   "controls_title": "뷰어의 조작을 내 손에 맞추세요.",
@@ -60,7 +68,6 @@
   ],
   "build_title": "지금은 소스로. 배포판은 준비 중.",
   "build_intro": "SuiSuiView는 Alpha 단계입니다. 소스를 살펴보고 직접 빌드할 수 있습니다. Windows 실행 파일과 Microsoft Store판은 아직 공개되지 않았습니다.",
-  "planned": "배포 예정",
   "github_title": "무료 GitHub판",
   "github_body": "같은 핵심 뷰어의 실행 파일과 소스를 무료로 제공합니다. 새 버전은 사용자가 GitHub에서 직접 내려받아 갱신합니다.",
   "store_title": "유료 Microsoft Store판",
@@ -94,11 +101,8 @@
     "reading-spread": ["직접 만든 기하학 만화 페이지를 두 페이지로 보여주는 SuiSuiView", "두 페이지 보기 · 직접 만든 샘플을 실제 앱에서 연 화면"],
     "reading-vertical": ["직접 만든 샘플의 컷을 세로 읽기로 보여주는 SuiSuiView", "세로 보기 · 로컬 이미지들을 연속으로 읽기"],
     "reading-bookmarks": ["샘플 페이지의 썸네일이 있는 SuiSuiView 책갈피 패널", "책갈피 · 썸네일로 저장한 페이지 다시 찾기"],
-    "upscale-bilinear": ["SuiSuiView에서 WGSL Bilinear로 확대한 원본 샘플", "WGSL Bilinear · 화면 맞춤 · 약 1.51배"],
-    "upscale-anime4k": ["SuiSuiView에서 Anime4K v3.2 CNN x2 M으로 확대한 같은 샘플", "Anime4K v3.2 CNN x2 M · 화면 맞춤 · 약 1.51배"],
-    "upscale-cunny": ["SuiSuiView에서 CuNNy veryfast NVL로 확대한 같은 샘플", "CuNNy veryfast NVL · 화면 맞춤 · 약 1.51배"],
-    "custom-controls": ["다음 페이지에 Ctrl+Right를 지정한 SuiSuiView 키보드 설정", "1. 키보드 · 다음 페이지에 Ctrl+Right 지정"],
-    "custom-mouse": ["휠 아래 동작을 이전 페이지로 지정한 SuiSuiView 마우스 설정", "2. 마우스 · 휠 아래를 이전 페이지로 설정"],
-    "custom-toolbar": ["고정한 상단 바에 CuNNy veryfast NVL을 둔 SuiSuiView", "3. 툴바 · 바를 고정하고 CuNNy를 가까이"]
+    "custom-controls": ["다음 페이지에 Ctrl+Right를 지정한 SuiSuiView 키보드 설정", "키보드 · 다음 페이지에 Ctrl+Right 지정"],
+    "custom-mouse": ["휠 아래 동작을 이전 페이지로 지정한 SuiSuiView 마우스 설정", "마우스 · 휠 아래를 이전 페이지로 설정"],
+    "custom-toolbar": ["고정한 상단 바에 CuNNy veryfast NVL을 둔 SuiSuiView", "툴바 · 바를 고정하고 CuNNy를 가까이"]
   }
 }

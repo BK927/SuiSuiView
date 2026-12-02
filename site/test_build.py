@@ -94,10 +94,28 @@ class PublicSiteTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "active content"):
             build.validate(self.output)
 
+    def test_site_script_is_the_only_external_file_script(self):
+        self.edit_page(f'<script src="{build.SITE_SCRIPT}" defer></script>', f'<script src="{build.BASE_PATH}assets/other.js" defer></script>')
+        with self.assertRaisesRegex(ValueError, "active content"):
+            build.validate(self.output)
+
+    def test_site_script_with_inline_code_is_rejected(self):
+        self.edit_page(f'<script src="{build.SITE_SCRIPT}" defer></script>', f'<script src="{build.SITE_SCRIPT}" defer>alert(1)</script>')
+        with self.assertRaisesRegex(ValueError, "active content"):
+            build.validate(self.output)
+
+    def test_font_ships_with_its_license_and_credit(self):
+        self.assertTrue((self.output / "assets" / "fonts" / "OFL.txt").read_text(encoding="utf-8").startswith("Copyright"))
+        for language in build.LANGUAGES:
+            content = (self.output / build.route(language) / "index.html").read_text(encoding="utf-8")
+            self.assertIn("assets/fonts/OFL.txt", content)
+            credit = "ブラックジャックによろしく · 佐藤秀峰" if language == "ja" else "Give My Regards to Black Jack · SHUHO SATO"
+            self.assertIn(credit, content)
+
     def test_structured_data_describes_each_page_and_its_visible_faq(self):
         for language in build.LANGUAGES:
             page = build.Page((self.output / build.route(language) / "index.html").read_text(encoding="utf-8"))
-            graph = {node["@type"]: node for node in build.json.loads(page.scripts[0])["@graph"]}
+            graph = {node["@type"]: node for node in build.json.loads(page.data_blocks()[0])["@graph"]}
             self.assertEqual(graph["WebPage"]["url"], build.BASE_URL + build.route(language))
             self.assertEqual(graph["SoftwareApplication"]["operatingSystem"], "Windows")
             self.assertEqual(graph["SoftwareSourceCode"]["codeRepository"], build.GITHUB_URL)
@@ -166,10 +184,10 @@ class PublicSiteTests(unittest.TestCase):
         dimensions = {name: (2, 2) for name in build.ASSETS}
         rendered = build.render_page("en", data, template, dimensions)
         page = build.Page(rendered)
-        self.assertEqual(page.attrs("script"), [{"type": "application/ld+json"}])
+        self.assertEqual(page.attrs("script"), [{"src": build.SITE_SCRIPT, "defer": None}, {"type": "application/ld+json"}])
         self.assertIn("&lt;script&gt;&quot;hello&quot;&lt;/script&gt;", rendered)
-        self.assertNotIn("<script>", page.scripts[0])
-        graph = {node["@type"]: node for node in build.json.loads(page.scripts[0])["@graph"]}
+        self.assertNotIn("<script>", page.data_blocks()[0])
+        graph = {node["@type"]: node for node in build.json.loads(page.data_blocks()[0])["@graph"]}
         self.assertEqual(graph["SoftwareApplication"]["description"], data["intro"])
 
 

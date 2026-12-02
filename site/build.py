@@ -38,11 +38,29 @@ ICON_DOWN = (
 )
 SCREENSHOTS = (
     "reading-spread", "reading-vertical", "reading-bookmarks",
-    "upscale-bilinear", "upscale-anime4k", "upscale-cunny", "custom-controls",
-    "custom-mouse", "custom-toolbar",
+    "custom-controls", "custom-mouse", "custom-toolbar",
 )
+# Real app captures of one licensed manga page, one per upscaler; provenance is in
+# the internal capture record. Labels are the app's own method names.
+PROOFS = {"bilinear": "Bilinear", "anime4k": "Anime4K", "cunny": "CuNNy"}
+# Proof circles on the control each settings capture's caption names: centre x/y, width/height in % of the image.
+MARKS = {
+    "custom-controls": (34.8, 66.2, 12, 7),
+    "custom-mouse": (33.1, 57.7, 19, 7),
+    "custom-toolbar": (41.0, 22.6, 12, 6),
+}
 ASSETS = {f"{name}.png": ROOT / "assets" / "site" / f"{name}.png" for name in SCREENSHOTS}
+ASSETS.update({f"proof-{key}.png": ROOT / "assets" / "site" / f"proof-{key}.png" for key in PROOFS})
 ASSETS["icon.png"] = ROOT / "assets" / "site" / "icon.png"
+FONTS = ROOT / "assets" / "site" / "fonts"
+# First-party static files copied verbatim; the OFL text travels with the font it licenses.
+STATIC = {
+    "assets/style.css": SITE / "style.css",
+    "assets/site.js": SITE / "site.js",
+    "assets/fonts/sofia-sans-condensed-latin.woff2": FONTS / "sofia-sans-condensed-latin.woff2",
+    "assets/fonts/OFL.txt": FONTS / "OFL-SofiaSansCondensed.txt",
+}
+SITE_SCRIPT = BASE_PATH + "assets/site.js"
 
 
 def route(language):
@@ -94,17 +112,38 @@ def cards(items, css_class="feature-card"):
     )
 
 
-def figure(name, alt, caption, dimensions, *, hero=False):
+def figure(name, alt, caption, dimensions):
     width, height = dimensions[name + ".png"]
     source = BASE_PATH + "assets/" + name + ".png"
-    loading = 'fetchpriority="high"' if hero else 'loading="lazy"'
-    # Upscaler captures show one identical crop (see .detail in style.css); the link opens the whole capture.
-    kind = "screenshot detail" if name.startswith("upscale-") else "screenshot"
+    mark = ""
+    if name in MARKS:
+        x, y, w, h = MARKS[name]
+        mark = f' class="marked" style="--mark-x:{x}%;--mark-y:{y}%;--mark-w:{w}%;--mark-h:{h}%"'
     return (
-        f'<figure class="{kind}"><a href="{source}" aria-label="{escape(alt)}">'
+        f'<figure class="pull"><figcaption class="pull-tab">{escape(caption)}</figcaption>'
+        f'<a href="{source}" aria-label="{escape(alt)}"{mark}>'
         f'<img src="{source}" alt="{escape(alt)}" width="{width}" height="{height}" '
-        f'{loading} decoding="async"></a><figcaption>{escape(caption)}</figcaption></figure>'
+        f'loading="lazy" decoding="async"></a></figure>'
     )
+
+
+def proof_pulls(data, dimensions):
+    """The three upscaler strips of the first viewport, one identical crop per method."""
+    pulls = []
+    for key, label in PROOFS.items():
+        name = f"proof-{key}.png"
+        width, height = dimensions[name]
+        source = BASE_PATH + "assets/" + name
+        alt = escape(data["proof_alts"][key])
+        pulls.append(
+            f'<figure class="strip" data-method="{key}">'
+            f'<figcaption class="strip-tab"><b>{escape(label)}</b>'
+            f'<span>{escape(data["strip_scale"])}</span></figcaption>'
+            f'<a class="strip-image" href="{source}" aria-label="{alt}">'
+            f'<img src="{source}" alt="{alt}" width="{width}" height="{height}" '
+            f'fetchpriority="high" decoding="async"></a></figure>'
+        )
+    return "\n".join(pulls)
 
 
 def json_for_html(value):
@@ -140,7 +179,10 @@ def structured_data(language, data, dimensions):
                 "applicationCategory": "MultimediaApplication",
                 "applicationSubCategory": data["category"], "operatingSystem": "Windows",
                 "inLanguage": list(APP_LANGUAGES), "featureList": data["feature_list"],
-                "screenshot": [BASE_URL + "assets/" + name + ".png" for name in SCREENSHOTS],
+                "screenshot": [
+                    BASE_URL + "assets/" + name + ".png"
+                    for name in (*(f"proof-{key}" for key in PROOFS), *SCREENSHOTS)
+                ],
                 "license": LICENSE_URL, "author": AUTHOR, "sameAs": [GITHUB_URL],
             },
             {
@@ -216,6 +258,8 @@ def render_page(language, data, template, dimensions):
             + f'>{label}</a>'
             for lang, label in LANGUAGES.items()
         ),
+        site_script=SITE_SCRIPT,
+        proof_pulls=proof_pulls(data, dimensions),
         quality_cards=cards(data["quality_cards"]),
         control_cards=cards(data["control_cards"]),
         reading_cards=cards(data["reading_cards"]),
@@ -233,9 +277,7 @@ def render_page(language, data, template, dimensions):
     )
     for name in SCREENSHOTS:
         alt, caption = data["screens"][name]
-        values[name.replace("-", "_")] = figure(
-            name, alt, caption, dimensions, hero=name == "reading-spread"
-        )
+        values[name.replace("-", "_")] = figure(name, alt, caption, dimensions)
     return template.substitute(values)
 
 
@@ -243,7 +285,8 @@ def expected_files():
     return {
         *(route(language) + "index.html" for language in LANGUAGES),
         *("assets/" + name for name in ASSETS),
-        "assets/style.css", "sitemap.xml", "llms.txt", ".nojekyll",
+        *STATIC,
+        "sitemap.xml", "llms.txt", ".nojekyll",
     }
 
 
@@ -279,8 +322,14 @@ class Page(HTMLParser):
     def handle_endtag(self, tag):
         if self._capture and self._capture[0] == tag:
             text = "".join(self._capture[1])
-            (self.scripts if tag == "script" else self.summaries).append(text)
+            if tag == "script":
+                self.scripts.append((self.attrs("script")[len(self.scripts)], text))
+            else:
+                self.summaries.append(text)
             self._capture = None
+
+    def data_blocks(self):
+        return [text for attrs, text in self.scripts if attrs == {"type": "application/ld+json"}]
 
     def attrs(self, tag):
         return [attrs for name, attrs in self.elements if name == tag]
@@ -302,7 +351,7 @@ def output_files(output):
     if not output.exists():
         return set()
     files = set()
-    allowed_dirs = {"assets", *(language for language in LANGUAGES if language != "en")}
+    allowed_dirs = {"assets", "assets/fonts", *(language for language in LANGUAGES if language != "en")}
     pending = [output]
     while pending:
         for path in pending.pop().iterdir():
@@ -321,10 +370,11 @@ def output_files(output):
 
 def validate_structured_data(path, page, canonical, language):
     """One JSON-LD block whose page, software and FAQ entries match the visible page."""
-    if len(page.scripts) != 1:
+    blocks = page.data_blocks()
+    if len(blocks) != 1:
         raise ValueError(f"Expected one structured-data block: {path}")
     try:
-        graph = {node["@type"]: node for node in json.loads(page.scripts[0])["@graph"]}
+        graph = {node["@type"]: node for node in json.loads(blocks[0])["@graph"]}
     except (ValueError, KeyError, TypeError) as error:
         raise ValueError(f"Invalid structured data in {path}: {error}") from None
     required = {"WebSite", "WebPage", "SoftwareApplication", "SoftwareSourceCode", "FAQPage"}
@@ -377,8 +427,11 @@ def validate(output=OUTPUT):
         if alternates != expected:
             raise ValueError(f"Incomplete language alternates: {path}")
         for tag, attrs in page.elements:
-            data_block = tag == "script" and attrs == {"type": "application/ld+json"}
-            if (tag in ("script", "iframe", "object", "embed") and not data_block) or any(key.startswith("on") for key in attrs):
+            # Allowed scripts: the JSON-LD data block and the site's own deferred file, nothing inline.
+            allowed_script = tag == "script" and attrs in (
+                {"type": "application/ld+json"}, {"src": SITE_SCRIPT, "defer": None},
+            )
+            if (tag in ("script", "iframe", "object", "embed") and not allowed_script) or any(key.startswith("on") for key in attrs):
                 raise ValueError(f"Unexpected active content: {path}")
             if tag == "img":
                 image_path = output / unquote(attrs["src"]).removeprefix(BASE_PATH)
@@ -399,6 +452,8 @@ def validate(output=OUTPUT):
                 if url.path and not url.path.startswith(BASE_PATH):
                     raise ValueError(f"Link escapes project base: {attrs[key]}")
         validate_structured_data(path, page, BASE_URL + route(language), language)
+        if any("src" in attrs and text.strip() for attrs, text in page.scripts):
+            raise ValueError(f"Unexpected active content: {path}")
     for path, page in pages.items():
         for _, attrs in page.elements:
             for key in ("href", "src"):
@@ -435,7 +490,9 @@ def build(output=OUTPUT, assets=None):
         page.write_text(content, encoding="utf-8", newline="\n")
     for name, source in assets.items():
         shutil.copyfile(source, output / "assets" / name)
-    shutil.copyfile(SITE / "style.css", output / "assets" / "style.css")
+    (output / "assets" / "fonts").mkdir(parents=True, exist_ok=True)
+    for name, source in STATIC.items():
+        shutil.copyfile(source, output / name)
     sitemap = '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + "".join(
         f"<url><loc>{BASE_URL}{route(language)}</loc></url>" for language in LANGUAGES
     ) + "</urlset>\n"
