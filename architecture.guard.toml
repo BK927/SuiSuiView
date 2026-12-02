@@ -37,8 +37,8 @@ allowed_growth = [
 remediation = [
   "Move keyboard commands and shortcut mapping to src/app/commands.rs.",
   "Move toolbar, status bar, context menu, and settings UI to src/app/ui/.",
-  "Move viewer layout, spread math, pointer handling, and painting to src/app/viewer.rs or src/app/render.rs.",
-  "Move session-only image transforms and filters to src/app/effects.rs.",
+  "Move viewer layout, spread math, pointer handling, and painting to src/app/viewer.rs, src/app/viewer/ or src/app/gpu_paint/.",
+  "Move image transforms and filters to src/core/effects.rs and src/core/effects/.",
   "Move clipboard, dialogs, file manager, fonts, and window-level integration to src/app/platform.rs."
 ]
 
@@ -69,7 +69,7 @@ remediation = [
 [[files]]
 path = "src/app/gpu_paint/mod.rs"
 kind = "legacy-large"
-baseline_lines = 527
+baseline_lines = 493
 growth_warn_lines = 80
 growth_fail_lines = 160
 purpose = "WGPU paint bridge coordination: public surface, egui-wgpu callbacks, display-upscaler settings/env parsing, and shared types. Pool bookkeeping lives in pools.rs and render-pass preparation in passes.rs."
@@ -108,7 +108,7 @@ remediation = [
 [[files]]
 path = "src/app/realtime_sr/mod.rs"
 kind = "legacy-large"
-baseline_lines = 1552
+baseline_lines = 1478
 growth_warn_lines = 80
 growth_fail_lines = 160
 purpose = "Real-time SR runtime renderer plus exact per-model pass metadata."
@@ -119,7 +119,7 @@ remediation = [
 [[files]]
 path = "src/core/upscale_bench/gpu/cunny.rs"
 kind = "legacy-large"
-baseline_lines = 1510
+baseline_lines = 874
 growth_warn_lines = 80
 growth_fail_lines = 160
 purpose = "CuNNy bench runner and exact pass metadata kept together."
@@ -130,7 +130,7 @@ remediation = [
 [[files]]
 path = "src/core/i18n.rs"
 kind = "legacy-large"
-baseline_lines = 1321
+baseline_lines = 233
 growth_warn_lines = 120
 growth_fail_lines = 240
 purpose = "Bilingual (ko-KR/en-US) UI string catalog kept side-by-side."
@@ -168,13 +168,81 @@ kind = "legacy-large"
 # touches 18 distinct members, so moving it out buys no encapsulation — only a
 # second impl block reaching into the same state from another file. Spread math,
 # pointer handling, transitions, and the strip already live in submodules.
-baseline_lines = 914
+baseline_lines = 691
 growth_warn_lines = 80
 growth_fail_lines = 160
 purpose = "Paged viewer frame: show_viewer entry, spread paint, page-visual resolution, and the settled-view bookkeeping. Spread math is in model.rs, pointer handling in interaction.rs, page-turn animation in transition.rs, and continuous scroll in strip/."
 remediation = [
   "The one real seam is resolve-vs-paint: page_visual + original_texture_only_visual (cache lookup, texture upload, GPU/CPU branch) never touch a Painter, and both paint_spread and strip/view.rs call them. Extract to viewer/visual.rs only if that pair grows its own policy — a move alone trades adjacency for nothing."
 ]
+
+
+# Files that passed the new-file warning size before ratchets covered them
+# (registered 2026-12-02 so the warning is not ignored on every run).
+
+[[files]]
+path = "src/app/cache.rs"
+kind = "legacy-large"
+baseline_lines = 870
+growth_warn_lines = 80
+growth_fail_lines = 160
+remediation = ["Split by responsibility before adding to this file."]
+
+[[files]]
+path = "src/app/realtime_sr/span.rs"
+kind = "legacy-large"
+baseline_lines = 869
+growth_warn_lines = 80
+growth_fail_lines = 160
+remediation = ["Split by responsibility before adding to this file."]
+
+[[files]]
+path = "src/app/ui/bookmarks.rs"
+kind = "legacy-large"
+baseline_lines = 930
+growth_warn_lines = 80
+growth_fail_lines = 160
+remediation = ["Split by responsibility before adding to this file."]
+
+[[files]]
+path = "src/cli.rs"
+kind = "legacy-large"
+baseline_lines = 1029
+growth_warn_lines = 80
+growth_fail_lines = 160
+remediation = ["Split by responsibility before adding to this file."]
+
+[[files]]
+path = "src/core/gpu_copy_bench.rs"
+kind = "legacy-large"
+baseline_lines = 851
+growth_warn_lines = 80
+growth_fail_lines = 160
+remediation = ["Split by responsibility before adding to this file."]
+
+[[files]]
+path = "src/core/gpu_effect.rs"
+kind = "legacy-large"
+baseline_lines = 888
+growth_warn_lines = 80
+growth_fail_lines = 160
+remediation = ["Split by responsibility before adding to this file."]
+
+[[files]]
+path = "src/core/source.rs"
+kind = "legacy-large"
+baseline_lines = 982
+growth_warn_lines = 80
+growth_fail_lines = 160
+remediation = ["Split by responsibility before adding to this file."]
+
+[[files]]
+path = "src/core/upscale_quality.rs"
+kind = "legacy-large"
+baseline_lines = 885
+growth_warn_lines = 80
+growth_fail_lines = 160
+remediation = ["Split by responsibility before adding to this file."]
 
 [[routing]]
 name = "App commands and shortcuts"
@@ -191,13 +259,13 @@ signals = ["show_toolbar", "show_status_bar", "show_context_menu", "show_setting
 [[routing]]
 name = "Viewer rendering"
 avoid_paths = ["src/app.rs"]
-destination = "src/app/viewer.rs or src/app/render.rs"
+destination = "src/app/viewer.rs, src/app/viewer/ or src/app/gpu_paint/"
 signals = ["show_viewer", "paint_spread", "paint_placeholder", "spread_origin", "scale_for"]
 
 [[routing]]
-name = "Session image effects"
+name = "Image effects"
 avoid_paths = ["src/app.rs"]
-destination = "src/app/effects.rs"
+destination = "src/core/effects.rs or src/core/effects/"
 signals = ["ViewEffects", "ViewTransform", "ImageFilter", "apply_effects_to_image", "transform_image"]
 
 [[routing]]

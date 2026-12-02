@@ -16,3 +16,27 @@ jobs:
         with:
           python-version: "3.12"
       - run: python scripts/architecture_check.py
+
+  # The dependency policy of docs/LEGAL_GATE.md: licenses, banned crates and
+  # allowed sources for the default (shipped) feature set.
+  dependency-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny check bans licenses sources
+
+  # Reported, not blocking: several advisories are Unix-only or unreachable.
+  # Triage each into deny.toml's [advisories] ignore list with a reason, then
+  # make this job blocking.
+  advisories:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny check advisories

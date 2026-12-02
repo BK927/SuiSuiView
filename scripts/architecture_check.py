@@ -163,9 +163,12 @@ def check_configured_file(
         ]
 
     if lines < baseline:
+        # Slack above the current size would let the file regrow unnoticed,
+        # so a baseline left far behind a shrink is an error, not a hint.
+        severity = "error" if baseline - lines > warn else "warning"
         return [
             Finding(
-                "warning",
+                severity,
                 "baseline_can_move_down",
                 rel_path,
                 (
@@ -173,8 +176,8 @@ def check_configured_file(
                     f"({lines} current, {baseline} baseline)."
                 ),
                 [
-                    "Lower baseline_lines in architecture.guard.toml after the refactor lands.",
-                    "Keep the ratchet from drifting back upward.",
+                    "Lower baseline_lines in architecture.guard.toml in the same change that shrank the file.",
+                    "A stale baseline lets the file grow back without a warning.",
                 ],
             )
         ]
