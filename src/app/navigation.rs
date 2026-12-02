@@ -539,7 +539,8 @@ impl SuiSuiViewApp {
         self.manual_zoom = (self.manual_zoom * factor).clamp(MIN_MANUAL_ZOOM, MAX_MANUAL_ZOOM);
         self.schedule_high_target_cleanup_if_leaving_target_intent(previous_intent);
         self.request_page_if_decode_or_target_intent_changed(previous_decode, previous_intent);
-        self.persist_reading_position();
+        // Wheel and pinch zoom arrive several times per frame; debounce the write.
+        self.persist_reading_position_deferred();
     }
 
     pub(in crate::app) fn adjust_zoom_by_delta(&mut self, delta: f32) {
@@ -551,7 +552,7 @@ impl SuiSuiViewApp {
         self.manual_zoom = (self.manual_zoom + delta).clamp(MIN_MANUAL_ZOOM, MAX_MANUAL_ZOOM);
         self.schedule_high_target_cleanup_if_leaving_target_intent(previous_intent);
         self.request_page_if_decode_or_target_intent_changed(previous_decode, previous_intent);
-        self.persist_reading_position();
+        self.persist_reading_position_deferred();
     }
 
     pub(in crate::app) fn set_fit_mode(&mut self, mode: FitMode) {

@@ -1,7 +1,7 @@
 use super::super::{SuiSuiViewApp, ViewMode};
 use super::{icons, path_labels, theme};
 use crate::core::i18n::I18n;
-use crate::core::state::FitMode;
+use crate::core::state::{BookRecord, FitMode};
 use egui::{self, Align2, Button, Color32, FontId, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -156,7 +156,7 @@ impl SuiSuiViewApp {
             |ui| {
                 self.hold_top_bar_open_for_menu();
                 let recent_books = if self.settings.remember_recent_locations {
-                    self.store.recent_books(8)
+                    self.recent_books_for_open_menu(ui.ctx())
                 } else {
                     Vec::new()
                 };
@@ -212,6 +212,21 @@ impl SuiSuiViewApp {
                 }
             },
         );
+    }
+
+    /// Reads the recent list once when the Open menu opens and reuses that
+    /// snapshot while it stays open; the menu body runs every frame, and the
+    /// store scans every book record to build the list.
+    fn recent_books_for_open_menu(&self, ctx: &egui::Context) -> Vec<BookRecord> {
+        let id = egui::Id::new("suisuiview-open-menu-recent-books");
+        let pass = ctx.cumulative_pass_nr();
+        let held: Option<(u64, Vec<BookRecord>)> = ctx.data_mut(|data| data.get_temp(id));
+        let books = match held {
+            Some((last_pass, books)) if last_pass.saturating_add(1) >= pass => books,
+            _ => self.store.recent_books(8),
+        };
+        ctx.data_mut(|data| data.insert_temp(id, (pass, books.clone())));
+        books
     }
 
     pub(in crate::app::ui) fn show_page_group(&mut self, ui: &mut egui::Ui) {

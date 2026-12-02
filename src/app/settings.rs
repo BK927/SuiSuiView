@@ -7,6 +7,9 @@ use crate::core::i18n::I18n;
 use crate::core::state::{AppSettings, GpuEffectMode, Language, RendererMode, WgpuUpscaleMethod};
 use egui::{self, RichText};
 
+/// egui temp-memory key for the settings draft held while a value is dragged.
+const SETTINGS_DRAG_DRAFT_ID: &str = "suisuiview-settings-drag-draft";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum SettingsSection {
     #[default]
@@ -106,7 +109,10 @@ impl SuiSuiViewApp {
         }
 
         let mut open = self.settings_open;
-        let mut draft = self.settings.clone();
+        let drag_draft_id = egui::Id::new(SETTINGS_DRAG_DRAFT_ID);
+        let held_draft: Option<AppSettings> = ctx.data_mut(|data| data.remove_temp(drag_draft_id));
+        let had_held_draft = held_draft.is_some();
+        let mut draft = held_draft.unwrap_or_else(|| self.settings.clone());
         let mut changed = false;
         let fast_start_failure_notice = self.fast_start_failure_notice.clone();
         let mut fast_start_action = None;
@@ -283,8 +289,14 @@ impl SuiSuiViewApp {
         {
             self.handle_fast_start_report_action(notice, action);
         }
-        if changed {
-            self.apply_settings(ctx, draft);
+        if changed || had_held_draft {
+            if self.settings_open && ctx.dragged_id().is_some() {
+                // A DragValue reports a change on every frame of a drag. Hold the
+                // value and apply (and save) it once, when the drag ends.
+                ctx.data_mut(|data| data.insert_temp(drag_draft_id, draft));
+            } else {
+                self.apply_settings(ctx, draft);
+            }
         }
     }
 
