@@ -7,6 +7,7 @@ mod panic_notice;
 mod single_instance;
 mod startup_window;
 
+use crate::core::i18n::I18n;
 use crate::core::source::{classify_path, SourceKind};
 use crate::core::state::{RendererMode, StateStore, WindowPlacement};
 use std::path::PathBuf;
@@ -80,6 +81,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         app::winit_host::requested(),
         app::winit_host::enabled_for_settings(store.settings()),
     );
+    let i18n = I18n::from_language(store.settings().language);
     if wants_wgpu {
         let mut handoff_store = store.clone();
         if let Err(error) = handoff_store.clear_fast_start_failure_notice() {
@@ -109,17 +111,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!(
                         "SuiSuiView could not persist the Glow fallback; restart cancelled: {error}"
                     );
-                    show_gpu_fallback_error(format!(
-                        "GPU 가속 실패 후 안전 설정을 저장하지 못해 자동 재시작을 중단했습니다.\n\n\
-                         설정 파일을 쓸 수 있는지 확인한 뒤 앱을 다시 실행해 주세요.\n\n{error}"
+                    show_gpu_fallback_error(i18n.with_vars(
+                        "startup.gpu_fallback_save_failed",
+                        &[("error", error.to_string())],
                     ));
                     return Ok(());
                 }
                 if let Err(error) = app::restart_current_process_into_glow() {
                     eprintln!("SuiSuiView restart into Glow host failed: {error}");
-                    show_gpu_fallback_error(format!(
-                        "GPU 가속을 안전 모드로 전환했지만 앱을 다시 시작하지 못했습니다.\n\n\
-                         앱을 직접 다시 실행해 주세요.\n\n{error}"
+                    show_gpu_fallback_error(i18n.with_vars(
+                        "startup.gpu_fallback_restart_failed",
+                        &[("error", error.to_string())],
                     ));
                 }
                 Ok(())
@@ -133,6 +135,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 failure.stage.key(),
                 failure.error
             );
+            // Release builds have no console, and there is no lower renderer to
+            // fall back to, so this dialog is the only sign of the failure.
+            show_gpu_fallback_error(i18n.with_vars(
+                "startup.glow_failed",
+                &[
+                    ("stage", failure.stage.key().to_owned()),
+                    ("error", failure.error.clone()),
+                ],
+            ));
         }
         Ok(())
     }

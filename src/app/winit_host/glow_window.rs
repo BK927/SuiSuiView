@@ -62,10 +62,11 @@ impl GlutinWindowContext {
             .or_else(|_| gl_display.create_context(&gl_config, &fallback_attributes))
             .map_err(|error| format!("failed to create GL context: {error}"))?;
 
-        let window = window.take().unwrap_or_else(|| {
-            glutin_winit::finalize_window(event_loop, attributes.clone(), &gl_config)
-                .expect("failed to finalize GL window")
-        });
+        let window = match window.take() {
+            Some(window) => window,
+            None => glutin_winit::finalize_window(event_loop, attributes.clone(), &gl_config)
+                .map_err(|error| format!("failed to finalize GL window: {error}"))?,
+        };
         apply_dark_startup_chrome(&window);
         let size = window.inner_size();
         let width = NonZeroU32::new(size.width).unwrap_or(NonZeroU32::MIN);
