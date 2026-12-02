@@ -300,6 +300,9 @@ its program and declares its sources, settings and permissions.
 - A plugin can offer catalogs (for example a board or a library). When an
   enabled plugin has one, the right-click menu shows Plugin catalog: pick a
   catalog and its filters, scroll to load more, and click an item to open it.
+  After three pages in a row with nothing to show, loading waits for Load
+  more. Refresh also reloads the catalog's filters (for example categories
+  that appear after logging in) and keeps the current choices that remain.
   Next/previous book then moves to the neighbouring item when the plugin
   supports it. For plugins marked as showing sensitive content, thumbnails stay
   hidden (and are not even downloaded) until you tick Show thumbnails, for the

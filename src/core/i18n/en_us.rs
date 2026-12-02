@@ -471,6 +471,7 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("catalog.empty", "Nothing to show."),
     ("catalog.failed", "Could not load the catalog: {error}"),
     ("catalog.retry", "Retry"),
+    ("catalog.load_more", "Load more"),
     ("catalog.pages", "{count} pages"),
     ("context.close", "Close"),
     ("context.image_move", "Image Navigation"),

@@ -2,8 +2,9 @@
 //! through the process-wide runtime. One test owns the global runtime.
 
 use super::thumbnails::{Thumbnail, ThumbnailCache, ThumbnailKey};
-use super::{paint_thumbnail, CatalogPanel, CatalogView};
+use super::{paint_thumbnail, show_row, CatalogPanel, CatalogView, ROW_HEIGHT};
 use crate::core::i18n::{I18n, Language};
+use crate::core::plugin::catalog::CatalogItem;
 use crate::core::plugin::locator::RemoteBookLocation;
 use crate::core::plugin::protocol::method;
 use crate::core::plugin::registry::PluginRegistry;
@@ -61,7 +62,40 @@ fn catalog_plugin(png: Vec<u8>) -> impl Fn(FakeIo) + Send + Sync + 'static {
     }
 }
 
+/// The catalog tests swap the process-wide runtime, so they run one at a time.
+static RUNTIME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn runtime_lock() -> std::sync::MutexGuard<'static, ()> {
+    RUNTIME_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A catalog whose every page is empty but claims a next page.
+fn endless_empty_catalog(io: FakeIo) {
+    serve(io, |io, message| {
+        let id = &message["id"];
+        match message["method"].as_str() {
+            Some(method::CATALOG_DESCRIBE) => io.reply(id, json!({ "filters": [] })),
+            Some(method::CATALOG_LIST) => {
+                let page = message["params"]["cursor"].as_u64().unwrap_or(1);
+                io.reply(id, json!({ "items": [], "nextCursor": page + 1 }));
+            }
+            _ => {}
+        }
+    })
+}
+
 fn install_runtime() -> (
+    std::path::PathBuf,
+    crate::core::plugin::tests::fake::FakeStats,
+) {
+    install_runtime_with(catalog_plugin(png_bytes()))
+}
+
+fn install_runtime_with(
+    behavior: impl Fn(FakeIo) + Send + Sync + 'static,
+) -> (
     std::path::PathBuf,
     crate::core::plugin::tests::fake::FakeStats,
 ) {
@@ -85,7 +119,7 @@ fn install_runtime() -> (
     let registry = PluginRegistry::scan(&root);
     let enabled: BTreeSet<String> = ["synth".to_owned()].into();
     let runtime = PluginRuntime::with_registry(Some(registry), enabled, Language::EnUs);
-    let (host, stats) = fake_host(catalog_plugin(png_bytes()));
+    let (host, stats) = fake_host(behavior);
     runtime.insert_host("synth", host);
     runtime::replace(Some(Arc::new(runtime)));
     (root, stats)
@@ -138,7 +172,31 @@ fn titles(view: &CatalogView) -> Vec<&str> {
 }
 
 #[test]
+fn empty_pages_stop_automatic_loading() {
+    let _runtime = runtime_lock();
+    let (root, stats) = install_runtime_with(endless_empty_catalog);
+    let ctx = egui::Context::default();
+    let mut panel = CatalogPanel::default();
+    panel.open(&ctx, runtime::current().unwrap().catalogs());
+    let stopped = run_frames(&ctx, &mut panel, Duration::from_secs(5), |panel| {
+        panel
+            .view
+            .as_ref()
+            .is_some_and(|view| !view.loading() && view.empty_pages >= super::MAX_EMPTY_AUTO_PAGES)
+    });
+    assert!(stopped, "automatic loading never stopped");
+    run_frames(&ctx, &mut panel, Duration::from_millis(300), |_| false);
+    assert_eq!(
+        stats.received_method(method::CATALOG_LIST).len(),
+        super::MAX_EMPTY_AUTO_PAGES as usize
+    );
+    runtime::replace(None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn the_catalog_view_loads_pages_filters_and_thumbnails_through_the_runtime() {
+    let _runtime = runtime_lock();
     let (root, stats) = install_runtime();
     let ctx = egui::Context::default();
     let entry = runtime::current().unwrap().catalogs().remove(0);
@@ -243,6 +301,123 @@ fn the_catalog_view_loads_pages_filters_and_thumbnails_through_the_runtime() {
         thumbnail_requests() > before
     });
     assert!(fetched, "shown thumbnails were not requested");
+
+    runtime::replace(None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A row's text is laid out in its own child UI. It used to be a scope,
+/// which moved the list's cursor back up to just below the text, so the next
+/// row started inside this one: hover highlights and click targets spilled
+/// into the neighbour, thumbnails were painted over, and the scroll area
+/// (which assumes the declared row height) left the bottom of the list blank.
+#[test]
+fn each_row_takes_exactly_its_declared_height() {
+    let ctx = egui::Context::default();
+    let item: CatalogItem = serde_json::from_value(json!({
+        "locator": "a",
+        "title": "A title",
+        "author": "someone",
+        "time": "2026-11-28 10:00",
+        "subtitle": "#1 · category · 2 comments · text 2/6",
+        "thumbnail": "thumb:a",
+    }))
+    .unwrap();
+    let mut thumbnails = ThumbnailCache::default();
+    let i18n = I18n::from_language(Language::EnUs);
+    let mut tops = Vec::new();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 1000.0),
+        )),
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            for _ in 0..3 {
+                tops.push(ui.cursor().top());
+                show_row(
+                    ui,
+                    ctx,
+                    "synth",
+                    &item,
+                    &mut thumbnails,
+                    false,
+                    DecodeOptions::default(),
+                    i18n,
+                );
+            }
+            tops.push(ui.cursor().top());
+        });
+    });
+    let spacing = ctx.style().spacing.item_spacing.y;
+    for pair in tops.windows(2) {
+        assert_eq!(pair[1] - pair[0], ROW_HEIGHT + spacing, "rows at {tops:?}");
+    }
+}
+
+/// Each describe offers different categories, as a login would.
+fn changing_categories() -> impl Fn(FakeIo) + Send + Sync + 'static {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    move |io| {
+        let calls = Arc::clone(&calls);
+        serve(io, move |io, message| {
+            let id = &message["id"];
+            match message["method"].as_str() {
+                Some(method::CATALOG_DESCRIBE) => {
+                    let call = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let categories: &[&str] = match call {
+                        0 => &["all", "general"],
+                        1 => &["all", "general", "members"],
+                        _ => &["all", "members"],
+                    };
+                    let options: Vec<Value> = categories
+                        .iter()
+                        .map(|id| json!({ "id": id, "label": id }))
+                        .collect();
+                    io.reply(
+                        id,
+                        json!({ "filters": [{ "id": "category", "label": "Category", "default": "all", "options": options }] }),
+                    );
+                }
+                Some(method::CATALOG_LIST) => {
+                    io.reply(id, json!({ "items": [], "nextCursor": null }))
+                }
+                _ => {}
+            }
+        })
+    }
+}
+
+#[test]
+fn refresh_rereads_the_filters_and_keeps_choices_that_remain() {
+    let _runtime = runtime_lock();
+    let (root, stats) = install_runtime_with(changing_categories());
+    let ctx = egui::Context::default();
+    let entry = runtime::current().unwrap().catalogs().remove(0);
+    let mut view = CatalogView::new(entry);
+    view.start_describe(&ctx);
+    settle(&ctx, &mut view);
+    view.filters.insert("category".into(), "general".into());
+
+    // Refresh: a new category appears and the current choice stays.
+    view.start_describe(&ctx);
+    settle(&ctx, &mut view);
+    let options: Vec<&str> = view.description.as_ref().unwrap().filters[0]
+        .options
+        .iter()
+        .map(|option| option.id.as_str())
+        .collect();
+    assert_eq!(options, ["all", "general", "members"]);
+    assert_eq!(view.filters["category"], "general");
+    let last_list = stats.received_method(method::CATALOG_LIST).pop().unwrap();
+    assert_eq!(last_list["params"]["filters"]["category"], "general");
+
+    // A choice that is no longer offered falls back to the default.
+    view.start_describe(&ctx);
+    settle(&ctx, &mut view);
+    assert_eq!(view.filters["category"], "all");
 
     runtime::replace(None);
     let _ = std::fs::remove_dir_all(&root);

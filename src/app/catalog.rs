@@ -20,7 +20,10 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
-const ROW_HEIGHT: f32 = 112.0;
+/// Height of one item row, without the item spacing between rows. The scroll
+/// area lays rows out by this height, so `show_row` must use exactly this.
+const ROW_HEIGHT: f32 = 108.0;
+const MAX_EMPTY_AUTO_PAGES: u32 = 3;
 const THUMBNAIL_BOX: egui::Vec2 = egui::vec2(76.0, 100.0);
 
 #[derive(Default)]
@@ -45,6 +48,10 @@ struct CatalogView {
     list: BackgroundJob<Result<CatalogPage, String>>,
     /// Whether the running list job appends a page or replaces the items.
     appending: bool,
+    /// Consecutive pages that added no item. Automatic loading stops after
+    /// `MAX_EMPTY_AUTO_PAGES` so a filter that matches nothing cannot walk
+    /// the whole board; the footer then offers a button.
+    empty_pages: u32,
 }
 
 impl CatalogView {
@@ -59,6 +66,7 @@ impl CatalogView {
             describe: BackgroundJob::default(),
             list: BackgroundJob::default(),
             appending: false,
+            empty_pages: 0,
         }
     }
 
@@ -88,6 +96,7 @@ impl CatalogView {
         if !append {
             self.items.clear();
             self.next_cursor = None;
+            self.empty_pages = 0;
         }
         let plugin_id = self.entry.plugin_id.clone();
         let catalog_id = self.entry.catalog_id.clone();
@@ -103,7 +112,7 @@ impl CatalogView {
         if let Some(result) = self.describe.poll() {
             match result.and_then(|result| result) {
                 Ok(description) => {
-                    self.filters = description.default_filters();
+                    self.filters = kept_filters(&description, &self.filters);
                     self.description = Some(description);
                     self.start_list(ctx, false);
                 }
@@ -116,6 +125,11 @@ impl CatalogView {
                     if !self.appending {
                         self.items.clear();
                     }
+                    self.empty_pages = if page.items.is_empty() {
+                        self.empty_pages + 1
+                    } else {
+                        0
+                    };
                     self.items.extend(page.items);
                     self.next_cursor = page.next_cursor;
                 }
@@ -144,6 +158,23 @@ impl CatalogView {
             SourceKind::FileBacked => PathBuf::from(&item.locator),
         }
     }
+}
+
+/// The current choice for each group when the new description still offers
+/// it, otherwise the group's default.
+fn kept_filters(
+    description: &CatalogDescription,
+    current: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut filters = description.default_filters();
+    for group in &description.filters {
+        if let Some(chosen) = current.get(&group.id) {
+            if group.options.iter().any(|option| &option.id == chosen) {
+                filters.insert(group.id.clone(), chosen.clone());
+            }
+        }
+    }
+    filters
 }
 
 /// Runs on the job thread: creating a host reads the plugin's settings file.
@@ -290,11 +321,9 @@ fn show_header(ui: &mut egui::Ui, ctx: &egui::Context, panel: &mut CatalogPanel,
                 .clicked()
             {
                 panel.thumbnails.forget_failures();
-                if view.description.is_none() {
-                    view.start_describe(ctx);
-                } else {
-                    view.start_list(ctx, false);
-                }
+                // Filters can change too (a login shows member-only
+                // categories), so refresh re-describes, then lists.
+                view.start_describe(ctx);
             }
             if view.entry.content_warning {
                 let plugin_id = view.entry.plugin_id.clone();
@@ -371,12 +400,13 @@ fn show_status(
                 view.retry(ctx);
             }
         });
-    } else if view.loading() && view.items.is_empty() {
+    } else if view.describe.pending() {
+        // List pages show their spinner in the footer row.
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(muted(i18n.text("catalog.loading")));
         });
-    } else if view.items.is_empty() {
+    } else if view.items.is_empty() && !view.list.pending() {
         ui.label(muted(i18n.text("catalog.empty")));
     }
 }
@@ -392,8 +422,13 @@ fn show_rows(
     i18n: I18n,
 ) -> Option<usize> {
     let mut clicked = None;
-    let mut reached_end = false;
-    let row_count = view.items.len();
+    let mut load_more = false;
+    let item_count = view.items.len();
+    // A footer row inside the scroll area: a spinner while a page loads, or
+    // the trigger for the next page.
+    let has_footer =
+        view.description.is_some() && (view.list.pending() || view.next_cursor.is_some());
+    let row_count = item_count + usize::from(has_footer);
     egui::ScrollArea::vertical()
         .id_salt((
             "catalog_rows",
@@ -402,8 +437,11 @@ fn show_rows(
         ))
         .auto_shrink([false, false])
         .show_rows(ui, ROW_HEIGHT, row_count, |ui, range| {
-            reached_end = range.end >= row_count;
             for index in range {
+                if index == item_count {
+                    load_more = show_footer(ui, view, i18n);
+                    continue;
+                }
                 let item = &view.items[index];
                 if show_row(
                     ui,
@@ -419,18 +457,29 @@ fn show_rows(
                 }
             }
         });
-    if row_count > 0 {
-        if view.list.pending() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(muted(i18n.text("catalog.loading")));
-            });
-        } else if reached_end && view.next_cursor.is_some() && view.error.is_none() {
-            // The last row is visible: fetch the next page.
-            view.start_list(ctx, true);
-        }
+    if load_more {
+        view.start_list(ctx, true);
     }
     clicked
+}
+
+/// The row after the last item. Returns whether to load the next page: on
+/// its own while recent pages added items, otherwise when the user asks.
+fn show_footer(ui: &mut egui::Ui, view: &CatalogView, i18n: I18n) -> bool {
+    if view.list.pending() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(muted(i18n.text("catalog.loading")));
+        });
+        return false;
+    }
+    if view.error.is_some() || view.next_cursor.is_none() {
+        return false;
+    }
+    if view.empty_pages < MAX_EMPTY_AUTO_PAGES {
+        return true;
+    }
+    ui.button(i18n.text("catalog.load_more")).clicked()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -445,8 +494,7 @@ fn show_row(
     i18n: I18n,
 ) -> bool {
     let width = ui.available_width();
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT - 4.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), Sense::click());
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, 6.0, ui.visuals().widgets.hovered.weak_bg_fill);
@@ -470,32 +518,35 @@ fn show_row(
         egui::pos2(thumbnail_rect.right() + 12.0, rect.top() + 8.0),
         rect.right_bottom() - egui::vec2(8.0, 8.0),
     );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
-        ui.add(
-            egui::Label::new(
-                RichText::new(&item.title)
-                    .strong()
-                    .color(theme::TEXT_PRIMARY),
-            )
-            .truncate()
-            .selectable(false),
+    // A child UI, not a scope: a scope moves this UI's cursor back to just
+    // below the text when it ends, so the next row would start inside this
+    // one. The text is clipped to the row.
+    let mut text_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect));
+    text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
+    text_ui.add(
+        egui::Label::new(
+            RichText::new(&item.title)
+                .strong()
+                .color(theme::TEXT_PRIMARY),
+        )
+        .truncate()
+        .selectable(false),
+    );
+    let details = item_details(item, i18n);
+    if !details.is_empty() {
+        text_ui.add(
+            egui::Label::new(muted(details))
+                .truncate()
+                .selectable(false),
         );
-        let details = item_details(item, i18n);
-        if !details.is_empty() {
-            ui.add(
-                egui::Label::new(muted(details))
-                    .truncate()
-                    .selectable(false),
-            );
-        }
-        if let Some(subtitle) = item.subtitle.as_deref().filter(|text| !text.is_empty()) {
-            ui.add(
-                egui::Label::new(muted(subtitle.to_owned()))
-                    .wrap()
-                    .selectable(false),
-            );
-        }
-    });
+    }
+    if let Some(subtitle) = item.subtitle.as_deref().filter(|text| !text.is_empty()) {
+        text_ui.add(
+            egui::Label::new(muted(subtitle.to_owned()))
+                .wrap()
+                .selectable(false),
+        );
+    }
     response.clicked()
 }
 

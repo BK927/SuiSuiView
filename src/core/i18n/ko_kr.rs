@@ -468,6 +468,7 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("catalog.empty", "표시할 항목이 없습니다."),
     ("catalog.failed", "카탈로그를 불러오지 못했습니다: {error}"),
     ("catalog.retry", "다시 시도"),
+    ("catalog.load_more", "더 불러오기"),
     ("catalog.pages", "{count}쪽"),
     ("context.close", "닫기"),
     ("context.image_move", "이미지 이동"),
