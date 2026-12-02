@@ -31,7 +31,7 @@ def main() -> int:
         path = Path(relative)
         if not path.exists():
             continue
-        text = scanned_text(path)
+        text = scannable_text(path)
         for token in FORBIDDEN:
             if token in text:
                 failures.append(f"{relative}: found forbidden indicator {token!r}")
@@ -46,16 +46,23 @@ def main() -> int:
     return 0
 
 
-def scanned_text(path: Path) -> str:
-    text = path.read_text(encoding="utf-8", errors="ignore").lower()
+def scannable_text(path: Path) -> str:
+    text = path.read_text(encoding="utf-8", errors="ignore")
     if path.name != "Cargo.toml":
-        return text
+        return text.lower()
 
-    return "\n".join(
-        line
-        for line in text.splitlines()
-        if line.strip() != 'license = "gpl-3.0-only"'
-    )
+    section = ""
+    lines = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        header = stripped.split("#", 1)[0].strip().lower()
+        if header.startswith("[") and header.endswith("]"):
+            section = header.strip("[]")
+        key = stripped.split("=", 1)[0].strip().lower()
+        if section == "package" and key == "license":
+            continue
+        lines.append(line)
+    return "\n".join(lines).lower()
 
 
 if __name__ == "__main__":

@@ -175,12 +175,13 @@ def convert_statement(statement: str, block: PassBlock, state: PassConvertState)
         "float2 opt",
         "float2 fpos",
         "float3 yuv",
+        "MF3 yuv",
         "yuv =",
         "OUTPUT[",
     )
     if statement.startswith(skip_prefixes) or statement == "return" or statement.startswith("if "):
         return []
-    if re.match(r"^(min16float|V3|V4)\s+s", statement):
+    if re.match(r"^(min16float|MF|V3|V4)\s+s", statement):
         return []
 
     init = re.match(r"^V4\s+(.+)$", statement)
@@ -206,6 +207,21 @@ def convert_statement(statement: str, block: PassBlock, state: PassConvertState)
 
     statement = re.sub(r"\bV4\(", "vec4<f32>(", statement)
     statement = re.sub(r"\bV3\(", "vec3<f32>(", statement)
+    statement = re.sub(
+        r"mad\(([^,]+),\s*((?:vec3|vec4)<f32>\([^)]*\)),\s*([^)]+)\)",
+        lambda m: f"(({m.group(1).strip()}) * {m.group(2).strip()} + {m.group(3).strip()})",
+        statement,
+    )
+    statement = re.sub(
+        r"MulAdd\(([^,]+),\s*M4\(([^)]*)\),\s*([^)]+)\)",
+        lambda m: f"({dot4_expr(m.group(1).strip(), parse_numbers(m.group(2)))} + {m.group(3).strip()})",
+        statement,
+    )
+    statement = re.sub(
+        r"MulAdd\(([^,]+),\s*M3x4\(([^)]*)\),\s*([^)]+)\)",
+        lambda m: f"({dot3x4_expr(m.group(1).strip(), parse_numbers(m.group(2)))} + {m.group(3).strip()})",
+        statement,
+    )
 
     statement = re.sub(
         r"mul\(([^,]+),\s*M4\(([^)]*)\)\)",
