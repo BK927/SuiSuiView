@@ -135,6 +135,13 @@ pub(super) fn prioritized_indices(
             .saturating_add(1),
     );
     push_index(&mut indices, center, page_count);
+    // Visible pages are `center..center + visible_pages` in either direction;
+    // a turn commits only when all of them are ready, so they precede prefetch.
+    for offset in 1..visible_pages {
+        if let Some(index) = center.checked_add(offset) {
+            push_index(&mut indices, index, page_count);
+        }
+    }
 
     match direction {
         NavigationDirection::Forward => {
@@ -194,6 +201,14 @@ mod tests {
         assert_eq!(
             prioritized_indices(5, 12, NavigationDirection::Backward, 1),
             vec![5, 4, 3, 2, 1, 0, 6]
+        );
+    }
+
+    #[test]
+    fn backward_spread_decodes_both_visible_pages_before_prefetch() {
+        assert_eq!(
+            prioritized_indices(5, 12, NavigationDirection::Backward, 2),
+            vec![5, 6, 4, 3, 2, 1, 0]
         );
     }
 
