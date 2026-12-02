@@ -26,6 +26,12 @@ name = "suisuiview"
 allow = ["bzip2-1.0.6"]
 name = "libbz2-rs-sys"
 
+# Build-time dependency of dav1d-sys behind the bench-only `bench-avif-native`
+# feature; never shipped. Permissive and GPL-3.0 compatible.
+[[licenses.exceptions]]
+allow = ["Apache-2.0 WITH LLVM-exception"]
+name = "target-lexicon"
+
 [advisories]
 ignore = []
 
