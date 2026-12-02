@@ -381,7 +381,8 @@ impl SuiSuiViewApp {
         message: String,
         failure_action: OpenFailureAction,
     ) {
-        super::navigation::sibling_turn_log(|| format!("open failure: {message}"));
+        // The message names the file, so only the outcome is logged.
+        super::navigation::sibling_turn_log(|| format!("open failure action={failure_action:?}"));
         match failure_action {
             OpenFailureAction::KeepCurrent => {
                 self.refresh_worker_prefetch();
@@ -578,10 +579,11 @@ impl SuiSuiViewApp {
             ],
         ));
         self.persist_reading_position();
+        // No title or path: this log may be pasted into a bug report.
         super::navigation::sibling_turn_log(|| {
             format!(
-                "installed {} pending={:?} queued={}",
-                source.title(),
+                "installed book pages={} pending={:?} queued={}",
+                source.page_count(),
                 self.pending_sibling_book_turn,
                 self.queued_sibling_book_turns.len(),
             )

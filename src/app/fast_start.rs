@@ -325,7 +325,32 @@ fn write_diagnostic(
     };
     let text = serde_json::to_string_pretty(&diagnostic).map_err(|error| error.to_string())?;
     fs::write(&path, text).map_err(|error| error.to_string())?;
+    prune_old_diagnostics(&diagnostics_dir, KEEP_FAST_START_DIAGNOSTICS);
     Ok(path)
+}
+
+/// Each GPU startup failure writes one report for bug reports; keep only the
+/// newest few so repeated failures do not pile up files.
+const KEEP_FAST_START_DIAGNOSTICS: usize = 5;
+
+fn prune_old_diagnostics(dir: &Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut reports: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("fast-start-") && name.ends_with(".json"))
+        })
+        .collect();
+    // Names start with a fixed-width UTC date and time, so they sort oldest first.
+    reports.sort();
+    let excess = reports.len().saturating_sub(keep);
+    for report in reports.into_iter().take(excess) {
+        let _ = fs::remove_file(report);
+    }
 }
 
 #[derive(Serialize)]
@@ -487,5 +512,32 @@ mod tests {
 
         assert!(json.contains(r#""extension":"cbz""#));
         assert!(!json.contains("Private Title"));
+    }
+
+    #[test]
+    fn only_the_newest_fast_start_reports_are_kept() {
+        let dir = std::env::temp_dir()
+            .join("suisuiview-tests")
+            .join(format!("diagnostics-prune-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for day in 1..=7 {
+            let name = format!("fast-start-202612{day:02}-000000-000000000-1-0.json");
+            std::fs::write(dir.join(name), b"{}").unwrap();
+        }
+        std::fs::write(dir.join("unrelated.txt"), b"keep").unwrap();
+
+        super::prune_old_diagnostics(&dir, 5);
+
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left.len(), 6);
+        assert!(left.contains(&"unrelated.txt".to_owned()));
+        assert!(!left
+            .iter()
+            .any(|name| name.contains("20261201") || name.contains("20261202")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
