@@ -49,6 +49,16 @@ pub(in crate::core::worker) struct PreparedPageWithTiming {
     pub prepare_duration: Option<Duration>,
 }
 
+/// Runs a decode on untrusted bytes and turns a decoder panic into a page
+/// failure, so one malformed file cannot stop the page worker for every book.
+/// Decoding reads only its inputs, so nothing is left half-updated.
+pub(in crate::core::worker) fn catch_decode_panic<T>(
+    decode: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode))
+        .unwrap_or_else(|_| Err("The image decoder failed on this page".to_owned()))
+}
+
 pub(in crate::core::worker) fn prepare_page_with_perf(
     bytes: &[u8],
     job: PageJob,
@@ -391,4 +401,16 @@ fn prepared_page_byte_size(upload_bytes: usize) -> Result<usize, String> {
 
 pub(in crate::core::worker) fn retained_page_byte_size(upload_bytes: usize) -> usize {
     upload_bytes
+}
+
+#[cfg(test)]
+mod decode_panic_tests {
+    use super::catch_decode_panic;
+
+    #[test]
+    fn a_decoder_panic_becomes_a_page_failure() {
+        let failed: Result<u32, String> = catch_decode_panic(|| panic!("synthetic decoder panic"));
+        assert!(failed.is_err());
+        assert_eq!(catch_decode_panic(|| Ok::<u32, String>(7)), Ok(7));
+    }
 }

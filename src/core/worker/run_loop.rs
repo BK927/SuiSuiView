@@ -6,7 +6,7 @@ use super::cache::{
 };
 use super::decode_ahead::{self, consume_matching_decode};
 use super::delivery::{DeliveryOutcome, EventSender};
-use super::prepare::prepare_page_with_perf;
+use super::prepare::{catch_decode_panic, prepare_page_with_perf};
 use super::read_ahead;
 use super::scheduler::{
     is_visible_page_index, prioritized_jobs, should_skip_ai_preview_or_prefetch, PageJob,
@@ -178,16 +178,18 @@ pub(in crate::core::worker) fn run_worker(
                             );
                         }
                         bytes.and_then(|bytes| {
-                            prepare_page_with_perf(
-                                bytes.as_ref(),
-                                job,
-                                state.book_epoch,
-                                state.options.decode,
-                                false,
-                                state
-                                    .decode_ahead_policy
-                                    .needs_prepare_timing_for(&source, job.index),
-                            )
+                            catch_decode_panic(|| {
+                                prepare_page_with_perf(
+                                    bytes.as_ref(),
+                                    job,
+                                    state.book_epoch,
+                                    state.options.decode,
+                                    false,
+                                    state
+                                        .decode_ahead_policy
+                                        .needs_prepare_timing_for(&source, job.index),
+                                )
+                            })
                         })
                     };
                     if shutdown_requested.load(Ordering::Acquire) {
