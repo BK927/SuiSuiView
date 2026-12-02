@@ -184,3 +184,21 @@ fn current_pass_draw_survives_source_capacity_eviction() {
         device.poll(wgpu::PollType::Wait).unwrap();
     });
 }
+
+#[test]
+#[ignore = "requires a local WGPU adapter; no app, user profile, or media files"]
+fn source_above_the_texture_limit_is_skipped_not_allocated() {
+    pollster::block_on(async {
+        let (device, queue) = tests::smoke_device().await.expect("GPU adapter required");
+        let too_wide = device.limits().max_texture_dimension_2d as usize + 1;
+        let pixels = PagePixels::Rgba(vec![0; too_wide * 4].into());
+        let mut resources = GpuPaintResources::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        resources.current_pass = 1;
+
+        let uploaded =
+            resources.ensure_source_texture(&device, &queue, source_key(1), [too_wide, 1], &pixels);
+
+        assert!(!uploaded);
+        assert!(resources.source_textures.peek(&source_key(1)).is_none());
+    });
+}

@@ -75,7 +75,10 @@ async fn run_wgpu_prewarm_async(started_at: Instant) -> PrewarmReport {
             label: Some("suisuiview-app-handoff-prewarm-device"),
             required_features: wgpu::Features::default(),
             required_limits: wgpu::Limits {
-                max_texture_dimension_2d: 8192,
+                // Tall pages and 2x SR outputs exceed WebGPU's 8192 default;
+                // desktop GPUs usually allow 16384 or more. Keep 8192 as the
+                // floor so weaker adapters still fall back to Glow as before.
+                max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d.max(8192),
                 ..wgpu::Limits::default()
             },
             memory_hints: wgpu::MemoryHints::default(),
@@ -83,7 +86,14 @@ async fn run_wgpu_prewarm_async(started_at: Instant) -> PrewarmReport {
         })
         .await;
     let (device, queue) = match device_queue {
-        Ok(value) => value,
+        Ok(value) => {
+            // wgpu's default handler panics, which would close the viewer over
+            // one bad draw. Report it and keep running instead.
+            value.0.on_uncaptured_error(Box::new(|error| {
+                eprintln!("SuiSuiView GPU validation error: {error}");
+            }));
+            value
+        }
         Err(error) => {
             return PrewarmReport {
                 ready_ms: elapsed_ms(started_at.elapsed()),

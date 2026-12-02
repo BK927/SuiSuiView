@@ -114,6 +114,10 @@ impl GpuPaintResources {
                 .store(self.current_pass, Ordering::Relaxed);
             return false;
         }
+        if !fits_texture_limit(device, image_size) {
+            // The page is not drawn rather than crashing the renderer.
+            return false;
+        }
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         let upload_started = Instant::now();
         let [width, height] = image_size;
@@ -726,6 +730,13 @@ pub(super) const INTERMEDIATE_TEXTURE_FORMAT: wgpu::TextureFormat =
 /// (and, through the app-side floor, the eviction budget) must track this so the
 /// doubled intermediate footprint flows through instead of under-counting.
 const INTERMEDIATE_BYTES_PER_PIXEL: usize = 8;
+
+/// Whether a 2D texture of `size` fits the device's limit. Allocating past it
+/// fails wgpu validation, so pages and SR outputs above it are skipped.
+pub(super) fn fits_texture_limit(device: &wgpu::Device, size: [usize; 2]) -> bool {
+    let max_side = device.limits().max_texture_dimension_2d as usize;
+    size.iter().all(|&side| side <= max_side)
+}
 
 pub(super) fn texture_byte_size(size: [u32; 2], mip_levels: u32) -> usize {
     (0..mip_levels)

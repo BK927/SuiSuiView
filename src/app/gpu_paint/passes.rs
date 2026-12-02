@@ -1,7 +1,7 @@
 use super::pools::{
-    downscale_intermediate_texture_key, intermediate_texture_key, mip_level_count, mip_size,
-    mipmap_intermediate_texture_key, source_texture_content_key, GpuDrawState,
-    GpuIntermediateTexture,
+    downscale_intermediate_texture_key, fits_texture_limit, intermediate_texture_key,
+    mip_level_count, mip_size, mipmap_intermediate_texture_key, source_texture_content_key,
+    GpuDrawState, GpuIntermediateTexture,
 };
 use super::{GpuDisplayRect, GpuPaintResources, GpuPaintSourceKey};
 use crate::app::realtime_sr::RealtimeSrResources;
@@ -156,7 +156,14 @@ impl GpuPaintResources {
             );
             effective_upscaler = WgpuUpscaleMethod::WgslFsr1EasuRcas;
             self.display_scale_capture.fallback(slot_id, true);
-        } else if RealtimeSrResources::is_supported(effective_upscaler) {
+        } else if RealtimeSrResources::is_supported(effective_upscaler)
+            && fits_texture_limit(
+                device,
+                RealtimeSrResources::output_size(effective_upscaler, source_size),
+            )
+        {
+            // A real-time SR output above the device's texture limit cannot
+            // be allocated; such pages take the FSR1 path below instead.
             if let Some(draw_state) = self.prepare_realtime_sr_draw_state(
                 device,
                 queue,
