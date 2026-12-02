@@ -6,6 +6,7 @@
 use super::book_files;
 use super::bookmarks::path_key;
 use super::now_unix_nanos;
+use super::tolerant;
 use super::{
     AppSettings, BookRecord, BookRecordInput, FastStartFailureNotice, PersistedState,
     ReadingPosition, RendererMode, StateStore, WindowPlacement,
@@ -20,10 +21,14 @@ impl StateStore {
             crate::core::stall_trace::scope(crate::core::stall_trace::Stage::StateLoad);
         let path = book_files::state_file_path();
         let books_dir = book_files::books_dir_path();
-        let mut state = fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<PersistedState>(&text).ok())
-            .unwrap_or_default();
+        let mut state = match fs::read_to_string(&path) {
+            Ok(text) => tolerant::parse_persisted_state(&text).unwrap_or_else(|_| {
+                // Saves re-read this file and would fail on it forever.
+                tolerant::set_aside_unreadable_state(&path);
+                PersistedState::default()
+            }),
+            Err(_) => PersistedState::default(),
+        };
         state.settings.normalize_product_choices();
 
         Self {

@@ -11,6 +11,7 @@ use super::open_prepare::{
     book_record_path_scope_changed, read_book_redirect, run_book_catalog_mutation_locked,
     with_stable_book_catalog,
 };
+use super::tolerant::parse_persisted_state;
 use super::{BookRecord, FitMode, PersistedState, ReadingDirection, ReadingPosition, StateStore};
 use crate::core::perf_trace::{self, PerfField};
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -371,7 +372,7 @@ fn read_state_fresh(path: &Path) -> io::Result<Option<PersistedState>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    serde_json::from_str(&text).map(Some).map_err(|error| {
+    parse_persisted_state(&text).map(Some).map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("invalid state JSON: {error}"),
@@ -536,6 +537,24 @@ mod tests {
 
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(fs::read(state_path).unwrap(), original);
+    }
+
+    #[test]
+    fn settings_update_succeeds_over_a_value_from_another_build() {
+        let base = unique_base("state-unknown-value");
+        fs::create_dir_all(&base).unwrap();
+        let mut settings = serde_json::to_value(AppSettings::default()).unwrap();
+        settings["top_bar_wgpu_upscale_methods"] =
+            serde_json::json!(["Auto", "RemovedInThisBuild"]);
+        let text = serde_json::json!({ "version": 4, "settings": settings }).to_string();
+        fs::write(base.join("state.json"), text).unwrap();
+        let mut store = store_at_with_state(&base, PersistedState::default());
+
+        store.update_top_bar_pinned(false).unwrap();
+
+        let persisted: PersistedState =
+            serde_json::from_str(&fs::read_to_string(base.join("state.json")).unwrap()).unwrap();
+        assert!(!persisted.settings.top_bar_pinned);
     }
 
     #[test]

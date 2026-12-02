@@ -24,6 +24,7 @@ mod scalers;
 #[cfg(test)]
 mod settings_tests;
 mod store;
+mod tolerant;
 pub use crate::core::deband::DebandStrength;
 pub use crate::core::i18n::Language;
 pub use bookmarks::{
@@ -615,6 +616,7 @@ impl Default for AppSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedState {
+    #[serde(default = "default_state_version")]
     pub version: u32,
     #[serde(default)]
     pub settings: AppSettings,
@@ -624,10 +626,14 @@ pub struct PersistedState {
     pub fast_start_failure: Option<FastStartFailureNotice>,
 }
 
+fn default_state_version() -> u32 {
+    4
+}
+
 impl Default for PersistedState {
     fn default() -> Self {
         Self {
-            version: 4,
+            version: default_state_version(),
             settings: AppSettings::default(),
             window: WindowPlacement::default(),
             fast_start_failure: None,
