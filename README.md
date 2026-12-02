@@ -236,14 +236,21 @@ default.
 per-book file.
 
 - General: UI language, in-app delete confirmation, ESC exit, always-on-top,
-  and first/last page behavior; Ask prompts auto-dismiss unless hovered.
-- Rendering: transition effect, fast sampled/scaled decode, GPU
-  acceleration, scaler/filter controls, EXIF orientation, embedded ICC
-  conversion, prefetch, and a total memory budget (Saver/Standard/Ample presets,
-  an automatic renderer-aware default, or a manual limit) with an estimate of
-  cached display-image and GPU texture bytes. This is not total process RAM or
-  physical VRAM usage. Manifest-backed SR Lab SPAN x2 is
-  available as a slow manual GPU upscaler when local SPAN weights are present.
+  notifications, remembering recent locations, and single instance (off by
+  default; when on, files opened from Explorer go to the running window).
+- View: viewer chrome (status bar, file name overlay, page arrows, window
+  border, pixel grid at high zoom), which top-bar groups are shown and whether
+  the top bar stays pinned, and the top-bar scaler quick picks.
+- Reading: automatic resume, resume by file identity, remembering ZIP page names
+  (with a button to clear them) and zoom per book; the transition effect,
+  first/last-page behavior for images and archives (Ask prompts auto-dismiss
+  unless hovered), wheel mode and large-image anchor; and vertical scroll
+  amounts and panel snapping.
+- Rendering: GPU acceleration (changing it restarts the app), GPU upscaler, CPU
+  upscale filter, linear-light downscaling, debanding, fast sampled/scaled
+  decode, EXIF orientation, and embedded ICC conversion. Manifest-backed SR Lab
+  SPAN x2 is available as a slow manual GPU upscaler when local SPAN weights are
+  present (`SUISUIVIEW_SR_LAB_SPAN_MANIFEST` names their manifest).
   Fixed 2x GPU SR upscalers skip tiny enlargements, can auto-stack once for
   large enlargement, and use the selected WGPU downscaler when their 2x/4x
   output is larger than the final display size. The defaults remain CPU
@@ -256,21 +263,26 @@ per-book file.
   Cache cleanup preserves images needed by the current frame and reusable
   quality-processing buffers; nearby texture preparation follows the active
   display path to avoid uploading unused copies.
-- Decoders: Custom mode expands per-format decoder and fast-preparation choices.
-  JPEG, PNG, WebP, BMP, and GIF can follow the global fast-preparation switch or
-  be enabled/disabled individually. A disabled global switch always wins. Image
-  information reports the actual decoder and preparation path.
-- File links: on Windows, register SuiSuiView as a Default Apps candidate for
-  selected image and comic file types.
+- Performance: decoder mode (Auto Fast, Compatibility, or Custom, which expands
+  per-format decoder and fast-preparation choices; JPEG, PNG, WebP, BMP, and
+  GIF can follow the global fast-preparation switch or be enabled/disabled
+  individually, and a disabled global switch always wins), prefetch and
+  progressive previews, and a total memory budget (Saver/Standard/Ample
+  presets, an automatic renderer-aware default, or a manual limit) with an
+  estimate of cached display-image and GPU texture bytes. This is not total
+  process RAM or physical VRAM usage. Image information reports the actual
+  decoder and preparation path.
+- File associations: on Windows, add SuiSuiView to Open with and Default Apps
+  for selected image and comic file types. Windows still asks you to choose the
+  default app. The section shows what this copy has registered.
 - Plugins: lists the plugins installed in the profile's `plugins` folder, what
   each one opens and the permissions it declares, and turns them on or off.
   Installed plugins stay off until you enable them. A plugin's own settings
   (for example image quality) are edited here too; a change restarts that
   plugin, and books already open keep reading. Buttons a plugin declares (for
   example Log in) appear under it once it is enabled, with the plugin's reply.
-- View, keyboard, and mouse: visible viewer UI, top-bar scaler quick picks,
-  customizable keyboard shortcuts, double-click maximize, middle-click
-  fullscreen, and wheel behavior.
+- Keyboard and Mouse: customizable keyboard shortcuts and mouse actions
+  (double-click maximize and middle-click fullscreen by default).
 
 Fast sampled/scaled decode is enabled by default. It lets large JPEG, WebP,
 PNG, BMP, and GIF pages use format-specific display-sized preparation before
@@ -364,9 +376,23 @@ a byte limit that also covers deferred processing. Navigation and shutdown
 commands remain available while delivery waits for room. A single page larger
 than that limit can still be delivered to preserve display quality.
 
-State is saved to the platform data directory. On Windows this resolves to an
-AppData `SuiSuiView/` folder: `state.json` holds settings and window state, and
-each book's data lives in its own file under `books/`.
+On Windows, SuiSuiView keeps its data in these places:
+
+- `%APPDATA%\SuiSuiView\data\`: `state.json` (settings and window state),
+  `books\` (one file per book with its reading position and bookmarks), and
+  `plugins\` (installed plugins and their settings).
+- `%APPDATA%\SuiSuiView\diagnostics\`: reports written only when GPU startup
+  fails, for bug reports. The newest five are kept, and they contain no file
+  names or book titles.
+- `%LOCALAPPDATA%\SuiSuiView\cache\bookmark-thumbnails\`: thumbnails of
+  bookmarked pages, removed when their bookmarks are.
+- Per-user registry entries (`HKCU`) for file associations, written from
+  Settings or by the installer.
+
+To remove everything, unregister file associations in Settings (or uninstall
+the MSI), close the app, and delete the folders above. Uninstalling the MSI
+keeps the data folders. A settings file that cannot be read at all is renamed
+to `state.json.unreadable-<time>` and replaced with defaults.
 
 Two things are remembered per book:
 
@@ -383,8 +409,8 @@ bookmarks.
 - `B`: toggle a bookmark for the current page.
 - `Ctrl+B`: open the bookmark popover.
 
-View effects are intentionally not saved. Opening or closing a book resets
-rotation, flips, filters, gamma, and inversion.
+Display adjustments such as filters, gamma, and inversion are saved globally.
+Opening or closing a book resets only rotation and flips.
 
 ## Delete And Clipboard
 
@@ -428,7 +454,9 @@ standalone files.
 - [x] Global brightness and contrast adjustment for dark or aged
   scans, alongside the existing gamma, sharpen, and smooth effects.
 - [ ] Printing, slideshow, and external editor workflows.
-- [ ] Long-term: HDR display output for HDR-capable formats and monitors.
+- [ ] Long-term: HDR in two steps. First, show HDR images (PQ/HLG AVIF, JPEG XL,
+  HEIF) correctly on ordinary screens; then HDR output on HDR monitors with the
+  GPU renderer.
 
 <details>
 <summary>Keyboard And Mouse Reference</summary>
@@ -467,6 +495,7 @@ standalone files.
 - `7`: two-page left-to-right.
 - `6`: two-page right-to-left.
 - `2`: toggle two-page mode.
+- `3`: toggle vertical scroll (webtoon) mode.
 - The view selector also includes fit height.
 - `+` / `-`: zoom in or out.
 - `Ctrl++` / `Ctrl+-`: change zoom by 1%.
