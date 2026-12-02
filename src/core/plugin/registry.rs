@@ -19,13 +19,19 @@ pub const PLUGINS_DIR_NAME: &str = "plugins";
 
 /// `plugins/` next to `state.json`. An invalid isolated profile yields `None`
 /// rather than falling back to the user's own plugins.
+///
+/// In the Store package this is the real `LocalCache` location: plugin
+/// processes run without the package identity, so the redirected AppData path
+/// does not exist for them.
 pub fn default_plugins_dir() -> Option<PathBuf> {
-    match crate::core::profile::override_directory() {
-        Ok(Some(directory)) => Some(directory.join(PLUGINS_DIR_NAME)),
-        Ok(None) => ProjectDirs::from("", "", "SuiSuiView")
-            .map(|dirs| dirs.data_dir().join(PLUGINS_DIR_NAME)),
-        Err(_) => None,
-    }
+    let dir = match crate::core::profile::override_directory() {
+        Ok(Some(directory)) => directory.join(PLUGINS_DIR_NAME),
+        Ok(None) => ProjectDirs::from("", "", "SuiSuiView")?
+            .data_dir()
+            .join(PLUGINS_DIR_NAME),
+        Err(_) => return None,
+    };
+    Some(crate::core::package::real_path(&dir))
 }
 
 #[derive(Debug, Clone, PartialEq)]

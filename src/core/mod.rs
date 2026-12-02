@@ -16,6 +16,7 @@ pub mod image_info;
 pub mod monitor_color;
 pub mod natural;
 pub mod original_region_bench;
+pub mod package;
 pub mod perf;
 pub mod perf_trace;
 pub mod plugin;
