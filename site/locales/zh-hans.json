@@ -1,7 +1,7 @@
 {
   "title": "SuiSuiView — Windows 图片查看器与本地漫画阅读器",
   "description": "在 Windows 上阅读图片文件夹和 ZIP、CBZ 漫画。选择 Anime4K 等 GPU 超分辨率算法，自定义操作，并保留阅读进度。",
-  "social_alt": "SuiSuiView 以双页模式显示原创几何漫画示例",
+  "social_alt": "SuiSuiView 以双页模式显示 Give My Regards to Black Jack 的彩色跨页",
   "skip": "跳转到正文",
   "nav_label": "页面导航",
   "nav_quality": "画质选择",
@@ -32,7 +32,7 @@
   "proof_note": "这是在 SuiSuiView 中对同一区域的实际截图：作者允许自由使用的 Give My Regards to Black Jack 日文版第 1 卷第 95 页（原始页面 1414 × 2000 像素），在 2542 像素宽的窗口中以单页、适配宽度约 1.8 倍显示，并按算法分别截图。这不是画质基准测试，也不表示某种算法始终更好。",
   "loupe_hint": "将指针移到图条上，可用放大镜比较三张图的同一位置。",
   "language_label": "介绍页面语言",
-  "screens_note": "截图来自实际应用，使用自行创作的示例图片。应用界面目前支持英语和韩语。",
+  "screens_note": "截图来自实际应用，按免费使用条款使用 Give My Regards to Black Jack 的页面。应用界面目前支持英语和韩语。",
   "quality_title": "小图片，也能按你的偏好放大。",
   "quality_intro": "选择图片适配屏幕时的放大方式。比较线条、文字和纯色区域的呈现，再选出适合当前页面与设备的设置。",
   "quality_cards": [
@@ -98,11 +98,11 @@
   ],
   "footer": "面向本地图片与漫画的 Windows 查看器。按你的偏好选择画质和阅读方式。",
   "screens": {
-    "reading-spread": ["SuiSuiView 以双页模式显示原创几何漫画页面", "双页阅读 · 实际应用中的原创示例"],
-    "reading-vertical": ["SuiSuiView 以纵向阅读模式显示原创示例画格", "纵向阅读 · 连续浏览本地图片"],
-    "reading-bookmarks": ["SuiSuiView 书签面板中的示例页面缩略图", "书签 · 通过缩略图返回保存的页面"],
+    "reading-spread": ["SuiSuiView 按从右到左的顺序显示 Give My Regards to Black Jack 的彩色跨页", "双页阅读 · 实际应用中的右开跨页"],
+    "reading-vertical": ["SuiSuiView 以纵向阅读模式把漫画页面连成一条长图", "纵向阅读 · 连续浏览本地图片"],
+    "reading-bookmarks": ["SuiSuiView 书签列表显示当前书的书签和页面缩略图", "书签 · 通过缩略图返回保存的页面"],
     "custom-controls": ["SuiSuiView 键盘设置中将 Ctrl+Right 分配给下一页", "键盘 · 将 Ctrl+Right 分配给下一页"],
     "custom-mouse": ["SuiSuiView 鼠标设置中将向下滚轮分配给上一页", "鼠标 · 将向下滚轮设为上一页"],
-    "custom-toolbar": ["SuiSuiView 固定顶部工具栏，并提供 CuNNy veryfast NVL 快捷选项", "工具栏 · 固定工具栏，把 CuNNy 放在手边"]
+    "custom-toolbar": ["SuiSuiView 在漫画页面上打开超分辨率快捷选择，并选中 CuNNy veryfast NVL", "快速选择 · 一键选用 CuNNy"]
   }
 }

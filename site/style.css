@@ -9,6 +9,8 @@ body{margin:0;background:var(--paper);color:var(--ink);font-size:18px;line-heigh
 :lang(ko) body{word-break:keep-all}
 :lang(ja) body,:lang(zh-hans) body{line-break:strict}
 :lang(ja) :is(h1,h2,h3,summary){word-break:auto-phrase}
+/* auto-phrase covers Japanese only; keep Chinese headline words whole and wrap after the punctuation. */
+:lang(zh-hans) h1{word-break:keep-all}
 ::selection{background:var(--magenta);color:#fff}
 a{color:inherit;text-decoration-thickness:var(--line);text-underline-offset:.18em}
 a:hover{color:var(--magenta-deep)}
@@ -109,7 +111,10 @@ h2{font-family:var(--display);font-weight:900;font-size:clamp(2.4rem,5.35vw,5.6r
 .proof-note{margin-top:clamp(20px,2vw,32px);padding:clamp(14px,1.4vw,22px) clamp(16px,1.6vw,26px);border:var(--line) solid var(--ink);background:#fff;max-width:76ch}
 .proof-note strong{font-family:var(--display);font-weight:850;font-size:1.25rem}
 .proof-note p{margin-top:.35em;color:var(--ink-2);font-size:.98rem}
-.pulls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(12px,1.4vw,24px);margin-top:clamp(24px,2.6vw,44px)}
+/* One lead plate across the sheet, then two detail plates cropped to what their captions name. */
+.pulls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(36px,3vw,48px) clamp(16px,1.8vw,32px);margin-top:clamp(24px,2.6vw,44px)}
+.pull:first-child{grid-column:1/-1}
+.pulls-credit{margin-top:clamp(30px,2.4vw,38px);font-weight:800;font-size:clamp(14px,1.1vw,18px);letter-spacing:.005em}
 .pull{position:relative;border:var(--line) solid var(--ink);background:#fff}
 .pull::before,.pull::after{content:"";position:absolute;width:16px;height:16px;pointer-events:none;background:linear-gradient(var(--magenta),var(--magenta)) center/100% 1.5px no-repeat,linear-gradient(var(--magenta),var(--magenta)) center/1.5px 100% no-repeat}
 .pull::before{left:-10px;top:-22px}
@@ -166,12 +171,14 @@ details p{margin:.6em 2.4em .2em 0;color:var(--ink-2);font-size:1rem}
   .slug .language-nav{order:3;flex-basis:100%;margin-left:0!important;padding-left:0!important;border-left:0!important;gap:.2em 1em}
   .slug-github{margin-left:auto!important}
   h1{font-size:clamp(2.6rem,14vw,5rem);line-height:.9}
-  h1 span{white-space:normal}
+  h1 span{display:block;white-space:normal}
   :lang(ko) h1,:lang(ja) h1,:lang(zh-hans) h1{font-size:clamp(2.2rem,11vw,4rem);line-height:1.05}
   .colour-bar{display:none}
-  .proof-body{grid-template-columns:1fr}
+  .proof-body{grid-template-columns:minmax(0,1fr)}
   /* Phone: three stacked bands of the same detail; one vertical proof line crosses all three. */
-  .strips{grid-template-columns:1fr;gap:10px;padding-top:20px;--tab-h:30px}
+  .strips{grid-template-columns:minmax(0,1fr);gap:10px;padding-top:20px;--tab-h:30px}
+  .strip{min-width:0}
+  .strip-tab span{white-space:normal;text-align:right;line-height:1.1}
   .strips::after{left:calc(var(--line) + (100cqw - 2*var(--line))*.43 - 1px);right:auto;top:20px;bottom:0;width:2px;height:auto}
   .strip::before{top:-18px}
   .strip::after{bottom:-18px}
@@ -187,7 +194,7 @@ details p{margin:.6em 2.4em .2em 0;color:var(--ink-2);font-size:1rem}
   .approval{order:2}
   .intro{order:3;margin-top:16px;font-size:1.08rem;line-height:1.35}
   .approval{grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;padding:8px}
-  .button{font-size:1.08rem;min-height:48px;padding:.3em .4em}
+  .button{font-size:1.08rem;min-height:48px;padding:.3em .4em;white-space:normal;text-align:center;line-height:1.1}
   .credit{grid-column:auto;margin-top:0;font-size:.95rem}
   .pulls{grid-template-columns:1fr}
   .feature-card{grid-template-columns:1fr}
@@ -198,5 +205,8 @@ details p{margin:.6em 2.4em .2em 0;color:var(--ink-2);font-size:1rem}
   .colophon-meta{text-align:left}
   .colophon-meta p{margin-left:0}
   .colophon .language-nav{justify-content:flex-start}
+}
+@media(max-width:360px){
+  .approval{grid-template-columns:1fr}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;scroll-behavior:auto!important}}

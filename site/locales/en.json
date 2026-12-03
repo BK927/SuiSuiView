@@ -1,7 +1,7 @@
 {
   "title": "SuiSuiView — Image & Comic Viewer for Windows",
   "description": "Read image folders, ZIP and CBZ comics on Windows. Choose Anime4K and other GPU upscalers, customize your controls, and keep your reading position.",
-  "social_alt": "SuiSuiView showing an original geometric comic sample in two-page view",
+  "social_alt": "SuiSuiView showing a two-page colour spread from Give My Regards to Black Jack",
   "skip": "Skip to content",
   "nav_label": "On this page",
   "nav_quality": "Image quality",
@@ -32,7 +32,7 @@
   "proof_note": "Real SuiSuiView captures of the same area: Give My Regards to Black Jack vol. 1, page 95, from the author's free-to-use files (source page 1414 × 2000 px), shown as a single page in fit width at about 1.8× in a 2542 px wide window. These are separate qualitative captures, not a benchmark or a claim that one method is always better.",
   "loupe_hint": "Point at a strip to compare the same spot in all three under a loupe.",
   "language_label": "Website language",
-  "screens_note": "Actual app captures using original sample artwork. The app interface currently supports English and Korean.",
+  "screens_note": "Actual app captures of Give My Regards to Black Jack, used under its free-use terms. The app interface currently supports English and Korean.",
   "quality_title": "A closer look, with a choice of upscalers.",
   "quality_intro": "Pick how small images fill your screen. Compare the character of lines, text and flat colors, then keep the method that suits the page and your hardware.",
   "quality_cards": [
@@ -98,11 +98,11 @@
   ],
   "footer": "A Windows viewer for local images and comics. Choose the image quality and reading controls that suit you.",
   "screens": {
-    "reading-spread": ["SuiSuiView showing original geometric comic pages in two-page view", "Two-page reading · Original sample pages in the actual app"],
-    "reading-vertical": ["SuiSuiView displaying original sample panels in vertical reading mode", "Vertical view · Read a local image sequence as a continuous strip"],
-    "reading-bookmarks": ["The SuiSuiView bookmark panel with sample-page thumbnails", "Bookmarks · Return to saved pages from their thumbnails"],
+    "reading-spread": ["SuiSuiView showing a colour spread from Give My Regards to Black Jack, read right to left", "Two-page reading · A right-to-left spread in the actual app"],
+    "reading-vertical": ["SuiSuiView reading manga pages as one continuous vertical strip", "Vertical view · Read a local image sequence as a continuous strip"],
+    "reading-bookmarks": ["The SuiSuiView bookmark list for the open book, with page thumbnails", "Bookmarks · Return to saved pages from their thumbnails"],
     "custom-controls": ["SuiSuiView keyboard settings with Ctrl+Right assigned to the next page", "Keyboard · Assign Ctrl+Right to the next page"],
     "custom-mouse": ["SuiSuiView mouse settings with wheel down assigned to the previous page", "Mouse · Set wheel down to the previous page"],
-    "custom-toolbar": ["SuiSuiView with a pinned top bar and CuNNy veryfast NVL available in its quick controls", "Toolbar · Pin the bar and keep CuNNy within reach"]
+    "custom-toolbar": ["The SuiSuiView upscaler quick pick open over a manga page, with CuNNy veryfast NVL selected", "Quick pick · Keep CuNNy one click away"]
   }
 }

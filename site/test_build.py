@@ -55,7 +55,7 @@ class PublicSiteTests(unittest.TestCase):
             build.validate(self.output)
 
     def test_missing_public_image_is_rejected(self):
-        (self.output / "assets" / "reading-spread.png").unlink()
+        (self.output / "assets" / "reading-spread.webp").unlink()
         with self.assertRaisesRegex(ValueError, "Deployment file mismatch"):
             build.validate(self.output)
 
@@ -80,7 +80,7 @@ class PublicSiteTests(unittest.TestCase):
             build.validate(self.output)
 
     def test_missing_screenshot_description_is_rejected(self):
-        self.edit_page('alt="SuiSuiView showing original geometric comic pages in two-page view"', 'alt=""')
+        self.edit_page('alt="SuiSuiView showing a colour spread from Give My Regards to Black Jack, read right to left"', 'alt=""')
         with self.assertRaisesRegex(ValueError, "image text"):
             build.validate(self.output)
 
@@ -133,6 +133,25 @@ class PublicSiteTests(unittest.TestCase):
         (self.output / "llms.txt").write_text(text.replace(build.BASE_URL + "ja/", build.BASE_URL), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "language page"):
             build.validate(self.output)
+
+    def test_image_dimensions_read_png_webp_and_jpeg_headers(self):
+        riff = lambda chunk: b"RIFF" + struct.pack("<I", 4 + len(chunk)) + b"WEBP" + chunk
+        samples = {
+            "lossless.webp": (riff(b"VP8L" + struct.pack("<I", 5) + b"\x2f" + struct.pack("<I", 1159 | (869 << 14))), (1160, 870)),
+            "lossy.webp": (riff(b"VP8 " + struct.pack("<I", 10) + b"\x00\x00\x00\x9d\x01\x2a" + struct.pack("<HH", 2160, 1446)), (2160, 1446)),
+            "extended.webp": (riff(b"VP8X" + struct.pack("<I", 10) + b"\x10\x00\x00\x00" + (899).to_bytes(3, "little") + (1199).to_bytes(3, "little")), (900, 1200)),
+            "image.jpg": (b"\xff\xd8\xff\xe0" + struct.pack(">H", 16) + b"JFIF\x00" + bytes(9)
+                          + b"\xff\xc2" + struct.pack(">HBHH", 17, 8, 803, 1200) + bytes(12), (1200, 803)),
+            "image.png": (small_png(), (2, 2)),
+        }
+        for name, (data, size) in samples.items():
+            path = self.root / name
+            path.write_bytes(data)
+            self.assertEqual(build.image_dimensions(path), size, name)
+        bad = self.root / "bad.webp"
+        bad.write_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8Lxxxx")
+        with self.assertRaisesRegex(ValueError, "Expected a PNG, WebP or JPEG"):
+            build.image_dimensions(bad)
 
     def test_wrong_image_dimensions_are_rejected(self):
         self.edit_page('width="2" height="2"', 'width="3" height="2"')

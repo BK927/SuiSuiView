@@ -18,7 +18,7 @@
   <meta property="og:locale" content="${og_locale}">
   ${og_locale_alternates}
   <meta property="og:image" content="${social_image}">
-  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="${social_width}">
   <meta property="og:image:height" content="${social_height}">
   <meta property="og:image:alt" content="${social_alt}">
@@ -83,13 +83,15 @@
       <h2 id="controls-title">${controls_title}</h2>
       <p class="lede">${controls_intro}</p>
       <div class="ticket">${control_cards}</div>
-      <div class="pulls">${custom_controls}${custom_mouse}${custom_toolbar}</div>
+      <div class="pulls">${custom_toolbar}${custom_controls}${custom_mouse}</div>
+      <p class="pulls-credit">${credit}</p>
     </section>
 
     <section id="reading" class="section wrap" aria-labelledby="reading-title">
       <h2 id="reading-title">${reading_title}</h2>
       <p class="lede">${reading_intro}</p>
       <div class="pulls">${reading_spread}${reading_vertical}${reading_bookmarks}</div>
+      <p class="pulls-credit">${credit}</p>
       <p class="note">${screens_note}</p>
       <div class="ticket">${reading_cards}</div>
     </section>

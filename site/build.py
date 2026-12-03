@@ -25,7 +25,8 @@ OG_LOCALES = {"en": "en_US", "ko": "ko_KR", "ja": "ja_JP", "zh-hans": "zh_CN"}
 APP_LANGUAGES = ("en", "ko")
 LICENSE_URL = "https://spdx.org/licenses/GPL-3.0-only.html"
 AUTHOR = {"@type": "Person", "name": "BK927", "url": "https://github.com/BK927"}
-SOCIAL_IMAGE = "reading-spread"
+# Link previews read JPEG everywhere; this is the two-page capture scaled to 1200 px wide.
+SOCIAL_IMAGE = "social.jpg"
 ICON_EXTERNAL = (
     '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">'
     '<path d="M6 3.5h6.5V10M12.5 3.5 3.5 12.5" fill="none" stroke="currentColor" '
@@ -36,22 +37,29 @@ ICON_DOWN = (
     '<path d="M8 2.5v11M3.5 9 8 13.5 12.5 9" fill="none" stroke="currentColor" '
     'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 )
-SCREENSHOTS = (
-    "reading-spread", "reading-vertical", "reading-bookmarks",
-    "custom-controls", "custom-mouse", "custom-toolbar",
-)
+# App captures cropped to what each caption names. Settings, bookmarks and the CuNNy page are
+# lossless WebP; the two downscaled reading views are lossy WebP. Provenance is in the internal record.
+SCREENSHOTS = {
+    "reading-spread": "reading-spread.webp",
+    "reading-vertical": "reading-vertical.webp",
+    "reading-bookmarks": "reading-bookmarks.webp",
+    "custom-controls": "custom-controls.webp",
+    "custom-mouse": "custom-mouse.webp",
+    "custom-toolbar": "custom-toolbar.webp",
+}
 # Real app captures of one licensed manga page, one per upscaler; provenance is in
 # the internal capture record. Labels are the app's own method names.
 PROOFS = {"bilinear": "Bilinear", "anime4k": "Anime4K", "cunny": "CuNNy"}
 # Proof circles on the control each settings capture's caption names: centre x/y, width/height in % of the image.
 MARKS = {
-    "custom-controls": (34.8, 66.2, 12, 7),
-    "custom-mouse": (33.1, 57.7, 19, 7),
-    "custom-toolbar": (41.0, 22.6, 12, 6),
+    "custom-controls": (58.4, 64.5, 13, 6.5),
+    "custom-mouse": (55.2, 70.9, 32, 7.5),
+    "custom-toolbar": (89.7, 20.8, 13, 6),
 }
-ASSETS = {f"{name}.png": ROOT / "assets" / "site" / f"{name}.png" for name in SCREENSHOTS}
+ASSETS = {file: ROOT / "assets" / "site" / file for file in SCREENSHOTS.values()}
 ASSETS.update({f"proof-{key}.png": ROOT / "assets" / "site" / f"proof-{key}.png" for key in PROOFS})
 ASSETS["icon.png"] = ROOT / "assets" / "site" / "icon.png"
+ASSETS[SOCIAL_IMAGE] = ROOT / "assets" / "site" / SOCIAL_IMAGE
 FONTS = ROOT / "assets" / "site" / "fonts"
 # First-party static files copied verbatim; the OFL text travels with the font it licenses.
 STATIC = {
@@ -71,15 +79,37 @@ def escape(value):
     return html.escape(str(value), quote=True)
 
 
-def png_dimensions(path):
-    with path.open("rb") as file:
-        header = file.read(24)
-    if len(header) != 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
-        raise ValueError(f"Expected a PNG image: {path}")
-    width, height = struct.unpack(">II", header[16:24])
-    if width == 0 or height == 0:
-        raise ValueError(f"Empty PNG image: {path}")
-    return width, height
+def image_dimensions(path):
+    """Width and height of a PNG, WebP or baseline/progressive JPEG, read from its header."""
+    data = path.read_bytes()
+    size = None
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+        size = struct.unpack(">II", data[16:24])
+    elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        chunk = data[12:16]
+        if chunk == b"VP8 " and len(data) >= 30 and data[23:26] == b"\x9d\x01\x2a":
+            width, height = struct.unpack("<HH", data[26:30])
+            size = (width & 0x3FFF, height & 0x3FFF)
+        elif chunk == b"VP8L" and len(data) >= 25 and data[20] == 0x2F:
+            bits = int.from_bytes(data[21:25], "little")
+            size = ((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
+        elif chunk == b"VP8X" and len(data) >= 30:
+            size = (int.from_bytes(data[24:27], "little") + 1, int.from_bytes(data[27:30], "little") + 1)
+    elif data[:2] == b"\xff\xd8":
+        index = 2
+        while index + 9 < len(data) and data[index] == 0xFF:
+            marker = data[index + 1]
+            length = struct.unpack(">H", data[index + 2:index + 4])[0]
+            if marker in (0xC0, 0xC1, 0xC2):
+                height, width = struct.unpack(">HH", data[index + 5:index + 9])
+                size = (width, height)
+                break
+            index += 2 + length
+    if size is None:
+        raise ValueError(f"Expected a PNG, WebP or JPEG image: {path}")
+    if 0 in size:
+        raise ValueError(f"Empty image: {path}")
+    return size
 
 
 def shape(value):
@@ -113,8 +143,8 @@ def cards(items, css_class="feature-card"):
 
 
 def figure(name, alt, caption, dimensions):
-    width, height = dimensions[name + ".png"]
-    source = BASE_PATH + "assets/" + name + ".png"
+    width, height = dimensions[SCREENSHOTS[name]]
+    source = BASE_PATH + "assets/" + SCREENSHOTS[name]
     mark = ""
     if name in MARKS:
         x, y, w, h = MARKS[name]
@@ -155,7 +185,7 @@ def json_for_html(value):
 def structured_data(language, data, dimensions):
     """Schema.org graph that restates facts already visible on the same page."""
     page = BASE_URL + route(language)
-    width, height = dimensions[SOCIAL_IMAGE + ".png"]
+    width, height = dimensions[SOCIAL_IMAGE]
     software = BASE_URL + "#software"
     return {
         "@context": "https://schema.org",
@@ -169,7 +199,7 @@ def structured_data(language, data, dimensions):
                 "description": data["description"], "inLanguage": language,
                 "isPartOf": {"@id": BASE_URL + "#website"}, "about": {"@id": software},
                 "primaryImageOfPage": {
-                    "@type": "ImageObject", "url": BASE_URL + "assets/" + SOCIAL_IMAGE + ".png",
+                    "@type": "ImageObject", "url": BASE_URL + "assets/" + SOCIAL_IMAGE,
                     "width": width, "height": height,
                 },
             },
@@ -180,8 +210,8 @@ def structured_data(language, data, dimensions):
                 "applicationSubCategory": data["category"], "operatingSystem": "Windows",
                 "inLanguage": list(APP_LANGUAGES), "featureList": data["feature_list"],
                 "screenshot": [
-                    BASE_URL + "assets/" + name + ".png"
-                    for name in (*(f"proof-{key}" for key in PROOFS), *SCREENSHOTS)
+                    BASE_URL + "assets/" + file
+                    for file in (*(f"proof-{key}.png" for key in PROOFS), *SCREENSHOTS.values())
                 ],
                 "license": LICENSE_URL, "author": AUTHOR, "sameAs": [GITHUB_URL],
             },
@@ -229,7 +259,7 @@ def llms_text(locales):
 
 def render_page(language, data, template, dimensions):
     values = {key: escape(value) for key, value in data.items() if isinstance(value, str)}
-    social_width, social_height = dimensions[SOCIAL_IMAGE + ".png"]
+    social_width, social_height = dimensions[SOCIAL_IMAGE]
     values.update(
         lang=language,
         base=BASE_PATH,
@@ -243,7 +273,7 @@ def render_page(language, data, template, dimensions):
             f'<meta property="og:locale:alternate" content="{OG_LOCALES[lang]}">'
             for lang in LANGUAGES if lang != language
         ),
-        social_image=BASE_URL + "assets/" + SOCIAL_IMAGE + ".png",
+        social_image=BASE_URL + "assets/" + SOCIAL_IMAGE,
         social_width=social_width,
         social_height=social_height,
         icon_width=dimensions["icon.png"][0],
@@ -435,7 +465,7 @@ def validate(output=OUTPUT):
                 raise ValueError(f"Unexpected active content: {path}")
             if tag == "img":
                 image_path = output / unquote(attrs["src"]).removeprefix(BASE_PATH)
-                width, height = png_dimensions(image_path)
+                width, height = image_dimensions(image_path)
                 decorative_icon = attrs["src"] == BASE_PATH + "assets/icon.png" and attrs.get("alt") == ""
                 if (not attrs.get("alt", "").strip() and not decorative_icon) or (attrs.get("width"), attrs.get("height")) != (str(width), str(height)):
                     raise ValueError(f"Missing image text or incorrect dimensions: {path}")
@@ -480,7 +510,7 @@ def build(output=OUTPUT, assets=None):
     if unexpected:
         raise ValueError(f"Refusing to overwrite output with unexpected files: {unexpected}")
     locales = load_locales()
-    dimensions = {name: png_dimensions(path) for name, path in assets.items()}
+    dimensions = {name: image_dimensions(path) for name, path in assets.items()}
     template = Template((SITE / "template.html").read_text(encoding="utf-8"))
     rendered = {language: render_page(language, data, template, dimensions) for language, data in locales.items()}
     (output / "assets").mkdir(parents=True, exist_ok=True)
