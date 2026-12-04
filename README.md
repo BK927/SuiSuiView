@@ -6,7 +6,7 @@
     <img alt="Rust" src="https://img.shields.io/badge/Rust-000000?logo=rust&logoColor=white">
     <img alt="egui" src="https://img.shields.io/badge/egui-native%20UI-4B5563">
     <img alt="wgpu" src="https://img.shields.io/badge/wgpu-ready-2563EB">
-    <img alt="Status" src="https://img.shields.io/badge/status-alpha-orange">
+    <a href="https://github.com/BK927/SuiSuiView/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/BK927/SuiSuiView"></a>
     <img alt="License" src="https://img.shields.io/badge/license-GPL--3.0--only-blue">
   </p>
 </div>
@@ -28,20 +28,26 @@ GPU 가속은 기본으로 켜져 있으며, GPU 업스케일링은 업스케일
 
 ## Availability
 
-**Alpha — source builds only.** There are no public executable releases or
-Microsoft Store listing yet. You can [build from source](#build-from-source)
-and [report feedback on GitHub](https://github.com/BK927/SuiSuiView/issues).
+**[Download the free Windows x64 build](https://github.com/BK927/SuiSuiView/releases/latest)**
+as a portable ZIP or a per-user MSI installer (Windows 10/11, no administrator
+access). You can also [build from source](#build-from-source) and
+[report feedback on GitHub](https://github.com/BK927/SuiSuiView/issues).
 
-Free GitHub executables and a paid Microsoft Store edition are planned around
-the same core viewer. GitHub downloads will be updated manually; the Store
-edition is intended to offer installation convenience and support continued
-development. Store-managed updates depend on the final package. A release date
-and price have not been announced. The free edition will not be a trial or a
-feature-limited viewer.
+The downloads are not code-signed, so Windows SmartScreen may warn on first
+launch. Compare the file's SHA-256 (`Get-FileHash <file>` in PowerShell) with
+`SHA256SUMS.txt` on the release page before choosing **More info > Run anyway**.
+GitHub downloads are updated manually: there is no automatic updater.
 
-현재는 소스 빌드로만 사용할 수 있는 Alpha 단계입니다. 무료 GitHub 실행 파일과
-유료 Microsoft Store 배포는 준비 중이며, 두 경로에서 같은 핵심 뷰어를 제공할
-계획입니다.
+A paid Microsoft Store edition with the same core viewer is planned; it is
+intended to offer installation convenience and support continued development.
+Its release date and price have not been announced. The free edition is not a
+trial or a feature-limited viewer.
+
+**한국어:** [GitHub Releases](https://github.com/BK927/SuiSuiView/releases/latest)에서
+Windows x64용 무료 실행 파일(포터블 ZIP, 관리자 권한이 필요 없는 사용자별 MSI 설치 파일)을
+받을 수 있습니다. 코드 서명이 없어서 처음 실행할 때 SmartScreen 경고가 뜰 수 있으니,
+릴리즈 페이지의 `SHA256SUMS.txt`와 파일의 SHA-256을 비교한 뒤 실행해 주세요.
+같은 핵심 뷰어를 담은 유료 Microsoft Store판은 준비 중입니다.
 
 ![SuiSuiView showing an original sample in two-page reading mode](./assets/site/reading-spread.png)
 
@@ -105,8 +111,9 @@ The **Windows release candidate** GitHub Actions workflow builds the default
 Windows x64 viewer, runs release-mode regression and decoder/archive checks,
 and uploads a portable ZIP, a per-user MSI, a corresponding-source archive
 and SHA-256 hashes.
-These are test candidates, not a public release or a clean-PC certification.
-The workflow has read-only repository permissions and never publishes a release.
+Every push produces a candidate; public releases are published manually from a
+candidate whose checks passed. The workflow has read-only repository permissions
+and never publishes a release itself.
 
 LZMA ZIP/CBZ is a required test alongside Stored, Deflate and Bzip2. The
 pipeline decodes six image formats through both `auto` and `image-crate` in
@@ -176,13 +183,12 @@ SHA-256. The build tools are separate prerequisites and are not installed on
 users' PCs. Only first-party installer dialogs are included. CI tests MSI
 installation, upgrade rollback, repair, and uninstall in a disposable standard
 user account; this is not clean Windows 10/11 consumer-PC acceptance. Maintenance
-and failed-upgrade rollback run independently, and both must pass.
+and failed-upgrade rollback run independently.
 
-**Publication is blocked:** failed-upgrade testing restored payload files but
-failed to restore Windows Installer's product registration. A successful install
-or matching ZIP payload does not establish safe rollback. Keep MSI candidates
-in disposable test environments until this failure and clean-PC acceptance are
-resolved.
+**Known MSI limitation:** failed-upgrade testing restores payload files but not
+Windows Installer's product registration. The first public MSI (1.0.0) has no
+earlier SuiSuiView installer to upgrade from, so this cannot occur yet; it must
+be fixed before an MSI that upgrades 1.0.0 is published.
 
 Press `F2` / `Ctrl+O` to open an image or archive, or `F` to open a folder.
 To try GPU upscaling, select an upscaler and a fit mode. GPU acceleration is on
