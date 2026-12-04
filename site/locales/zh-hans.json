@@ -20,8 +20,10 @@
   ],
   "cta_github": "在 GitHub 查看",
   "cta_build": "从源码构建",
-  "status": "开发中。尚未公开可执行文件或 Microsoft Store 版本。",
-  "status_short": "仅提供源代码构建",
+  "cta_download": "免费下载",
+  "status_label": "免费",
+  "status": "可在 GitHub 下载免费的 Windows x64 版本。Microsoft Store 版本尚未发布。",
+  "status_short": "便携 ZIP 或 MSI 安装程序",
   "strip_scale": "适配宽度 约1.8倍",
   "credit": "Give My Regards to Black Jack · SHUHO SATO",
   "proof_alts": {
@@ -66,13 +68,13 @@
     ["实验支持", "DDS、OpenEXR、Radiance HDR/RGBE。AVIF 和兼容 PDF 的 Illustrator（.ai）文件首页预览需要启用可选功能构建，并准备额外的原生依赖。"],
     ["目前不支持", "CBR/RAR、7Z/CB7、PDF、HEIC/HEIF、JPEG XL、SVG、JPEG XR、RAW。"]
   ],
-  "build_title": "现在可用源码，发行版正在准备。",
-  "build_intro": "SuiSuiView 目前处于 Alpha 阶段。你可以查看源码并自行构建。Windows 可执行文件和 Microsoft Store 版本尚未公开。",
+  "build_title": "免费下载，或自行构建。",
+  "build_intro": "可在 GitHub 获取免费的 Windows x64 可执行文件，提供便携 ZIP 和按用户安装的 MSI 安装程序。由于没有代码签名，首次启动时 Windows SmartScreen 可能会显示警告。源代码公开，你也可以自行构建。Microsoft Store 版本尚未公开。",
   "github_title": "免费的 GitHub 版",
   "github_body": "免费提供具有相同核心查看功能的可执行文件和源码。新版本发布后，由用户从 GitHub 手动下载并更新。",
   "store_title": "付费的 Microsoft Store 版",
   "store_body": "提供相同的核心查看功能，方便通过 Store 安装，同时支持持续开发。更新方式将在实际 Store 软件包验证后说明。",
-  "distribution_note": "免费版不是试用版，也不限制核心功能。价格和发布日期尚未公布。",
+  "distribution_note": "免费版不是试用版，也不限制核心功能。Store 版本的价格和发布日期尚未公布。",
   "source_title": "在 Windows 上构建并运行",
   "source_intro": "建议先使用默认构建。使用内置的 Anime4K、CuNNy 和 ACNet 选项，无需另外下载超分辨率模型。",
   "build_steps": [
@@ -85,7 +87,7 @@
   "readme_link": "查看完整准备步骤与操作说明",
   "faq_title": "开始阅读前的几个问题。",
   "faq": [
-    ["SuiSuiView 是什么？", "SuiSuiView 是一款使用 Rust 开发的 Windows 开源图片与漫画查看器，采用 GPL-3.0 许可证。它可以直接打开图片文件夹以及 ZIP、CBZ 压缩包，并以单页、双页或纵向连续模式阅读。Anime4K、CuNNy、ACNet 等 GPU 放大算法可在适配模式下放大页面，键盘、鼠标和工具栏操作也可以自定义。SuiSuiView 目前处于 Alpha 阶段，以源代码形式提供；应用界面支持英语和韩语。"],
+    ["SuiSuiView 是什么？", "SuiSuiView 是一款使用 Rust 开发的 Windows 开源图片与漫画查看器，采用 GPL-3.0 许可证。它可以直接打开图片文件夹以及 ZIP、CBZ 压缩包，并以单页、双页或纵向连续模式阅读。Anime4K、CuNNy、ACNet 等 GPU 放大算法可在适配模式下放大页面，键盘、鼠标和工具栏操作也可以自定义。可在 GitHub 获取免费可执行文件和源代码；应用界面支持英语和韩语。"],
     ["需要先解压 ZIP 或 CBZ 漫画吗？", "不需要。SuiSuiView 会直接读取 ZIP、CBZ 中受支持的图片页面。它不提供在线搜索或下载漫画的功能。"],
     ["压缩包改名或移动后，还能接着读吗？", "启用基于文件内容的进度恢复后，在新路径打开同一个 ZIP、CBZ，可以恢复阅读位置。旧路径已经消失且移动关系明确时，手动书签也会跟随。复制文件的手动书签与原文件分开处理；这不是云同步功能。"],
     ["所有设置都能按书籍分别保存吗？", "可以恢复每本书的阅读方向、显示模式、适配方式和纵向阅读位置。是否记住手动缩放倍率可自行选择。这并不是将全部图像处理和输入设置按书籍保存的配置系统。"],
@@ -93,7 +95,7 @@
     ["显示效果会修改原始文件吗？", "不会。放大、旋转和显示效果不会覆盖原始图片。文件删除是单独的命令。将页面或双页复制到剪贴板，并不代表能够导出完整的 GPU 超分辨率结果。"],
     ["智能阅读功能使用 AI 吗？", "智能双页根据页面尺寸进行配对。纵向画格对齐查找均匀留白，找不到时采用常规移动。这些辅助功能不使用理解页面内容的机器学习模型。"],
     ["可以阅读 CBR、RAR 或 PDF 吗？", "未内置支持。漫画压缩包支持 ZIP 和 CBZ。其他格式只能通过用户自行安装的插件打开；SuiSuiView 不内置也不下载插件。可选的 PDF 兼容 Illustrator 预览不会增加通用 PDF 阅读功能。"],
-    ["免费版和 Store 版有什么区别？", "计划中的免费 GitHub 版和付费 Microsoft Store 版提供相同的核心查看功能。GitHub 版需要手动更新。Store 版方便安装并支持开发，具体更新方式将在验证实际软件包后说明。目前两种可执行文件发行版都尚未公开。"],
+    ["免费版和 Store 版有什么区别？", "免费 GitHub 版与计划中的付费 Microsoft Store 版提供相同的核心查看功能。GitHub 版需要手动更新。Store 版方便安装并支持开发，具体更新方式将在验证实际软件包后说明。GitHub 版现已提供，Store 版尚未公开。"],
     ["应用支持哪些语言？", "应用界面目前支持英语和韩语。介绍页面还提供日语和简体中文，但网页翻译不会增加应用界面的支持语言。"]
   ],
   "footer": "面向本地图片与漫画的 Windows 查看器。按你的偏好选择画质和阅读方式。",

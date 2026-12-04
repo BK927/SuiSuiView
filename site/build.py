@@ -19,6 +19,7 @@ OUTPUT = SITE / "_build"
 BASE_URL = "https://bk927.github.io/SuiSuiView/"
 BASE_PATH = "/SuiSuiView/"
 GITHUB_URL = "https://github.com/BK927/SuiSuiView"
+DOWNLOAD_URL = GITHUB_URL + "/releases/latest"
 LANGUAGES = {"en": "English", "ko": "한국어", "ja": "日本語", "zh-hans": "简体中文"}
 OG_LOCALES = {"en": "en_US", "ko": "ko_KR", "ja": "ja_JP", "zh-hans": "zh_CN"}
 # The app's own interface languages (src/core/i18n), not the website languages.
@@ -214,6 +215,7 @@ def structured_data(language, data, dimensions):
                     for file in (*(f"proof-{key}.png" for key in PROOFS), *SCREENSHOTS.values())
                 ],
                 "license": LICENSE_URL, "author": AUTHOR, "sameAs": [GITHUB_URL],
+                "downloadUrl": DOWNLOAD_URL,
             },
             {
                 "@type": "SoftwareSourceCode", "@id": BASE_URL + "#source",
@@ -239,7 +241,8 @@ def llms_text(locales):
     en = locales["en"]
     lines = [
         "# SuiSuiView", "", "> " + en["intro"], "", en["faq"][0][1], "",
-        "- Status: Alpha. " + en["status"],
+        "- Status: " + en["status"],
+        "- Download: " + DOWNLOAD_URL,
         "- Platform: Windows",
         "- License: GPL-3.0-only",
         "- App interface languages: English and Korean",
@@ -265,6 +268,7 @@ def render_page(language, data, template, dimensions):
         base=BASE_PATH,
         canonical=BASE_URL + route(language),
         github=GITHUB_URL,
+        download=DOWNLOAD_URL,
         icon_external=ICON_EXTERNAL,
         icon_down=ICON_DOWN,
         structured_data=json_for_html(structured_data(language, data, dimensions)),
