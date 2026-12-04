@@ -165,10 +165,12 @@ jobs:
           if ($payload.Count -ne 1) { throw 'Expected one payload folder' }
           # The Store identity comes from repository variables set after the
           # Partner Center reservation; until then the package is a test build.
-          $identity = if ($env:MSIX_IDENTITY_NAME) {
-            @('--identity-name', $env:MSIX_IDENTITY_NAME, '--publisher', $env:MSIX_PUBLISHER,
-              '--publisher-display-name', $env:MSIX_PUBLISHER_DISPLAY_NAME)
-          } else { @('--test-identity') }
+          # The outer @() keeps a one-element result an array: PowerShell unwraps
+          # it otherwise, and splatting a string passes it letter by letter.
+          $identity = @(if ($env:MSIX_IDENTITY_NAME) {
+            '--identity-name', $env:MSIX_IDENTITY_NAME, '--publisher', $env:MSIX_PUBLISHER,
+            '--publisher-display-name', $env:MSIX_PUBLISHER_DISPLAY_NAME
+          } else { '--test-identity' })
           python scripts/build_msix.py --payload $payload[0].FullName --output msix @identity
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
