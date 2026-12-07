@@ -1,5 +1,3 @@
-#[cfg(not(test))]
-use directories::ProjectDirs;
 use egui::ColorImage;
 use std::collections::HashSet;
 use std::fs;
@@ -98,13 +96,9 @@ fn decode_thumbnail_png(bytes: &[u8]) -> Result<ColorImage, String> {
 
 #[cfg(not(test))]
 fn bookmark_thumbnail_cache_dir() -> PathBuf {
-    if let Some(directory) = crate::core::profile::override_directory()
+    crate::core::profile::dirs()
         .expect("invalid profile override: refusing to use normal cache")
-    {
-        return directory.join("cache/bookmark-thumbnails");
-    }
-    ProjectDirs::from("", "", "SuiSuiView")
-        .map(|dirs| dirs.cache_dir().join("bookmark-thumbnails"))
+        .map(|dirs| dirs.cache.join("bookmark-thumbnails"))
         .unwrap_or_else(|| PathBuf::from("SuiSuiView-bookmark-thumbnails-cache"))
 }
 

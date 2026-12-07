@@ -41,6 +41,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // The Store edition's first start copies an existing ZIP or MSI profile.
+    crate::core::package::import_unpackaged_profile();
     let _stall_session = crate::core::stall_trace::start_session();
     let store = StateStore::load();
     panic_notice::set_language(store.settings().language);

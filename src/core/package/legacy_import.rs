@@ -1,0 +1,287 @@
+//! The Store edition's first start on a PC that already has a ZIP or MSI
+//! profile copies that profile once into the package's own data folder.
+//!
+//! The source is only read, so the free edition keeps working unchanged and a
+//! failed import loses nothing. After the copy the two profiles are separate;
+//! nothing is synchronized. The copy is staged next to the target and renamed
+//! into place, so an interrupted import never leaves a half-filled profile,
+//! and the next start tries again. Thumbnails and diagnostics are not copied.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::time::Duration;
+
+const STAGING_PREFIX: &str = "data.import-";
+/// Scanners briefly hold newly written files open, and renaming a folder
+/// fails while any file in it is open.
+const RENAME_ATTEMPTS: u32 = 10;
+const RENAME_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+#[derive(Debug, PartialEq, Eq)]
+enum ImportOutcome {
+    /// The Store profile already exists; nothing was copied.
+    AlreadyPresent,
+    /// There is no earlier profile to copy.
+    NothingToImport,
+    Imported,
+}
+
+/// Runs before the first state load: only inside the package, and never with
+/// an isolated profile.
+pub fn import_unpackaged_profile() {
+    if !matches!(crate::core::profile::override_directory(), Ok(None)) {
+        return;
+    }
+    let (Some(store), Some(unpackaged)) =
+        (super::store_dirs(), crate::core::profile::unpackaged_dirs())
+    else {
+        return;
+    };
+    if let Err(error) = import_profile(&unpackaged.data, &store.data) {
+        eprintln!("SuiSuiView could not import the existing profile: {error}");
+    }
+}
+
+fn import_profile(source: &Path, target: &Path) -> io::Result<ImportOutcome> {
+    if target.try_exists()? {
+        remove_stale_staging(target);
+        return Ok(ImportOutcome::AlreadyPresent);
+    }
+    if !source.is_dir() || fs::read_dir(source)?.next().is_none() {
+        return Ok(ImportOutcome::NothingToImport);
+    }
+    let parent = target
+        .parent()
+        .ok_or_else(|| io::Error::other("the Store data folder has no parent"))?;
+    fs::create_dir_all(parent)?;
+    let staging = parent.join(format!("{STAGING_PREFIX}{}", std::process::id()));
+    // Only a crashed earlier process with the same id can have left this.
+    let _ = fs::remove_dir_all(&staging);
+    match copy_tree(source, &staging).and_then(|()| rename_into_place(&staging, target)) {
+        Ok(outcome) => Ok(outcome),
+        Err(error) => {
+            let _ = fs::remove_dir_all(&staging);
+            // A concurrent first start may have finished, and cleared this
+            // staging copy, in the meantime.
+            if target.try_exists()? {
+                Ok(ImportOutcome::AlreadyPresent)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+/// Copies directories and regular files. Links are skipped: the import copies
+/// the profile, not what it points to.
+fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
+    fs::create_dir(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let destination = destination.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_tree(&entry.path(), &destination)?;
+        } else if file_type.is_file() && !is_transient(&entry.file_name()) {
+            fs::copy(entry.path(), &destination)?;
+        }
+    }
+    Ok(())
+}
+
+/// Unfinished atomic writes and write locks belong to a running ZIP or MSI
+/// process.
+fn is_transient(name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    name.ends_with(".tmp") || name.ends_with(".write.lock")
+}
+
+fn rename_into_place(staging: &Path, target: &Path) -> io::Result<ImportOutcome> {
+    let mut attempt = 1;
+    loop {
+        let error = match fs::rename(staging, target) {
+            Ok(()) => return Ok(ImportOutcome::Imported),
+            Err(error) => error,
+        };
+        if target.try_exists()? {
+            // A concurrent first start won; its copy is as good as this one.
+            let _ = fs::remove_dir_all(staging);
+            return Ok(ImportOutcome::AlreadyPresent);
+        }
+        if attempt >= RENAME_ATTEMPTS {
+            return Err(error);
+        }
+        attempt += 1;
+        std::thread::sleep(RENAME_RETRY_DELAY);
+    }
+}
+
+/// Once the profile exists, any staging folder belongs to a crashed import or
+/// to a concurrent one that is bound to lose the rename.
+fn remove_stale_staging(target: &Path) {
+    let Some(entries) = target.parent().and_then(|parent| fs::read_dir(parent).ok()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let is_staging = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(STAGING_PREFIX);
+        if is_staging && entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{import_profile, rename_into_place, ImportOutcome, STAGING_PREFIX};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    /// A new directory this test owns; `create_dir` fails rather than reuse one.
+    fn test_root(name: &str) -> PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "suisuiview-legacy-import-{name}-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        root
+    }
+
+    fn remove_test_root(root: &Path) {
+        assert!(root.starts_with(std::env::temp_dir()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn write(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn file_names(directory: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn copies_the_profile_and_leaves_the_source_unchanged() {
+        let root = test_root("copy");
+        let source = root.join("Roaming").join("data");
+        write(&source.join("state.json"), "{\"settings\":{}}");
+        write(&source.join("state.json.write.lock"), "");
+        write(&source.join("state.json.123.tmp"), "half");
+        write(
+            &source.join("books").join("book-a.json"),
+            "{\"book\":\"a\"}",
+        );
+        write(&source.join("books").join(".write.lock"), "");
+        write(
+            &source.join("plugins").join("rar").join("plugin.json"),
+            "{\"id\":\"rar\"}",
+        );
+        let target = root.join("LocalState").join("data");
+
+        assert_eq!(
+            import_profile(&source, &target).unwrap(),
+            ImportOutcome::Imported
+        );
+
+        assert_eq!(file_names(&target), ["books", "plugins", "state.json"]);
+        assert_eq!(file_names(&target.join("books")), ["book-a.json"]);
+        assert_eq!(
+            fs::read_to_string(target.join("plugins").join("rar").join("plugin.json")).unwrap(),
+            "{\"id\":\"rar\"}"
+        );
+        assert_eq!(
+            file_names(&source),
+            [
+                "books",
+                "plugins",
+                "state.json",
+                "state.json.123.tmp",
+                "state.json.write.lock"
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(source.join("state.json")).unwrap(),
+            "{\"settings\":{}}"
+        );
+        assert_eq!(file_names(&root.join("LocalState")), ["data"]);
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn an_existing_store_profile_is_kept_and_stale_staging_is_removed() {
+        let root = test_root("existing");
+        let source = root.join("Roaming").join("data");
+        write(&source.join("state.json"), "old");
+        let target = root.join("LocalState").join("data");
+        write(&target.join("state.json"), "store");
+        let stale = root.join("LocalState").join(format!("{STAGING_PREFIX}42"));
+        write(&stale.join("state.json"), "partial");
+
+        assert_eq!(
+            import_profile(&source, &target).unwrap(),
+            ImportOutcome::AlreadyPresent
+        );
+
+        assert_eq!(
+            fs::read_to_string(target.join("state.json")).unwrap(),
+            "store"
+        );
+        assert_eq!(file_names(&root.join("LocalState")), ["data"]);
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn a_missing_or_empty_source_creates_nothing() {
+        let root = test_root("missing");
+        let target = root.join("LocalState").join("data");
+
+        let missing = root.join("Roaming").join("data");
+        assert_eq!(
+            import_profile(&missing, &target).unwrap(),
+            ImportOutcome::NothingToImport
+        );
+        fs::create_dir_all(&missing).unwrap();
+        assert_eq!(
+            import_profile(&missing, &target).unwrap(),
+            ImportOutcome::NothingToImport
+        );
+
+        assert!(!root.join("LocalState").exists());
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn losing_the_rename_to_a_concurrent_import_keeps_the_winner() {
+        let root = test_root("race");
+        let staging = root.join(format!("{STAGING_PREFIX}7"));
+        write(&staging.join("state.json"), "loser");
+        let target = root.join("data");
+        write(&target.join("state.json"), "winner");
+
+        assert_eq!(
+            rename_into_place(&staging, &target).unwrap(),
+            ImportOutcome::AlreadyPresent
+        );
+
+        assert_eq!(
+            fs::read_to_string(target.join("state.json")).unwrap(),
+            "winner"
+        );
+        assert!(!staging.exists());
+        remove_test_root(&root);
+    }
+}

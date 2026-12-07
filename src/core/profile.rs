@@ -1,5 +1,6 @@
-//! Process-scoped state isolation for local diagnostics. Validation happens
-//! before state loading; an invalid override can never fall back to user data.
+//! Which profile this process uses, and process-scoped state isolation for
+//! local diagnostics. Validation happens before state loading; an invalid
+//! override can never fall back to user data.
 use directories::ProjectDirs;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
@@ -7,6 +8,39 @@ use std::sync::OnceLock;
 
 pub const PROFILE_DIR_ENV: &str = "SUISUIVIEW_PROFILE_DIR";
 static PROFILE_OVERRIDE: OnceLock<Result<Option<PathBuf>, ProfileError>> = OnceLock::new();
+
+/// The folders of one profile: `data` holds `state.json`, `books\` and
+/// `plugins\`; `cache` holds regenerable files such as bookmark thumbnails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileDirs {
+    pub data: PathBuf,
+    pub cache: PathBuf,
+}
+
+/// The profile this process uses: the isolated override, the package's own
+/// folders in the Store edition (`core::package`), or the per-user folders of
+/// the ZIP and MSI editions. `Err` only for an invalid override, which
+/// `initialize` reports at startup; `None` when Windows reports no user
+/// folders.
+pub fn dirs() -> Result<Option<ProfileDirs>, ProfileError> {
+    Ok(match override_directory()? {
+        Some(directory) => Some(ProfileDirs {
+            data: directory.to_path_buf(),
+            cache: directory.join("cache"),
+        }),
+        None => crate::core::package::store_dirs().or_else(unpackaged_dirs),
+    })
+}
+
+/// The per-user folders of the ZIP and MSI editions. The Store edition only
+/// reads them, once, to import an existing profile.
+pub fn unpackaged_dirs() -> Option<ProfileDirs> {
+    let dirs = ProjectDirs::from("", "", "SuiSuiView")?;
+    Some(ProfileDirs {
+        data: dirs.data_dir().to_path_buf(),
+        cache: dirs.cache_dir().to_path_buf(),
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct ProfileError(String);
@@ -31,22 +65,21 @@ pub fn override_directory() -> Result<Option<&'static Path>, ProfileError> {
             let Some(value) = std::env::var_os(PROFILE_DIR_ENV) else {
                 return Ok(None);
             };
-            let normal = ProjectDirs::from("", "", "SuiSuiView");
-            let directory = validate_override(&value, normal.as_ref().map(|dirs| dirs.data_dir()))?;
-            if let Some(normal) = normal.as_ref() {
-                validate_override(&value, Some(normal.cache_dir()))?;
-            }
-            Ok(Some(directory))
+            let protected: Vec<PathBuf> = [unpackaged_dirs(), crate::core::package::store_dirs()]
+                .into_iter()
+                .flatten()
+                .flat_map(|dirs| [dirs.data, dirs.cache])
+                .collect();
+            validate_override(&value, &protected).map(Some)
         })
         .as_ref()
         .map(|value| value.as_deref())
         .map_err(Clone::clone)
 }
 
-fn validate_override(
-    value: &OsStr,
-    normal_directory: Option<&Path>,
-) -> Result<PathBuf, ProfileError> {
+/// `protected` are the user's real profile folders, which the override must
+/// neither be inside nor contain.
+fn validate_override(value: &OsStr, protected: &[PathBuf]) -> Result<PathBuf, ProfileError> {
     let path = Path::new(value);
     if value.is_empty() || !path.is_absolute() {
         return Err(ProfileError(
@@ -70,7 +103,7 @@ fn validate_override(
     if directory.exists() && !directory.is_dir() {
         return Err(ProfileError("the profile path is not a directory".into()));
     }
-    if let Some(normal) = normal_directory {
+    for normal in protected {
         let normal = resolve_existing_ancestor(normal)?;
         if contains_path(&directory, &normal) || contains_path(&normal, &directory) {
             return Err(ProfileError(
@@ -164,17 +197,17 @@ mod tests {
             PathBuf::from("relative-profile"),
             root().join("../escape"),
         ] {
-            assert!(validate_override(path.as_os_str(), None).is_err());
+            assert!(validate_override(path.as_os_str(), &[]).is_err());
         }
         let root_path = root().ancestors().last().unwrap().to_path_buf();
-        assert!(validate_override(root_path.as_os_str(), None).is_err());
+        assert!(validate_override(root_path.as_os_str(), &[]).is_err());
     }
 
     #[test]
     fn profile_override_rejects_normal_profile_overlap() {
         let normal = root().join("personal");
         for path in [normal.clone(), normal.join("test"), root()] {
-            assert!(validate_override(path.as_os_str(), Some(&normal)).is_err());
+            assert!(validate_override(path.as_os_str(), std::slice::from_ref(&normal)).is_err());
         }
     }
 
@@ -182,7 +215,7 @@ mod tests {
     fn profile_override_accepts_missing_isolated_directory_without_creating_it() {
         let path = root().join("isolated");
         let normal = root().join("personal");
-        let resolved = validate_override(path.as_os_str(), Some(&normal)).unwrap();
+        let resolved = validate_override(path.as_os_str(), std::slice::from_ref(&normal)).unwrap();
         assert!(resolved.is_absolute());
         assert!(!path.exists());
         assert!(resolved.ends_with("isolated"));
@@ -191,8 +224,8 @@ mod tests {
     #[test]
     fn profile_override_rejects_existing_file_as_directory() {
         let executable = std::env::current_exe().unwrap();
-        assert!(validate_override(executable.as_os_str(), None).is_err());
-        assert!(validate_override(executable.join("child").as_os_str(), None).is_err());
+        assert!(validate_override(executable.as_os_str(), &[]).is_err());
+        assert!(validate_override(executable.join("child").as_os_str(), &[]).is_err());
     }
 
     #[test]

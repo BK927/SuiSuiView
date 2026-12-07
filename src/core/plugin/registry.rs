@@ -9,7 +9,6 @@ use super::manifest::{
     ManifestError, PluginManifest, SourceContribution, MANIFEST_FILE_NAME, MAX_MANIFEST_BYTES,
 };
 use super::transport::CommandLauncher;
-use directories::ProjectDirs;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
@@ -20,18 +19,11 @@ pub const PLUGINS_DIR_NAME: &str = "plugins";
 /// `plugins/` next to `state.json`. An invalid isolated profile yields `None`
 /// rather than falling back to the user's own plugins.
 ///
-/// In the Store package this is the real `LocalCache` location: plugin
-/// processes run without the package identity, so the redirected AppData path
-/// does not exist for them.
+/// Plugin processes run without the package identity, so in the Store edition
+/// they need the real path, which the package's profile folders already are.
 pub fn default_plugins_dir() -> Option<PathBuf> {
-    let dir = match crate::core::profile::override_directory() {
-        Ok(Some(directory)) => directory.join(PLUGINS_DIR_NAME),
-        Ok(None) => ProjectDirs::from("", "", "SuiSuiView")?
-            .data_dir()
-            .join(PLUGINS_DIR_NAME),
-        Err(_) => return None,
-    };
-    Some(crate::core::package::real_path(&dir))
+    let dirs = crate::core::profile::dirs().ok()??;
+    Some(dirs.data.join(PLUGINS_DIR_NAME))
 }
 
 #[derive(Debug, Clone, PartialEq)]

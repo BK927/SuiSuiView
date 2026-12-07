@@ -1,7 +1,6 @@
 use super::{BookRecord, StateStore};
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use crate::core::perf_trace::{self, PerfField};
-use directories::ProjectDirs;
 use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -184,25 +183,21 @@ impl StateStore {
 }
 
 pub(super) fn state_file_path() -> PathBuf {
-    if let Some(directory) = crate::core::profile::override_directory()
-        .expect("invalid isolated profile; refusing to load the normal user profile")
-    {
-        return directory.join("state.json");
-    }
-    ProjectDirs::from("", "", "SuiSuiView")
-        .map(|dirs| dirs.data_dir().join("state.json"))
+    profile_data_dir()
+        .map(|directory| directory.join("state.json"))
         .unwrap_or_else(|| PathBuf::from("SuiSuiView-state.json"))
 }
 
 pub(super) fn books_dir_path() -> PathBuf {
-    if let Some(directory) = crate::core::profile::override_directory()
-        .expect("invalid isolated profile; refusing to load the normal user profile")
-    {
-        return directory.join("books");
-    }
-    ProjectDirs::from("", "", "SuiSuiView")
-        .map(|dirs| dirs.data_dir().join("books"))
+    profile_data_dir()
+        .map(|directory| directory.join("books"))
         .unwrap_or_else(|| PathBuf::from("SuiSuiView-books"))
+}
+
+fn profile_data_dir() -> Option<PathBuf> {
+    crate::core::profile::dirs()
+        .expect("invalid isolated profile; refusing to load the normal user profile")
+        .map(|dirs| dirs.data)
 }
 
 fn book_file_path(books_dir: &Path, book_id: &str) -> PathBuf {

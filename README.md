@@ -175,8 +175,11 @@ that copy before moving or deleting it.
 The Microsoft Store edition is an MSIX package built from the same verified ZIP
 (`scripts/build_msix.py`; the Store signs it). Its manifest declares the image
 and CBZ file types, so Settings > File associations only opens Windows Default
-Apps there. It keeps its own settings and bookmarks, does not share them with
-ZIP or MSI copies, and Windows removes them when the app is uninstalled.
+Apps there. It keeps its own settings and bookmarks, and Windows removes them
+when the app is uninstalled. On its first start, if the PC already has ZIP or
+MSI data, it copies that data once (settings, reading positions, bookmarks and
+plugins). The original stays unchanged, and the two are not kept in sync
+afterwards.
 
 Installer builds use GNOME msitools/wixl 0.106, verified against its published
 SHA-256. The build tools are separate prerequisites and are not installed on
@@ -406,9 +409,10 @@ On Windows, SuiSuiView keeps its data in these places:
 
 To remove everything, unregister file associations in Settings (or uninstall
 the MSI), close the app, and delete the folders above. Uninstalling the MSI
-keeps the data folders. The Microsoft Store edition keeps the same files under
-`%LOCALAPPDATA%\Packages\<package>\LocalCache\` instead, and uninstalling it
-removes them. A settings file that cannot be read at all is renamed to
+keeps the data folders. The Microsoft Store edition keeps `data\` and
+`diagnostics\` under `%LOCALAPPDATA%\Packages\<package>\LocalState\` and the
+thumbnails under `%LOCALAPPDATA%\Packages\<package>\LocalCache\` instead, and
+uninstalling it removes them. A settings file that cannot be read at all is renamed to
 `state.json.unreadable-<time>` and replaced with defaults.
 
 Two things are remembered per book:
