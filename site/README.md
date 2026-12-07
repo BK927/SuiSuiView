@@ -1,7 +1,12 @@
 # Public introduction site
 
-The four language pages are generated from one HTML template, local CSS and
-complete language files. Python 3.10 or later is enough; no packages are needed.
+The four language pages and their privacy-policy pages (`privacy/`, the URL
+the Microsoft Store listing needs) are generated from two HTML templates, local
+CSS and complete language files. Python 3.10 or later is enough; no packages
+are needed. Locale text is escaped; the only markup it may carry is
+`[label](https://...)`, and only in the privacy policy. Privacy pages carry no
+script. When what the app stores or sends changes, update the privacy copy in
+all four locales together with the README data section.
 
 ```text
 python -m unittest discover -s site -p "test_*.py"

@@ -106,5 +106,23 @@
     "custom-controls": ["SuiSuiView keyboard settings with Ctrl+Right assigned to the next page", "Keyboard · Assign Ctrl+Right to the next page"],
     "custom-mouse": ["SuiSuiView mouse settings with wheel down assigned to the previous page", "Mouse · Set wheel down to the previous page"],
     "custom-toolbar": ["The SuiSuiView upscaler quick pick open over a manga page, with CuNNy veryfast NVL selected", "Quick pick · Keep CuNNy one click away"]
+  },
+  "privacy_link": "Privacy policy",
+  "privacy": {
+    "title": "Privacy policy — SuiSuiView",
+    "description": "What the SuiSuiView image and comic viewer keeps on your PC, what it sends (nothing), and how the Microsoft Store edition and this website handle data.",
+    "heading": "Privacy policy",
+    "updated": "Last updated: 7 December 2026",
+    "summary": "SuiSuiView does not collect, send or sell your personal information. It has no account, advertising, analytics or telemetry. This policy covers every edition of the app (the free ZIP and MSI downloads and the Microsoft Store edition) and this website. SuiSuiView is developed by BK927.",
+    "sections": [
+      ["What the app keeps on your PC", ["To remember your place, SuiSuiView saves its settings and window state, one record per book with its reading position and bookmarks, and any plugins you install. These records name the folders and files you open, so anyone who uses your Windows account can see them.", "It also keeps thumbnails of bookmarked pages, which are removed together with their bookmarks. Only when GPU startup fails does it write a failure report, keeping the newest five. The reports contain no file names or book titles and never leave your PC unless you share one yourself.", "The free editions use %APPDATA%\\SuiSuiView and %LOCALAPPDATA%\\SuiSuiView. The Microsoft Store edition uses its own package folder under %LOCALAPPDATA%\\Packages and, on its first start, copies an existing free-edition profile from the same PC. File associations are per-user registry entries written from Settings or by the MSI installer; the Store edition declares them in its package instead."]],
+      ["What the app sends", ["Nothing. SuiSuiView makes no network connections of its own: it does not check for updates, upload error reports or collect usage statistics. Links you choose to open, such as this website or GitHub, open in your web browser."]],
+      ["Plugins", ["SuiSuiView does not include or download plugins. A plugin you install yourself runs as a separate program and may read files or use the internet under its own terms. This policy does not cover plugins, so check each plugin's own information before you install it."]],
+      ["Microsoft Store", ["Buying, downloading and updating the Store edition goes through Microsoft, which handles that information under the [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement). Microsoft gives developers aggregated reports, such as install counts and, depending on your Windows diagnostic data settings, app crashes. The developer uses these reports only to fix problems and plan development; payment details stay with Microsoft."]],
+      ["Your choices", ["You can change settings and remove bookmarks in the app, and you can delete the folders above at any time. Uninstalling the Store edition removes its data. Uninstalling the MSI keeps the folders until you delete them. The [README](https://github.com/BK927/SuiSuiView#bookmarks-and-state) lists every location."]],
+      ["This website", ["This site is hosted on GitHub Pages. It sets no cookies and uses no analytics, advertising or third-party scripts; its fonts and its one script are served from the site itself. GitHub may record technical information such as IP addresses to run and secure the service, under the [GitHub General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)."]],
+      ["Changes and contact", ["If what the app keeps or sends changes, this page and its date are updated with the release that makes the change. Questions are welcome on [GitHub Issues](https://github.com/BK927/SuiSuiView/issues). Issues are public, so please do not include personal information."]]
+    ],
+    "back": "Back to SuiSuiView"
   }
 }

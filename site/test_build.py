@@ -184,7 +184,7 @@ class PublicSiteTests(unittest.TestCase):
         outside.mkdir()
         note = outside / "keep.txt"
         note.write_text("User-owned data", encoding="utf-8")
-        nested_page = self.output / "ko" / "index.html"
+        nested_page = self.output / "ko" / "privacy" / "index.html"
         nested_page.unlink()
         nested_page.parent.rmdir()
         try:
@@ -195,6 +195,42 @@ class PublicSiteTests(unittest.TestCase):
             build.build(self.output, self.assets)
         self.assertEqual(note.read_text(encoding="utf-8"), "User-owned data")
         self.assertFalse((outside / "index.html").exists())
+
+    def test_privacy_pages_are_linked_translated_and_script_free(self):
+        for language in build.LANGUAGES:
+            home = (self.output / build.route(language) / "index.html").read_text(encoding="utf-8")
+            self.assertIn(f'href="{build.BASE_PATH}{build.privacy_route(language)}"', home)
+            path = self.output / build.privacy_route(language) / "index.html"
+            page = build.Page(path.read_text(encoding="utf-8"))
+            self.assertEqual(page.attrs("html"), [{"lang": language}])
+            self.assertEqual(page.scripts, [])
+            self.assertIn({"href": "https://github.com/BK927/SuiSuiView/issues"}, page.attrs("a"))
+        sitemap = (self.output / "sitemap.xml").read_text(encoding="utf-8")
+        self.assertIn(build.BASE_URL + "ja/privacy/", sitemap)
+
+    def test_privacy_page_script_is_rejected(self):
+        path = self.output / build.privacy_route("ko") / "index.html"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("</head>", f'<script src="{build.SITE_SCRIPT}" defer></script></head>', 1), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "active content"):
+            build.validate(self.output)
+
+    def test_privacy_alternate_pointing_at_the_home_page_is_rejected(self):
+        path = self.output / build.privacy_route("ja") / "index.html"
+        text = path.read_text(encoding="utf-8")
+        old = f'hreflang="ko" href="{build.BASE_URL}ko/privacy/"'
+        self.assertIn(old, text)
+        path.write_text(text.replace(old, f'hreflang="ko" href="{build.BASE_URL}ko/"', 1), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "alternates"):
+            build.validate(self.output)
+
+    def test_privacy_links_allow_only_https_markup(self):
+        self.assertEqual(build.linked_text("[Issues](https://example.com/a?b=1&c=2)"),
+                         '<a href="https://example.com/a?b=1&amp;c=2">Issues</a>')
+        self.assertEqual(build.linked_text("[x](http://example.com) <b>"),
+                         "[x](http://example.com) &lt;b&gt;")
+        self.assertEqual(build.linked_text('[x](https://e.com" onclick="y)'),
+                         "[x](https://e.com&quot; onclick=&quot;y)")
 
     def test_locale_copy_is_escaped_as_text(self):
         data = build.load_locales()["en"]

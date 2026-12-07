@@ -106,5 +106,23 @@
     "custom-controls": ["다음 페이지에 Ctrl+Right를 지정한 SuiSuiView 키보드 설정", "키보드 · 다음 페이지에 Ctrl+Right 지정"],
     "custom-mouse": ["휠 아래 동작을 이전 페이지로 지정한 SuiSuiView 마우스 설정", "마우스 · 휠 아래를 이전 페이지로 설정"],
     "custom-toolbar": ["만화 페이지 위에 업스케일러 빠른 선택을 열고 CuNNy veryfast NVL을 고른 SuiSuiView", "빠른 선택 · CuNNy를 한 번에 고르기"]
+  },
+  "privacy_link": "개인정보 처리방침",
+  "privacy": {
+    "title": "개인정보 처리방침 — SuiSuiView",
+    "description": "SuiSuiView 이미지·만화 뷰어가 PC에 저장하는 정보와 보내는 정보(없음), Microsoft Store판과 이 웹사이트의 데이터 처리 방식을 설명합니다.",
+    "heading": "개인정보 처리방침",
+    "updated": "최종 수정일: 2026년 12월 7일",
+    "summary": "SuiSuiView는 개인정보를 수집하거나 보내거나 판매하지 않습니다. 계정, 광고, 분석 도구, 원격 측정 기능도 없습니다. 이 방침은 앱의 모든 배포판(무료 ZIP·MSI 다운로드와 Microsoft Store판)과 이 웹사이트에 적용됩니다. SuiSuiView는 BK927이 개발합니다.",
+    "sections": [
+      ["앱이 PC에 저장하는 정보", ["SuiSuiView는 읽던 위치를 기억하기 위해 설정과 창 상태, 책마다 읽기 위치와 책갈피를 담은 기록, 사용자가 설치한 플러그인을 저장합니다. 이 기록에는 연 폴더와 파일의 이름이 들어 있으므로, 같은 Windows 계정을 쓰는 사람은 이를 볼 수 있습니다.", "책갈피를 단 페이지의 썸네일도 저장하며, 썸네일은 책갈피를 지울 때 함께 지워집니다. 오류 보고서는 GPU 시작에 실패했을 때만 만들고 최근 5개까지 보관합니다. 보고서에는 파일 이름이나 책 제목이 들어 있지 않으며, 사용자가 직접 공유하지 않는 한 PC 밖으로 나가지 않습니다.", "무료판은 %APPDATA%\\SuiSuiView와 %LOCALAPPDATA%\\SuiSuiView를 사용합니다. Microsoft Store판은 %LOCALAPPDATA%\\Packages 아래의 전용 패키지 폴더를 사용하며, 처음 실행할 때 같은 PC에 있는 무료판의 데이터를 복사해 옵니다. 파일 연결은 설정 화면이나 MSI 설치 프로그램이 기록하는 사용자별 레지스트리 항목이며, Store판은 패키지에 선언된 정보를 사용합니다."]],
+      ["앱이 보내는 정보", ["없습니다. SuiSuiView는 스스로 네트워크에 연결하지 않으며, 업데이트를 확인하거나 오류 보고서를 전송하거나 사용 통계를 수집하지 않습니다. 사용자가 여는 링크(이 웹사이트나 GitHub 등)는 웹 브라우저에서 열립니다."]],
+      ["플러그인", ["SuiSuiView는 플러그인을 포함하거나 내려받지 않습니다. 사용자가 직접 설치한 플러그인은 별도의 프로그램으로 실행되며, 자체 조건에 따라 파일을 읽거나 인터넷을 사용할 수 있습니다. 이 방침은 플러그인에 적용되지 않으므로, 설치하기 전에 각 플러그인의 안내를 확인해 주세요."]],
+      ["Microsoft Store", ["Store판의 구매, 다운로드, 업데이트는 Microsoft를 통해 이루어지며, 관련 정보는 [Microsoft 개인정보처리방침](https://privacy.microsoft.com/ko-kr/privacystatement)에 따라 처리됩니다. Microsoft는 개발자에게 설치 수 같은 집계 보고서를 제공하고, Windows 진단 데이터 설정에 따라 앱 충돌 보고서도 제공합니다. 개발자는 이 보고서를 문제 해결과 개발 계획에만 사용하며, 결제 정보는 Microsoft만 보관합니다."]],
+      ["사용자의 선택", ["앱에서 설정을 바꾸거나 책갈피를 지울 수 있고, 위의 폴더는 언제든지 직접 삭제할 수 있습니다. Store판을 제거하면 그 데이터도 함께 지워집니다. MSI를 제거해도 폴더는 남아 있으므로 직접 삭제해야 합니다. 전체 저장 위치는 [README](https://github.com/BK927/SuiSuiView#bookmarks-and-state)에 정리되어 있습니다."]],
+      ["이 웹사이트", ["이 사이트는 GitHub Pages에서 제공됩니다. 쿠키를 쓰지 않고 분석 도구, 광고, 외부 스크립트도 사용하지 않으며, 글꼴과 스크립트 한 개는 이 사이트에서 직접 제공합니다. GitHub는 서비스 운영과 보안을 위해 IP 주소 같은 기술 정보를 기록할 수 있으며, 이는 [GitHub 개인정보처리방침](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)에 따릅니다."]],
+      ["변경과 문의", ["앱이 저장하거나 보내는 정보가 바뀌면, 그 변경을 담은 버전을 낼 때 이 페이지와 날짜를 함께 고칩니다. 문의는 [GitHub Issues](https://github.com/BK927/SuiSuiView/issues)에서 받습니다. 이슈는 공개되므로 개인정보는 적지 말아 주세요."]]
+    ],
+    "back": "SuiSuiView로 돌아가기"
   }
 }

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="${lang}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${title}</title>
+  <meta name="description" content="${description}">
+  <meta name="robots" content="index, follow">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f8f9fb">
+  <link rel="canonical" href="${canonical}">
+  ${alternates}
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="SuiSuiView">
+  <meta property="og:title" content="${title}">
+  <meta property="og:description" content="${description}">
+  <meta property="og:url" content="${canonical}">
+  <meta property="og:locale" content="${og_locale}">
+  <link rel="icon" href="${base}assets/icon.png" type="image/png">
+  <link rel="stylesheet" href="${base}assets/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">${skip}</a>
+  <header class="slug">
+    <span class="reg reg-top" aria-hidden="true"></span>
+    <div class="slug-line wrap">
+      <a class="brand" href="${home}" aria-label="SuiSuiView">
+        <img src="${base}assets/icon.png" alt="" width="${icon_width}" height="${icon_height}">
+        <span>SuiSuiView</span>
+      </a>
+      <nav class="language-nav" aria-label="${language_label}">${languages}</nav>
+      <a class="slug-github" href="${github}">GitHub</a>
+    </div>
+  </header>
+  <main id="main" class="policy wrap">
+    <h1>${heading}</h1>
+    <p class="note">${updated}</p>
+    <p class="lede">${summary}</p>
+    ${sections}
+    <p><a class="text-link" href="${home}">${back}</a></p>
+  </main>
+  <footer class="colophon">
+    <div class="colophon-line wrap">
+      <div><a class="footer-brand" href="${home}">SuiSuiView</a><p>${footer}</p></div>
+      <div class="colophon-meta">
+        <p>Rust · egui · wgpu · GPL-3.0 · <a href="${base}assets/fonts/OFL.txt">Sofia Sans Condensed (SIL OFL 1.1)</a></p>
+        <nav class="language-nav" aria-label="${language_label}">${languages}</nav>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

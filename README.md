@@ -412,7 +412,9 @@ the MSI), close the app, and delete the folders above. Uninstalling the MSI
 keeps the data folders. The Microsoft Store edition keeps `data\` and
 `diagnostics\` under `%LOCALAPPDATA%\Packages\<package>\LocalState\` and the
 thumbnails under `%LOCALAPPDATA%\Packages\<package>\LocalCache\` instead, and
-uninstalling it removes them. A settings file that cannot be read at all is renamed to
+uninstalling it removes them. The app sends none of this anywhere; the
+[privacy policy](https://bk927.github.io/SuiSuiView/privacy/) covers all
+editions. A settings file that cannot be read at all is renamed to
 `state.json.unreadable-<time>` and replaced with defaults.
 
 Two things are remembered per book:

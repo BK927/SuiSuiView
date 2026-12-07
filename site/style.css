@@ -158,6 +158,16 @@ details p{margin:.6em 2.4em .2em 0;color:var(--ink-2);font-size:1rem}
 .colophon-meta p{margin-left:auto}
 .colophon .language-nav{justify-content:flex-end;margin-top:.8em;font-family:var(--display);font-weight:780;font-size:1.05rem}
 
+/* Privacy policy: one readable column under the same masthead and colophon. */
+.policy{padding-block:clamp(32px,4vw,72px)}
+.policy h1{font-size:clamp(2.4rem,5.4vw,5.2rem);line-height:.95}
+.policy .note{margin-top:1em}
+.policy .lede{max-width:62ch}
+.policy section{margin-top:clamp(28px,3vw,48px);padding-top:clamp(16px,1.8vw,26px);border-top:1.5px solid var(--ink)}
+.policy h2{font-size:clamp(1.45rem,2.5vw,2.3rem);max-width:none}
+.policy section p{margin-top:.8em;max-width:70ch;line-height:1.65;color:var(--ink-2)}
+.policy .text-link{display:inline-block;margin-top:clamp(28px,3vw,44px)}
+
 @media(max-width:1100px){
   .slug-line{flex-wrap:wrap;row-gap:8px}
   .section-nav{display:none}

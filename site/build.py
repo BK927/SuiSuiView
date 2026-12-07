@@ -5,6 +5,7 @@ import html
 from html.parser import HTMLParser
 import json
 from pathlib import Path
+import re
 import shutil
 import stat
 import struct
@@ -70,14 +71,50 @@ STATIC = {
     "assets/fonts/OFL.txt": FONTS / "OFL-SofiaSansCondensed.txt",
 }
 SITE_SCRIPT = BASE_PATH + "assets/site.js"
+# The privacy policy the Microsoft Store listing points to (Store Policy 10.5.1), one page per language.
+PRIVACY = "privacy/"
+# The only markup locale copy may carry, and only in the privacy policy: [label](https://...).
+LINK = re.compile(r"\[([^\]]+)\]\((https://[^)\s]+)\)")
 
 
 def route(language):
     return "" if language == "en" else language + "/"
 
 
+def privacy_route(language):
+    return route(language) + PRIVACY
+
+
+def documents():
+    """Every public HTML page: its path, language and the route suffix shared by its translations."""
+    for language in LANGUAGES:
+        yield route(language) + "index.html", language, ""
+        yield privacy_route(language) + "index.html", language, PRIVACY
+
+
 def escape(value):
     return html.escape(str(value), quote=True)
+
+
+def linked_text(value):
+    """Escaped text in which [label](https://...) becomes a link; nothing else is markup."""
+    return LINK.sub(lambda match: f'<a href="{match[2]}">{match[1]}</a>', escape(value))
+
+
+def language_links(current, suffix=""):
+    return "\n".join(
+        f'<a href="{BASE_PATH}{route(lang)}{suffix}" lang="{lang}" hreflang="{lang}"'
+        + (' aria-current="page"' if lang == current else "")
+        + f'>{label}</a>'
+        for lang, label in LANGUAGES.items()
+    )
+
+
+def alternate_links(suffix=""):
+    return "\n".join(
+        f'<link rel="alternate" hreflang="{lang}" href="{BASE_URL}{route(lang)}{suffix}">'
+        for lang in LANGUAGES
+    ) + f'\n<link rel="alternate" hreflang="x-default" href="{BASE_URL}{suffix}">'
 
 
 def image_dimensions(path):
@@ -255,6 +292,7 @@ def llms_text(locales):
         f"- [GitHub repository]({GITHUB_URL}): Source code, issues and the full README.",
         f"- [Build from source]({GITHUB_URL}#build-from-source): Windows prerequisites and build commands.",
         f"- [License]({GITHUB_URL}/blob/main/LICENSE): GNU General Public License v3.0 only.",
+        f"- [Privacy policy]({BASE_URL}{PRIVACY}): {en['privacy']['summary']}",
         "",
     ]
     return "\n".join(lines)
@@ -282,16 +320,9 @@ def render_page(language, data, template, dimensions):
         social_height=social_height,
         icon_width=dimensions["icon.png"][0],
         icon_height=dimensions["icon.png"][1],
-        alternates="\n".join(
-            f'<link rel="alternate" hreflang="{lang}" href="{BASE_URL}{route(lang)}">'
-            for lang in LANGUAGES
-        ) + f'\n<link rel="alternate" hreflang="x-default" href="{BASE_URL}">',
-        languages="\n".join(
-            f'<a href="{BASE_PATH}{route(lang)}" lang="{lang}" hreflang="{lang}"'
-            + (' aria-current="page"' if lang == language else "")
-            + f'>{label}</a>'
-            for lang, label in LANGUAGES.items()
-        ),
+        alternates=alternate_links(),
+        languages=language_links(language),
+        privacy_url=BASE_PATH + privacy_route(language),
         site_script=SITE_SCRIPT,
         proof_pulls=proof_pulls(data, dimensions),
         quality_cards=cards(data["quality_cards"]),
@@ -315,9 +346,36 @@ def render_page(language, data, template, dimensions):
     return template.substitute(values)
 
 
+def render_privacy(language, data, template, dimensions):
+    policy = data["privacy"]
+    values = {key: escape(value) for key, value in policy.items() if isinstance(value, str)}
+    values.update(
+        lang=language,
+        base=BASE_PATH,
+        canonical=BASE_URL + privacy_route(language),
+        home=BASE_PATH + route(language),
+        github=GITHUB_URL,
+        alternates=alternate_links(PRIVACY),
+        languages=language_links(language, PRIVACY),
+        og_locale=OG_LOCALES[language],
+        icon_width=dimensions["icon.png"][0],
+        icon_height=dimensions["icon.png"][1],
+        skip=escape(data["skip"]),
+        language_label=escape(data["language_label"]),
+        footer=escape(data["footer"]),
+        sections="\n".join(
+            f'<section><h2>{escape(heading)}</h2>'
+            + "".join(f"<p>{linked_text(paragraph)}</p>" for paragraph in paragraphs)
+            + "</section>"
+            for heading, paragraphs in policy["sections"]
+        ),
+    )
+    return template.substitute(values)
+
+
 def expected_files():
     return {
-        *(route(language) + "index.html" for language in LANGUAGES),
+        *(path for path, _, _ in documents()),
         *("assets/" + name for name in ASSETS),
         *STATIC,
         "sitemap.xml", "llms.txt", ".nojekyll",
@@ -385,7 +443,7 @@ def output_files(output):
     if not output.exists():
         return set()
     files = set()
-    allowed_dirs = {"assets", "assets/fonts", *(language for language in LANGUAGES if language != "en")}
+    allowed_dirs = {"assets", "assets/fonts", *(path.rsplit("/", 1)[0] for path, _, _ in documents() if "/" in path)}
     pending = [output]
     while pending:
         for path in pending.pop().iterdir():
@@ -437,8 +495,8 @@ def validate(output=OUTPUT):
     if actual != expected_files():
         raise ValueError(f"Deployment file mismatch; extra={actual - expected_files()}, missing={expected_files() - actual}")
     pages = {}
-    for language in LANGUAGES:
-        path = route(language) + "index.html"
+    for path, language, suffix in documents():
+        page_url = BASE_URL + route(language) + suffix
         content = (output / path).read_text(encoding="utf-8")
         page = pages[path] = Page(content)
         if page.attrs("html") != [{"lang": language}]:
@@ -450,14 +508,14 @@ def validate(output=OUTPUT):
         if "${" in content or "<title></title>" in content or not page.attrs("title"):
             raise ValueError(f"Unrendered template or missing title: {path}")
         meta = {attrs.get("name", attrs.get("property")): attrs.get("content") for attrs in page.attrs("meta")}
-        if not meta.get("description") or not meta.get("viewport") or meta.get("og:url") != BASE_URL + route(language):
+        if not meta.get("description") or not meta.get("viewport") or meta.get("og:url") != page_url:
             raise ValueError(f"Missing or incorrect metadata: {path}")
         canonical = [attrs.get("href") for attrs in page.attrs("link") if attrs.get("rel") == "canonical"]
-        if canonical != [BASE_URL + route(language)]:
+        if canonical != [page_url]:
             raise ValueError(f"Incorrect canonical URL: {path}")
         alternates = {attrs.get("hreflang"): attrs.get("href") for attrs in page.attrs("link") if attrs.get("rel") == "alternate"}
-        expected = {lang: BASE_URL + route(lang) for lang in LANGUAGES}
-        expected["x-default"] = BASE_URL
+        expected = {lang: BASE_URL + route(lang) + suffix for lang in LANGUAGES}
+        expected["x-default"] = BASE_URL + suffix
         if alternates != expected:
             raise ValueError(f"Incomplete language alternates: {path}")
         for tag, attrs in page.elements:
@@ -485,7 +543,12 @@ def validate(output=OUTPUT):
                     continue
                 if url.path and not url.path.startswith(BASE_PATH):
                     raise ValueError(f"Link escapes project base: {attrs[key]}")
-        validate_structured_data(path, page, BASE_URL + route(language), language)
+        if suffix:
+            # Secondary pages carry no script at all, not even the site's own.
+            if page.scripts:
+                raise ValueError(f"Unexpected active content: {path}")
+        else:
+            validate_structured_data(path, page, page_url, language)
         if any("src" in attrs and text.strip() for attrs, text in page.scripts):
             raise ValueError(f"Unexpected active content: {path}")
     for path, page in pages.items():
@@ -503,7 +566,7 @@ def validate(output=OUTPUT):
                     raise ValueError(f"Broken anchor in {path}: {attrs[key]}")
     sitemap = ET.parse(output / "sitemap.xml")
     urls = {node.text for node in sitemap.findall(".//{http://www.sitemaps.org/schemas/sitemap/0.9}loc")}
-    if urls != {BASE_URL + route(language) for language in LANGUAGES}:
+    if urls != {BASE_URL + route(language) + suffix for _, language, suffix in documents()}:
         raise ValueError("Sitemap does not match the public language pages")
     validate_llms(output)
 
@@ -516,10 +579,14 @@ def build(output=OUTPUT, assets=None):
     locales = load_locales()
     dimensions = {name: image_dimensions(path) for name, path in assets.items()}
     template = Template((SITE / "template.html").read_text(encoding="utf-8"))
-    rendered = {language: render_page(language, data, template, dimensions) for language, data in locales.items()}
+    privacy = Template((SITE / "privacy.html").read_text(encoding="utf-8"))
+    rendered = {}
+    for language, data in locales.items():
+        rendered[route(language) + "index.html"] = render_page(language, data, template, dimensions)
+        rendered[privacy_route(language) + "index.html"] = render_privacy(language, data, privacy, dimensions)
     (output / "assets").mkdir(parents=True, exist_ok=True)
-    for language, content in rendered.items():
-        page = output / route(language) / "index.html"
+    for path, content in rendered.items():
+        page = output / path
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text(content, encoding="utf-8", newline="\n")
     for name, source in assets.items():
@@ -528,7 +595,7 @@ def build(output=OUTPUT, assets=None):
     for name, source in STATIC.items():
         shutil.copyfile(source, output / name)
     sitemap = '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + "".join(
-        f"<url><loc>{BASE_URL}{route(language)}</loc></url>" for language in LANGUAGES
+        f"<url><loc>{BASE_URL}{route(language)}{suffix}</loc></url>" for _, language, suffix in documents()
     ) + "</urlset>\n"
     (output / "sitemap.xml").write_text(sitemap, encoding="utf-8", newline="\n")
     (output / "llms.txt").write_text(llms_text(locales), encoding="utf-8", newline="\n")

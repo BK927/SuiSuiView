@@ -106,5 +106,23 @@
     "custom-controls": ["SuiSuiView 键盘设置中将 Ctrl+Right 分配给下一页", "键盘 · 将 Ctrl+Right 分配给下一页"],
     "custom-mouse": ["SuiSuiView 鼠标设置中将向下滚轮分配给上一页", "鼠标 · 将向下滚轮设为上一页"],
     "custom-toolbar": ["SuiSuiView 在漫画页面上打开超分辨率快捷选择，并选中 CuNNy veryfast NVL", "快速选择 · 一键选用 CuNNy"]
+  },
+  "privacy_link": "隐私政策",
+  "privacy": {
+    "title": "隐私政策 — SuiSuiView",
+    "description": "说明 SuiSuiView 图片与漫画查看器在电脑上保存哪些信息、发送哪些信息（不发送），以及 Microsoft Store 版和本网站如何处理数据。",
+    "heading": "隐私政策",
+    "updated": "最后更新：2026 年 12 月 7 日",
+    "summary": "SuiSuiView 不收集、不发送也不出售你的个人信息。它没有账户、广告、分析工具或遥测功能。本政策适用于应用的所有版本（免费的 ZIP 与 MSI 下载版和 Microsoft Store 版）以及本网站。SuiSuiView 由 BK927 开发。",
+    "sections": [
+      ["应用在电脑上保存的信息", ["为了记住阅读位置，SuiSuiView 会保存设置和窗口状态、每本书的阅读位置与书签记录，以及你安装的插件。这些记录包含你打开的文件夹和文件的名称，因此使用同一 Windows 账户的人可以看到它们。", "它还会保存加了书签的页面缩略图，删除书签时缩略图也会一并删除。只有在 GPU 启动失败时才会生成错误报告，最多保留最近 5 份。报告不包含文件名或书名，除非你自己分享，否则不会离开你的电脑。", "免费版使用 %APPDATA%\\SuiSuiView 和 %LOCALAPPDATA%\\SuiSuiView。Microsoft Store 版使用 %LOCALAPPDATA%\\Packages 下的专用包文件夹，并在首次启动时复制同一台电脑上免费版的数据。文件关联是由设置界面或 MSI 安装程序写入的当前用户注册表项；Store 版使用其安装包中声明的信息。"]],
+      ["应用发送的信息", ["不发送任何信息。SuiSuiView 不会自行连接网络，也不会检查更新、上传错误报告或收集使用统计。你打开的链接（例如本网站或 GitHub）会在网页浏览器中打开。"]],
+      ["插件", ["SuiSuiView 不附带也不下载插件。你自行安装的插件作为独立程序运行，可能会按照其自身的条款读取文件或使用互联网。本政策不适用于插件，安装前请查看每个插件的说明。"]],
+      ["Microsoft Store", ["Store 版的购买、下载和更新通过 Microsoft 进行，相关信息按照 [Microsoft 隐私声明](https://privacy.microsoft.com/zh-cn/privacystatement) 处理。Microsoft 会向开发者提供安装数量等汇总报告，并根据你的 Windows 诊断数据设置提供应用崩溃报告。开发者仅将这些报告用于修复问题和规划开发，付款信息只由 Microsoft 保存。"]],
+      ["你的选择", ["你可以在应用中更改设置或删除书签，也可以随时自行删除上述文件夹。卸载 Store 版会同时删除其数据。卸载 MSI 版后文件夹仍会保留，需要你自行删除。所有保存位置都列在 [README](https://github.com/BK927/SuiSuiView#bookmarks-and-state) 中。"]],
+      ["本网站", ["本网站托管在 GitHub Pages 上。它不使用 Cookie，也不使用分析工具、广告或第三方脚本；字体和唯一的脚本都由本网站直接提供。GitHub 可能会为运营和保障服务安全而记录 IP 地址等技术信息，相关处理遵循 [GitHub 隐私声明](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)。"]],
+      ["变更与联系", ["如果应用保存或发送的信息发生变化，我们会在发布包含该变化的版本时一并更新本页面及日期。如有问题，请通过 [GitHub Issues](https://github.com/BK927/SuiSuiView/issues) 联系。Issue 是公开的，请不要填写个人信息。"]]
+    ],
+    "back": "返回 SuiSuiView"
   }
 }
