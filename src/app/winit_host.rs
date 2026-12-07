@@ -31,6 +31,9 @@ const REQUEST_ENV: &str = "SUISUIVIEW_EXPERIMENT_APP_HANDOFF";
 /// user's state.json (mirror of `REQUEST_ENV`, which forces WGPU).
 const FORCE_GLOW_ENV: &str = "SUISUIVIEW_FORCE_GLOW";
 const FAIL_STAGE_ENV: &str = "SUISUIVIEW_HANDOFF_FAIL_STAGE";
+/// Opt-in startup timing line on stdout for the lifecycle benchmark. Without
+/// it the app prints nothing, as the diagnostics rules require.
+const SUMMARY_LOG_ENV: &str = "SUISUIVIEW_HANDOFF_LOG";
 const WGPU_PREWARM_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) struct WinitHostOptions {
@@ -384,7 +387,7 @@ impl WinitHostApp {
     }
 
     fn print_summary(&mut self) {
-        if self.summary_printed {
+        if self.summary_printed || std::env::var_os(SUMMARY_LOG_ENV).is_none() {
             return;
         }
         self.summary_printed = true;
