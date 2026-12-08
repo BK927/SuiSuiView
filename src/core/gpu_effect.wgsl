@@ -461,9 +461,22 @@ fn fsr_rcas_effect_sample(coord: vec2<f32>) -> vec4<f32> {
     let f_l = fsr_luma(f.rgb);
     let h_l = fsr_luma(h.rgb);
     let nz_range = max(max(max(max(b_l, d_l), e_l), f_l), h_l) - min(min(min(min(b_l, d_l), e_l), f_l), h_l);
-    let amount = 0.18 + (1.0 - clamp(nz_range, 0.0, 1.0)) * 0.16;
-    let average = (b.rgb + d.rgb + f.rgb + h.rgb) * 0.25;
-    return vec4<f32>(clamp(e.rgb + (e.rgb - average) * amount, vec3<f32>(0.0), vec3<f32>(1.0)), e.a);
+    var nz = abs(0.25 * b_l + 0.25 * d_l + 0.25 * f_l + 0.25 * h_l - e_l) * safe_rcp(nz_range);
+    nz = -0.5 * clamp(nz, 0.0, 1.0) + 1.0;
+
+    let mn4 = min(min(b.rgb, d.rgb), min(f.rgb, h.rgb));
+    let mx4 = max(max(b.rgb, d.rgb), max(f.rgb, h.rgb));
+    let peak = vec2<f32>(1.0, -4.0);
+    let hit_min = min(mn4, e.rgb) / max(vec3<f32>(0.000001), 4.0 * mx4);
+    let hit_max = (peak.x - max(mx4, e.rgb)) / min(vec3<f32>(-0.000001), 4.0 * mn4 + vec3<f32>(peak.y));
+    let lobe_rgb = max(-hit_min, hit_max);
+    let fsr_rcas_limit = 0.25 - (1.0 / 16.0);
+    let sharpness = exp2(-0.2);
+    var lobe = max(-fsr_rcas_limit, min(max(max(lobe_rgb.r, lobe_rgb.g), lobe_rgb.b), 0.0)) * sharpness;
+    lobe = lobe * nz;
+    let rcp_l = safe_rcp(4.0 * lobe + 1.0);
+    let rgb = (lobe * b.rgb + lobe * d.rgb + lobe * h.rgb + lobe * f.rgb + e.rgb) * rcp_l;
+    return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), e.a);
 }
 
 fn downscale_sinc(x: f32) -> f32 {

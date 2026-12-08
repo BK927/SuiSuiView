@@ -18,11 +18,11 @@ pub mod plugin;
 mod zip_name;
 use page_identity::next_source_instance_id;
 pub use page_identity::{PageId, PageIdInterner};
-pub(crate) use zip_name::readable_entry_name;
+pub use zip_name::readable_entry_name;
 
 pub type SharedSource = Arc<dyn BookSource>;
 /// Per-page byte cap for every source, including plugin attachments.
-pub(crate) const MAX_SOURCE_PAGE_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_SOURCE_PAGE_BYTES: u64 = 256 * 1024 * 1024;
 const FOLDER_ID_SAMPLE_BYTES: usize = 4 * 1024;
 
 pub trait BookSource: Send + Sync {
@@ -637,7 +637,10 @@ impl ZipCbzSource {
         let mut pages = Vec::new();
 
         for index in 0..archive.len() {
-            let file = archive.by_index(index)?;
+            // Inspect raw entry metadata without instantiating a decompressor or
+            // decryptor so an encrypted or unsupported non-image entry does not
+            // prevent the archive from opening.
+            let file = archive.by_index_raw(index)?;
             if file.is_dir() {
                 continue;
             }
@@ -742,7 +745,11 @@ impl BookSource for ZipCbzSource {
             SourceError::Unsupported("ZIP archive reader is unavailable".to_owned())
         })?;
         let mut zip_file = archive.by_index(page.zip_index)?;
-        let mut bytes = Vec::with_capacity(page.uncompressed_size.min(128 * 1024 * 1024) as usize);
+        let initial_capacity = page
+            .uncompressed_size
+            .min(page.compressed_size.saturating_mul(16).max(64 * 1024))
+            .min(16 * 1024 * 1024) as usize;
+        let mut bytes = Vec::with_capacity(initial_capacity);
         let mut limited = zip_file.by_ref().take(MAX_SOURCE_PAGE_BYTES + 1);
         limited.read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_SOURCE_PAGE_BYTES {
@@ -797,13 +804,37 @@ impl BookSource for ZipCbzSource {
     }
 }
 
+const MAX_FOLDER_SCAN_DEPTH: usize = 64;
+
 fn collect_folder_pages(
     root: &Path,
     current: &Path,
     pages: &mut Vec<FolderPage>,
 ) -> Result<(), SourceError> {
-    for entry in fs::read_dir(current)? {
-        let entry = entry?;
+    let mut visited = std::collections::HashSet::new();
+    let canonical = fs::canonicalize(current).unwrap_or_else(|_| current.to_path_buf());
+    visited.insert(canonical);
+    collect_folder_pages_bounded(root, current, 0, &mut visited, pages)
+}
+
+fn collect_folder_pages_bounded(
+    root: &Path,
+    current: &Path,
+    depth: usize,
+    visited: &mut std::collections::HashSet<PathBuf>,
+    pages: &mut Vec<FolderPage>,
+) -> Result<(), SourceError> {
+    let entries = match fs::read_dir(current) {
+        Ok(entries) => entries,
+        Err(_) if depth > 0 => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) if depth > 0 => continue,
+            Err(error) => return Err(error.into()),
+        };
         let path = entry.path();
         let file_name = entry.file_name();
         let file_name = file_name.to_string_lossy();
@@ -813,7 +844,14 @@ fn collect_folder_pages(
         }
 
         if path.is_dir() {
-            collect_folder_pages(root, &path, pages)?;
+            if depth >= MAX_FOLDER_SCAN_DEPTH {
+                continue;
+            }
+            let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if !visited.insert(canonical) {
+                continue;
+            }
+            collect_folder_pages_bounded(root, &path, depth + 1, visited, pages)?;
         } else if is_supported_image_name(&file_name) {
             let relative = path.strip_prefix(root).unwrap_or(&path);
             let relative_name = normalize_path_text(relative);

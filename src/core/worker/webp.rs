@@ -15,21 +15,15 @@ pub(super) fn prepare_image_with_scaled_libwebp(
     target_long_edge: u32,
     options: DecodeOptions,
 ) -> Result<Option<PreparedPage>, String> {
-    if !matches!(
-        options.cpu_downscale_filter,
-        crate::core::state::CpuScaleFilter::Hamming
-            | crate::core::state::CpuScaleFilter::CatmullRom
-    ) {
-        return Ok(None);
-    }
-
     let features = read_features(bytes)?;
     if features.has_animation != 0 {
         return Ok(None);
     }
 
-    let original_width = features.width as u32;
-    let original_height = features.height as u32;
+    let original_width = u32::try_from(features.width)
+        .map_err(|_| "libwebp reported negative image width".to_owned())?;
+    let original_height = u32::try_from(features.height)
+        .map_err(|_| "libwebp reported negative image height".to_owned())?;
     reject_oversized_dimensions(original_width, original_height)?;
 
     let target_long_edge = clamp_target_long_edge(target_long_edge);
@@ -40,6 +34,15 @@ pub(super) fn prepare_image_with_scaled_libwebp(
         options.allow_display_upscale,
     )?;
     if display_width == original_width && display_height == original_height {
+        return Ok(None);
+    }
+    let scale_filter =
+        options.scale_filter_for(original_width, original_height, display_width, display_height);
+    if !matches!(
+        scale_filter,
+        crate::core::state::CpuScaleFilter::Hamming
+            | crate::core::state::CpuScaleFilter::CatmullRom
+    ) {
         return Ok(None);
     }
 

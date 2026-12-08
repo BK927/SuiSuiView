@@ -11,20 +11,13 @@ pub fn cmp_natural(a: &str, b: &str) -> Ordering {
         let cb = right[j];
 
         if ca.is_ascii_digit() && cb.is_ascii_digit() {
-            let (next_i, value_a, digits_a, leading_a) = read_number(left, i);
-            let (next_j, value_b, digits_b, leading_b) = read_number(right, j);
+            let (next_i, sig_a) = read_number(left, i);
+            let (next_j, sig_b) = read_number(right, j);
 
-            match value_a.cmp(&value_b) {
+            match sig_a.len().cmp(&sig_b.len()).then_with(|| sig_a.cmp(sig_b)) {
                 Ordering::Equal => {
-                    let significant_a = digits_a.saturating_sub(leading_a);
-                    let significant_b = digits_b.saturating_sub(leading_b);
-                    match significant_a.cmp(&significant_b) {
-                        Ordering::Equal => {
-                            i = next_i;
-                            j = next_j;
-                        }
-                        other => return other,
-                    }
+                    i = next_i;
+                    j = next_j;
                 }
                 other => return other,
             }
@@ -41,32 +34,27 @@ pub fn cmp_natural(a: &str, b: &str) -> Ordering {
         }
     }
 
-    left.len().cmp(&right.len()).then_with(|| a.cmp(b))
+    (left.len() - i)
+        .cmp(&(right.len() - j))
+        .then_with(|| left.len().cmp(&right.len()))
+        .then_with(|| a.cmp(b))
 }
 
-fn read_number(bytes: &[u8], mut index: usize) -> (usize, u128, usize, usize) {
-    let start = index;
-    let mut value = 0u128;
-    let mut leading_zeroes = 0usize;
-    let mut still_leading = true;
-
-    while index < bytes.len() && bytes[index].is_ascii_digit() {
-        let digit = (bytes[index] - b'0') as u128;
-        if still_leading && digit == 0 {
-            leading_zeroes += 1;
-        } else {
-            still_leading = false;
-        }
-        value = value.saturating_mul(10).saturating_add(digit);
+fn read_number(bytes: &[u8], mut index: usize) -> (usize, &[u8]) {
+    while index < bytes.len() && bytes[index] == b'0' {
         index += 1;
     }
-
-    (index, value, index - start, leading_zeroes)
+    let sig_start = index;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        index += 1;
+    }
+    (index, &bytes[sig_start..index])
 }
 
 #[cfg(test)]
 mod tests {
     use super::cmp_natural;
+    use std::cmp::Ordering;
 
     #[test]
     fn sorts_comic_page_numbers_naturally() {
@@ -88,5 +76,53 @@ mod tests {
                 "page-10.jpg".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn satisfies_strict_weak_ordering_with_mixed_zero_padding_and_suffixes() {
+        let samples = [
+            "",
+            "0",
+            "00",
+            "001",
+            "01",
+            "1",
+            "01b",
+            "1a",
+            "1b",
+            "1c",
+            "001a",
+            "01a",
+            "page-1",
+            "page-01",
+            "page-001",
+            "page-1a",
+            "page-01a",
+            "999999999999999999999999999999999999999999",
+            "1000000000000000000000000000000000000000000",
+        ];
+
+        for a in samples {
+            assert_eq!(cmp_natural(a, a), Ordering::Equal, "reflexive: {a:?}");
+            for b in samples {
+                let ab = cmp_natural(a, b);
+                let ba = cmp_natural(b, a);
+                assert_eq!(ab, ba.reverse(), "antisymmetric: {a:?} vs {b:?}");
+                for c in samples {
+                    let bc = cmp_natural(b, c);
+                    let ac = cmp_natural(a, c);
+                    if ab == Ordering::Less && bc == Ordering::Less {
+                        assert_eq!(ac, Ordering::Less, "transitive <: {a:?}, {b:?}, {c:?}");
+                    }
+                    if ab == Ordering::Equal && bc == Ordering::Equal {
+                        assert_eq!(ac, Ordering::Equal, "transitive ==: {a:?}, {b:?}, {c:?}");
+                    }
+                }
+            }
+        }
+
+        let mut cycle_case = vec!["01b", "1c", "001"];
+        cycle_case.sort_by(|a, b| cmp_natural(a, b));
+        assert_eq!(cycle_case, vec!["001", "01b", "1c"]);
     }
 }

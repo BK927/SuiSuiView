@@ -1,10 +1,16 @@
 use super::{BookRecord, StateStore};
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use crate::core::perf_trace::{self, PerfField};
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use std::time::Instant;
+
+static NEXT_ATOMIC_TMP_ID: AtomicU64 = AtomicU64::new(0);
+const RENAME_MAX_ATTEMPTS: usize = 5;
 
 impl StateStore {
     pub(super) fn read_book_record(&self, book_id: &str) -> Option<BookRecord> {
@@ -236,9 +242,35 @@ pub(super) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("state");
-    let tmp = path.with_file_name(format!("{file_name}.{}.tmp", std::process::id()));
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, path)
+    let seq = NEXT_ATOMIC_TMP_ID.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!("{file_name}.{}.{seq}.tmp", std::process::id()));
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    let mut attempt = 0;
+    loop {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if attempt + 1 < RENAME_MAX_ATTEMPTS
+                    && error.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(10 * attempt as u64));
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(error);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -17,7 +17,7 @@ const TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// changes. UPSCALE and realtime-SR paths are never affected (their params leave
 /// the flag clear). Runtime override without a rebuild:
 /// `SUISUIVIEW_LINEAR_DOWNSCALE=1` (or `0`/`true`/`false`/`on`/`off`), parsed once.
-pub(crate) const LINEAR_DOWNSCALE: bool = false;
+pub const LINEAR_DOWNSCALE: bool = false;
 
 fn linear_downscale_env() -> Option<bool> {
     static ENV: OnceLock<Option<bool>> = OnceLock::new();
@@ -36,7 +36,7 @@ fn linear_downscale_env() -> Option<bool> {
 /// per-render test override (offscreen measurement only) → env (diagnostic
 /// pin, wins over the UI so an A/B session cannot be disturbed mid-run) →
 /// the user setting mirror.
-pub(crate) fn linear_downscale_enabled() -> bool {
+pub fn linear_downscale_enabled() -> bool {
     #[cfg(test)]
     if let Some(forced) = linear_downscale_test_override() {
         return forced;
@@ -65,7 +65,7 @@ fn linear_downscale_test_override() -> Option<bool> {
 /// process. `None` restores the env/const resolution. Test-only.
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) fn set_linear_downscale_test_override(value: Option<bool>) {
+pub fn set_linear_downscale_test_override(value: Option<bool>) {
     let encoded = match value {
         None => 0,
         Some(false) => 1,
@@ -76,7 +76,7 @@ pub(crate) fn set_linear_downscale_test_override(value: Option<bool>) {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct EffectParams {
+pub struct EffectParams {
     source_output: [u32; 4],
     transform_filter: [u32; 4],
     color_origin: [u32; 4],
@@ -93,7 +93,7 @@ pub(crate) struct EffectParams {
 impl EffectParams {
     /// Sample a crop of a finished display result without rerunning its effects.
     /// The virtual full target maps destination pixels into that reference UV.
-    pub(crate) fn with_inspection_uv(
+    pub fn with_inspection_uv(
         mut self,
         uv: egui::Rect,
         clipped_offset: [u32; 2],
@@ -114,7 +114,7 @@ impl EffectParams {
         self
     }
 
-    pub(crate) fn with_request_linear(mut self, enabled: bool) -> Self {
+    pub fn with_request_linear(mut self, enabled: bool) -> Self {
         self.upscale[3] &= !2;
         if enabled
             && self.upscale[1] != 0
@@ -136,7 +136,7 @@ impl EffectParams {
     // Only the binary crate's paint chain (app::gpu_paint::passes) sets this; the
     // lib crate builds params without it, mirroring `params_for_hardware_mipmap_sample`.
     #[allow(dead_code)]
-    pub(crate) fn with_dither(mut self) -> Self {
+    pub fn with_dither(mut self) -> Self {
         self.upscale[3] |= 1;
         self
     }
@@ -145,7 +145,7 @@ impl EffectParams {
     /// `params.upscale.w` bit 1). Set only on params whose draw actually runs a
     /// downscale weighted-sum leg. Packs alongside `with_dither` (bit 0); the two
     /// never coincide in practice, but both OR in so neither clobbers the other.
-    pub(crate) fn with_linear_downscale(mut self) -> Self {
+    pub fn with_linear_downscale(mut self) -> Self {
         self.upscale[3] |= 2;
         self
     }
@@ -472,7 +472,7 @@ impl GpuEffectBench {
 
 // established call surface; a params struct would be pure boilerplate
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn params_for_effects(
+pub fn params_for_effects(
     source_size: [usize; 2],
     output_size: [usize; 2],
     effects: ViewEffects,
@@ -497,7 +497,7 @@ pub(crate) fn params_for_effects(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn params_for_effects_with_display(
+pub fn params_for_effects_with_display(
     source_size: [usize; 2],
     output_size: [usize; 2],
     effects: ViewEffects,
@@ -524,7 +524,7 @@ pub(crate) fn params_for_effects_with_display(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn params_for_effects_with_shader_method(
+pub fn params_for_effects_with_shader_method(
     source_size: [usize; 2],
     output_size: [usize; 2],
     effects: ViewEffects,
@@ -549,7 +549,7 @@ pub(crate) fn params_for_effects_with_shader_method(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn params_for_effects_with_shader_method_and_display(
+pub fn params_for_effects_with_shader_method_and_display(
     source_size: [usize; 2],
     output_size: [usize; 2],
     effects: ViewEffects,
@@ -629,7 +629,7 @@ pub(crate) fn params_for_effects_with_shader_method_and_display(
 }
 
 #[allow(dead_code)]
-pub(crate) fn params_for_hardware_mipmap_sample(
+pub fn params_for_hardware_mipmap_sample(
     source_size: [usize; 2],
     output_origin: [u32; 2],
     target_size: [u32; 2],
@@ -648,7 +648,7 @@ pub(crate) fn params_for_hardware_mipmap_sample(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn params_for_hardware_mipmap_sample_with_display(
+pub fn params_for_hardware_mipmap_sample_with_display(
     source_size: [usize; 2],
     output_origin: [u32; 2],
     visible_target_size: [u32; 2],
@@ -684,7 +684,7 @@ pub(crate) fn params_for_hardware_mipmap_sample_with_display(
     }
 }
 
-pub(crate) fn output_size_for_effects(size: [usize; 2], effects: ViewEffects) -> [usize; 2] {
+pub fn output_size_for_effects(size: [usize; 2], effects: ViewEffects) -> [usize; 2] {
     if effects.transform.rotation_quadrants % 2 == 1 {
         [size[1], size[0]]
     } else {
@@ -692,7 +692,7 @@ pub(crate) fn output_size_for_effects(size: [usize; 2], effects: ViewEffects) ->
     }
 }
 
-pub(crate) fn color_image_to_rgba(image: &ColorImage) -> Vec<u8> {
+pub fn color_image_to_rgba(image: &ColorImage) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(image.pixels.len() * 4);
     for pixel in &image.pixels {
         bytes.extend_from_slice(&pixel.to_srgba_unmultiplied());

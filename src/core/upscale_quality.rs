@@ -75,8 +75,8 @@ pub struct UpscaleQualityRun {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct QualityMetrics {
-    pub(crate) ssim: f64,
+pub struct QualityMetrics {
+    pub ssim: f64,
     mae: f64,
     rmse: f64,
     psnr: f64,
@@ -459,7 +459,7 @@ fn color_image_to_rgba(image: &ColorImage) -> Vec<u8> {
     bytes
 }
 
-pub(crate) fn compare_images(
+pub fn compare_images(
     baseline: &ColorImage,
     candidate: &ColorImage,
 ) -> Result<QualityMetrics, String> {

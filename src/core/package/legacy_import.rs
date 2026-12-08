@@ -5,7 +5,8 @@
 //! failed import loses nothing. After the copy the two profiles are separate;
 //! nothing is synchronized. The copy is staged next to the target and renamed
 //! into place, so an interrupted import never leaves a half-filled profile,
-//! and the next start tries again. Thumbnails and diagnostics are not copied.
+//! and the next start tries again if the target folder is still absent or empty.
+//! Thumbnails and diagnostics are not copied.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -44,13 +45,28 @@ pub fn import_unpackaged_profile() {
     }
 }
 
+fn is_nonempty_target(target: &Path) -> io::Result<bool> {
+    if !target.try_exists()? {
+        return Ok(false);
+    }
+    if !target.is_dir() {
+        return Ok(true);
+    }
+    Ok(fs::read_dir(target)?.next().is_some())
+}
+
 fn import_profile(source: &Path, target: &Path) -> io::Result<ImportOutcome> {
-    if target.try_exists()? {
+    if is_nonempty_target(target)? {
         remove_stale_staging(target);
         return Ok(ImportOutcome::AlreadyPresent);
     }
     if !source.is_dir() || fs::read_dir(source)?.next().is_none() {
         return Ok(ImportOutcome::NothingToImport);
+    }
+    // Remove an empty placeholder directory left by a failed or interrupted start
+    // so the staged rename can claim the target path cleanly.
+    if target.try_exists()? {
+        let _ = fs::remove_dir(target);
     }
     let parent = target
         .parent()
@@ -65,7 +81,7 @@ fn import_profile(source: &Path, target: &Path) -> io::Result<ImportOutcome> {
             let _ = fs::remove_dir_all(&staging);
             // A concurrent first start may have finished, and cleared this
             // staging copy, in the meantime.
-            if target.try_exists()? {
+            if is_nonempty_target(target)? {
                 Ok(ImportOutcome::AlreadyPresent)
             } else {
                 Err(error)
@@ -79,13 +95,37 @@ fn import_profile(source: &Path, target: &Path) -> io::Result<ImportOutcome> {
 fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
     fs::create_dir(destination)?;
     for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let file_type = entry.file_type()?;
-        let destination = destination.join(entry.file_name());
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let name = entry.file_name();
+        if is_transient(&name) {
+            continue;
+        }
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let destination = destination.join(&name);
         if file_type.is_dir() {
-            copy_tree(&entry.path(), &destination)?;
-        } else if file_type.is_file() && !is_transient(&entry.file_name()) {
-            fs::copy(entry.path(), &destination)?;
+            match copy_tree(&entry.path(), &destination) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let _ = fs::remove_dir_all(&destination);
+                }
+                Err(error) => return Err(error),
+            }
+        } else if file_type.is_file() {
+            match fs::copy(entry.path(), &destination) {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let _ = fs::remove_file(&destination);
+                }
+                Err(error) => return Err(error),
+            }
         }
     }
     Ok(())
@@ -282,6 +322,25 @@ mod tests {
             "winner"
         );
         assert!(!staging.exists());
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn an_empty_target_directory_does_not_block_import() {
+        let root = test_root("empty-target");
+        let source = root.join("Roaming").join("data");
+        write(&source.join("state.json"), "{\"settings\":{}}");
+        let target = root.join("LocalState").join("data");
+        fs::create_dir_all(&target).unwrap();
+
+        assert_eq!(
+            import_profile(&source, &target).unwrap(),
+            ImportOutcome::Imported
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("state.json")).unwrap(),
+            "{\"settings\":{}}"
+        );
         remove_test_root(&root);
     }
 }

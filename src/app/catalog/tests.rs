@@ -1,21 +1,51 @@
 //! Drives the catalog view and thumbnail cache against a fake plugin served
 //! through the process-wide runtime. One test owns the global runtime.
 
+#[path = "../../core/plugin/tests/fake.rs"]
+#[allow(dead_code)]
+mod fake;
+
 use super::thumbnails::{Thumbnail, ThumbnailCache, ThumbnailKey};
 use super::{paint_thumbnail, show_row, CatalogPanel, CatalogView, ROW_HEIGHT};
 use crate::core::i18n::{I18n, Language};
 use crate::core::plugin::catalog::CatalogItem;
+use crate::core::plugin::host::{HostConfig, PluginHost};
 use crate::core::plugin::locator::RemoteBookLocation;
-use crate::core::plugin::protocol::method;
+use crate::core::plugin::protocol::{method, InitializeParams};
 use crate::core::plugin::registry::PluginRegistry;
 use crate::core::plugin::runtime::{self, PluginRuntime};
-use crate::core::plugin::tests::catalog::fake_host;
-use crate::core::plugin::tests::fake::{serve, FakeIo};
 use crate::core::worker::DecodeOptions;
+use fake::{serve, FakeIo, FakeLauncher, FakeStats};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+fn fake_host(behavior: impl Fn(FakeIo) + Send + Sync + 'static) -> (Arc<PluginHost>, FakeStats) {
+    let (launcher, stats) = FakeLauncher::new(behavior);
+    let params = InitializeParams::new("en-US", vec!["image/png".into()], serde_json::Map::new());
+    let config = HostConfig {
+        restart_backoff: Duration::ZERO,
+        ..HostConfig::default()
+    };
+    (
+        Arc::new(PluginHost::new(Box::new(launcher), params, config)),
+        stats,
+    )
+}
+
+fn temp_test_dir(prefix: &str) -> std::path::PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "suisuiview-plugin-{prefix}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
 
 const NAMES: [&str; 4] = ["red", "green", "blue", "gray"];
 
@@ -86,20 +116,14 @@ fn endless_empty_catalog(io: FakeIo) {
     })
 }
 
-fn install_runtime() -> (
-    std::path::PathBuf,
-    crate::core::plugin::tests::fake::FakeStats,
-) {
+fn install_runtime() -> (std::path::PathBuf, FakeStats) {
     install_runtime_with(catalog_plugin(png_bytes()))
 }
 
 fn install_runtime_with(
     behavior: impl Fn(FakeIo) + Send + Sync + 'static,
-) -> (
-    std::path::PathBuf,
-    crate::core::plugin::tests::fake::FakeStats,
-) {
-    let root = crate::core::plugin::tests::temp_test_dir("catalog-panel");
+) -> (std::path::PathBuf, FakeStats) {
+    let root = temp_test_dir("catalog-panel");
     let dir = root.join("synth");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(

@@ -354,16 +354,7 @@ pub(super) fn book_record_path(books_dir: &Path, book_id: &str) -> PathBuf {
 
 pub(super) fn write_book_record_atomic(path: &Path, record: &BookRecord) -> io::Result<()> {
     let text = serde_json::to_string_pretty(record)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("book");
-    let temporary = path.with_file_name(format!("{file_name}.{}.tmp", std::process::id()));
-    fs::write(&temporary, text)?;
-    fs::rename(temporary, path)
+    super::book_files::write_atomic(path, &text)
 }
 
 fn read_state_fresh(path: &Path) -> io::Result<Option<PersistedState>> {

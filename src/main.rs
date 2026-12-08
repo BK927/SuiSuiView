@@ -1,11 +1,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
-#[allow(dead_code)]
-mod core;
 mod panic_notice;
 mod single_instance;
 mod startup_window;
+
+use suisuiview::core;
 
 use crate::core::i18n::I18n;
 use crate::core::source::{classify_path, SourceKind};
@@ -101,6 +101,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     failure.stage.key(),
                     failure.error
                 );
+                if !failure.stage.should_demote_gpu() {
+                    show_gpu_fallback_error(i18n.with_vars(
+                        "startup.glow_failed",
+                        &[
+                            ("stage", failure.stage.key().to_owned()),
+                            ("error", failure.error.clone()),
+                        ],
+                    ));
+                    return Ok(());
+                }
                 // Persist LowMemoryGlow + the failure notice (to disk), then
                 // relaunch: a fresh process reads the demoted setting and runs
                 // the Glow-only host.
@@ -119,7 +129,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     ));
                     return Ok(());
                 }
-                if let Err(error) = app::restart_current_process_into_glow() {
+                if let Err(error) =
+                    app::restart_current_process_into_glow(startup_open_path.as_deref())
+                {
                     eprintln!("SuiSuiView restart into Glow host failed: {error}");
                     show_gpu_fallback_error(i18n.with_vars(
                         "startup.gpu_fallback_restart_failed",

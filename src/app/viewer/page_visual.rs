@@ -140,7 +140,13 @@ impl SuiSuiViewApp {
                 size: Some(size),
             };
         }
-        let image = Arc::new(page.color_image());
+        let max_side = ctx.input(|input| input.max_texture_side);
+        let image = Arc::new(crate::core::worker::color_image_within_texture_limit(
+            &page.pixels,
+            page.image_size(),
+            max_side,
+            self.settings.expert_downscale.cpu.filter(),
+        ));
 
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         let texture_started = Instant::now();

@@ -1,6 +1,6 @@
 use super::{exact_output_size, ArtcnnRenderOptions, ArtcnnVariant, FEATURE_BYTES_PER_PIXEL};
 
-pub(crate) fn validate_render_options(
+pub fn validate_render_options(
     device: &wgpu::Device,
     variant: ArtcnnVariant,
     source_size: [usize; 2],
@@ -144,7 +144,7 @@ fn bytes_to_mib(bytes: u64) -> u64 {
     bytes.div_ceil(1024 * 1024)
 }
 
-pub(crate) fn extent_for_size(size: [usize; 2]) -> wgpu::Extent3d {
+pub fn extent_for_size(size: [usize; 2]) -> wgpu::Extent3d {
     wgpu::Extent3d {
         width: size[0] as u32,
         height: size[1] as u32,

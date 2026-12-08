@@ -1,5 +1,4 @@
 use super::glow_window::{create_plain_window, reveal_main_window, startup_placement};
-use super::title_sync::{schedule_process_visible_window_title, sync_visible_window_title};
 use super::SuiSuiViewApp;
 use super::{
     elapsed_ms, injected_failure, HostFailureStage, HostStartFailure, Stage, WinitHostApp,
@@ -23,7 +22,7 @@ impl WinitHostApp {
     ) -> Result<(), HostStartFailure> {
         let options = self.options.take().ok_or_else(|| {
             HostStartFailure::new(
-                HostFailureStage::GlCreate,
+                HostFailureStage::WindowCreate,
                 "handoff preview options were already consumed".to_owned(),
             )
         })?;
@@ -38,7 +37,7 @@ impl WinitHostApp {
             options.default_window_size,
             options.min_window_size,
         )
-        .map_err(|error| HostStartFailure::new(HostFailureStage::GlCreate, error))?;
+        .map_err(|error| HostStartFailure::new(HostFailureStage::WindowCreate, error))?;
         self.startup_placement = startup_placement(&options.store);
         self.wait_for_prewarm()
             .map_err(|error| HostStartFailure::new(HostFailureStage::WgpuPrewarm, error))?;
@@ -78,7 +77,7 @@ impl WinitHostApp {
         };
         if let Err(error) = set_window_result {
             return Err(HostStartFailure::new(
-                HostFailureStage::GlCreate,
+                HostFailureStage::WgpuSurfaceAttach,
                 format!("failed to attach WGPU surface: {error}"),
             ));
         }
@@ -89,7 +88,7 @@ impl WinitHostApp {
             .map(|state| state.target_format)
             .ok_or_else(|| {
                 HostStartFailure::new(
-                    HostFailureStage::GlCreate,
+                    HostFailureStage::WgpuRenderState,
                     "WGPU render state was not initialized".to_owned(),
                 )
             })?;
@@ -143,7 +142,10 @@ impl WinitHostApp {
             crate::core::stall_trace::scope(crate::core::stall_trace::Stage::RedrawWgpu);
         // Cleared before the frame so this frame's repaint requests (via the
         // shared egui repaint callback) set a fresh deadline for `about_to_wait`.
-        *self.redraw_deadline.lock().unwrap() = None;
+        *self
+            .redraw_deadline
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         painter.handle_screenshots(&mut egui_state.egui_input_mut().events);
         let raw_input = egui_state.take_egui_input(&window);
         let egui_ctx = egui_state.egui_ctx().clone();
@@ -173,9 +175,7 @@ impl WinitHostApp {
         );
         if let Some(title) = requested_title {
             window.set_title(&title);
-            schedule_process_visible_window_title(title);
         }
-        sync_visible_window_title(&window);
         egui_state.handle_platform_output(&window, full_output.platform_output);
         let mut clipped_primitives =
             egui_ctx.tessellate(full_output.shapes, full_output.pixels_per_point);

@@ -58,13 +58,13 @@ pub enum DebandStrength {
 
 /// Resolved debanding parameters in 8-bit units.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct DebandParams {
-    pub(crate) iterations: u32,
-    pub(crate) base_radius: f32,
+pub struct DebandParams {
+    pub iterations: u32,
+    pub base_radius: f32,
     /// Keep/replace threshold in 8-bit units.
-    pub(crate) threshold: f32,
+    pub threshold: f32,
     /// Grain amplitude in 8-bit units.
-    pub(crate) grain: f32,
+    pub grain: f32,
 }
 
 impl DebandStrength {
@@ -82,7 +82,7 @@ impl DebandStrength {
     /// Consumed by the WGPU deband pass in the binary crate; the library
     /// compilation of `core` has no non-test caller, hence `dead_code` there.
     #[allow(dead_code)]
-    pub(crate) fn params(self) -> Option<DebandParams> {
+    pub fn params(self) -> Option<DebandParams> {
         match self {
             Self::Off => None,
             Self::Weak => Some(DebandParams {
@@ -160,7 +160,7 @@ fn hash_unit(x: u32, y: u32, salt: u32) -> f32 {
 /// `Off`-equivalent params (`iterations == 0`) and degenerate sizes are no-ops.
 /// Alpha bytes are preserved untouched.
 #[allow(dead_code)]
-pub(crate) fn deband_rgba(pixels: &mut [u8], width: u32, height: u32, params: DebandParams) {
+pub fn deband_rgba(pixels: &mut [u8], width: u32, height: u32, params: DebandParams) {
     let w = width as usize;
     let h = height as usize;
     if params.iterations == 0 || w == 0 || h == 0 {

@@ -5,10 +5,10 @@ mod validation;
 mod variants;
 
 use validation::workspace_texture_bytes;
-pub(crate) use validation::{extent_for_size, validate_render_options};
+pub use validation::{extent_for_size, validate_render_options};
 pub use variants::ArtcnnVariant;
 
-pub(crate) const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 const FEATURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const FEATURE_BYTES_PER_PIXEL: u64 = 8;
@@ -26,20 +26,20 @@ struct ArtcnnParams {
     _pad3: u32,
 }
 
-pub(crate) struct Artcnn {
+pub struct Artcnn {
     variant: ArtcnnVariant,
     bind_group_layout: wgpu::BindGroupLayout,
     pipelines: Vec<wgpu::ComputePipeline>,
 }
 
-pub(crate) struct ArtcnnOutput {
-    pub(crate) texture: wgpu::Texture,
-    pub(crate) size: [usize; 2],
+pub struct ArtcnnOutput {
+    pub texture: wgpu::Texture,
+    pub size: [usize; 2],
 }
 
-pub(crate) struct ArtcnnWorkspace {
-    pub(crate) variant: ArtcnnVariant,
-    pub(crate) source_size: [usize; 2],
+pub struct ArtcnnWorkspace {
+    pub variant: ArtcnnVariant,
+    pub source_size: [usize; 2],
     exact_output_size: [usize; 2],
     feature_size: [usize; 2],
     _skip: wgpu::Texture,
@@ -51,18 +51,18 @@ pub(crate) struct ArtcnnWorkspace {
     tmp_b_view: wgpu::TextureView,
     conv6_view: wgpu::TextureView,
     #[allow(dead_code)] // Used by the GUI binary; the library target does not compile app modules.
-    pub(crate) byte_size: u64,
+    pub byte_size: u64,
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct ArtcnnRenderOptions {
-    pub(crate) output_size: [usize; 2],
-    pub(crate) output_usage: wgpu::TextureUsages,
-    pub(crate) transient_limit: u64,
-    pub(crate) readback_padded_bytes_per_row: Option<u32>,
+pub struct ArtcnnRenderOptions {
+    pub output_size: [usize; 2],
+    pub output_usage: wgpu::TextureUsages,
+    pub transient_limit: u64,
+    pub readback_padded_bytes_per_row: Option<u32>,
 }
 
-pub(crate) fn exact_output_size(
+pub fn exact_output_size(
     variant: ArtcnnVariant,
     source_size: [usize; 2],
 ) -> Result<[usize; 2], String> {
@@ -83,7 +83,7 @@ pub(crate) fn exact_output_size(
 }
 
 impl Artcnn {
-    pub(crate) fn new(device: &wgpu::Device, variant: ArtcnnVariant) -> Self {
+    pub fn new(device: &wgpu::Device, variant: ArtcnnVariant) -> Self {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("suisuiview-artcnn-bind-group-layout"),
             entries: &[
@@ -134,7 +134,7 @@ impl Artcnn {
         }
     }
 
-    pub(crate) fn render_to_texture(
+    pub fn render_to_texture(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
@@ -146,7 +146,7 @@ impl Artcnn {
         self.render_to_texture_with_workspace(device, encoder, source_view, &workspace, options)
     }
 
-    pub(crate) fn create_workspace(
+    pub fn create_workspace(
         &self,
         device: &wgpu::Device,
         source_size: [usize; 2],
@@ -185,7 +185,7 @@ impl Artcnn {
         })
     }
 
-    pub(crate) fn render_to_texture_with_workspace(
+    pub fn render_to_texture_with_workspace(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,

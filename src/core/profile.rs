@@ -118,6 +118,7 @@ fn validate_override(value: &OsStr, protected: &[PathBuf]) -> Result<PathBuf, Pr
         "state.json.write.lock",
         "books",
         "books/.write.lock",
+        "plugins",
         "cache",
         "cache/bookmark-thumbnails",
     ] {

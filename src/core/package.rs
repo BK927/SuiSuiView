@@ -60,17 +60,57 @@ pub fn real_path(path: &Path) -> PathBuf {
 }
 
 fn redirected_path(path: &Path, roaming: &Path, local: &Path, family: &str) -> Option<PathBuf> {
+    let normalized = strip_verbatim_prefix(path);
+    let normalized = normalized.as_ref();
+    let roaming = strip_verbatim_prefix(roaming);
+    let local = strip_verbatim_prefix(local);
     let package = local.join("Packages").join(family);
-    if path.starts_with(&package) {
+    if strip_prefix_case_insensitive(normalized, &package).is_some() {
         return None;
     }
     let cache = package.join("LocalCache");
-    if let Ok(rest) = path.strip_prefix(roaming) {
+    if let Some(rest) = strip_prefix_case_insensitive(normalized, roaming.as_ref()) {
         return Some(cache.join("Roaming").join(rest));
     }
-    path.strip_prefix(local)
-        .ok()
+    strip_prefix_case_insensitive(normalized, local.as_ref())
         .map(|rest| cache.join("Local").join(rest))
+}
+
+/// Remove the Windows `\\?\` verbatim prefix (converting `\\?\UNC\server\share`
+/// to `\\server\share`) so prefix comparisons and Explorer hand-offs match
+/// ordinary paths.
+pub fn strip_verbatim_prefix(path: &Path) -> std::borrow::Cow<'_, Path> {
+    let Some(raw) = path.to_str() else {
+        return std::borrow::Cow::Borrowed(path);
+    };
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        return std::borrow::Cow::Owned(PathBuf::from(format!(r"\\{unc}")));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return std::borrow::Cow::Owned(PathBuf::from(rest));
+    }
+    std::borrow::Cow::Borrowed(path)
+}
+
+fn strip_prefix_case_insensitive(path: &Path, prefix: &Path) -> Option<PathBuf> {
+    let mut path_components = path.components();
+    for prefix_component in prefix.components() {
+        let path_component = path_components.next()?;
+        if !components_equal_case_insensitive(path_component, prefix_component) {
+            return None;
+        }
+    }
+    Some(path_components.as_path().to_path_buf())
+}
+
+fn components_equal_case_insensitive(
+    left: std::path::Component<'_>,
+    right: std::path::Component<'_>,
+) -> bool {
+    left.as_os_str()
+        .to_string_lossy()
+        .to_lowercase()
+        == right.as_os_str().to_string_lossy().to_lowercase()
 }
 
 fn read_family_name() -> Option<String> {
@@ -157,5 +197,36 @@ mod tests {
         assert!(store_dirs().is_none());
         let path = Path::new(r"C:\Users\guest\AppData\Roaming\SuiSuiView\data\plugins");
         assert_eq!(real_path(path), path);
+    }
+
+    #[test]
+    fn redirected_path_handles_case_differences_and_verbatim_prefixes() {
+        let roaming = Path::new(r"C:\Users\guest\AppData\Roaming");
+        let local = Path::new(r"C:\Users\guest\AppData\Local");
+
+        assert_eq!(
+            redirected_path(
+                Path::new(r"\\?\c:\users\guest\appdata\roaming\SuiSuiView\data\plugins"),
+                roaming,
+                local,
+                FAMILY
+            ),
+            Some(local.join(
+                r"Packages\BK927.SuiSuiView_1a2b3c4d5e6f7\LocalCache\Roaming\SuiSuiView\data\plugins"
+            ))
+        );
+        assert_eq!(
+            redirected_path(
+                Path::new(r"\\?\C:\USERS\GUEST\APPDATA\LOCAL\Packages\BK927.SuiSuiView_1a2b3c4d5e6f7\LocalState\data\state.json"),
+                roaming,
+                local,
+                FAMILY
+            ),
+            None
+        );
+        assert_eq!(
+            super::strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\book.cbz")),
+            Path::new(r"\\server\share\book.cbz")
+        );
     }
 }

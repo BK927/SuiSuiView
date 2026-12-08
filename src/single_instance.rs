@@ -13,11 +13,18 @@ struct ListenerWake {
 
 impl ListenerWake {
     fn set_callback(&self, callback: WakeCallback) {
-        *self.callback.lock().unwrap() = Some(callback);
+        *self
+            .callback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(callback);
     }
 
     fn notify(&self) {
-        let callback = self.callback.lock().unwrap().clone();
+        let callback = self
+            .callback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         if let Some(callback) = callback {
             callback();
         }
@@ -91,7 +98,11 @@ pub(crate) struct IpcRequest {
 }
 
 pub(crate) fn pipe_name_for_key(key: &str) -> String {
-    let hash = blake3::hash(key.as_bytes()).to_hex().to_string();
+    #[cfg(target_os = "windows")]
+    let normalized = key.to_lowercase();
+    #[cfg(not(target_os = "windows"))]
+    let normalized = key;
+    let hash = blake3::hash(normalized.as_bytes()).to_hex().to_string();
     format!(r"\\.\pipe\SuiSuiView-{}", &hash[..16])
 }
 
@@ -199,7 +210,8 @@ mod windows_pipe {
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW,
-        PIPE_READMODE_MESSAGE, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE,
+        PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
 
     const PIPE_BUFFER_SIZE: u32 = 64 * 1024;
@@ -257,7 +269,10 @@ mod windows_pipe {
             CreateNamedPipeW(
                 pipe_name.as_ptr(),
                 PIPE_ACCESS_INBOUND,
-                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                PIPE_TYPE_MESSAGE
+                    | PIPE_READMODE_MESSAGE
+                    | PIPE_WAIT
+                    | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
                 PIPE_BUFFER_SIZE,
                 PIPE_BUFFER_SIZE,

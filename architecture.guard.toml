@@ -155,9 +155,9 @@ kind = "legacy-large"
 baseline_lines = 473
 growth_warn_lines = 80
 growth_fail_lines = 160
-purpose = "Custom winit host root: event loop, reactive control flow, and DPI defense wiring; the Glow/WGPU stage handlers and title-sync live in glow_stage.rs, wgpu_stage.rs, and title_sync.rs."
+purpose = "Custom winit host root: event loop, reactive control flow, and DPI defense wiring; the Glow/WGPU stage handlers live in glow_stage.rs and wgpu_stage.rs."
 remediation = [
-  "Keep new stage-specific code in the matching submodule (glow_stage.rs, wgpu_stage.rs, or title_sync.rs) rather than the host root."
+  "Keep new stage-specific code in the matching submodule (glow_stage.rs or wgpu_stage.rs) rather than the host root."
 ]
 
 [[files]]

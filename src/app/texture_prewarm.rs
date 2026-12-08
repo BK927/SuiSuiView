@@ -143,15 +143,21 @@ impl SuiSuiViewApp {
         }
         // egui textures are always RGBA regardless of how the page retained its pixels, so budget
         // against the RGBA footprint (a luma page's `byte_size` is only a quarter of that).
-        let texture_byte_size = page
-            .display_width
-            .saturating_mul(page.display_height)
+        let max_side = ctx.input(|input| input.max_texture_side);
+        let upload_size = crate::core::worker::fit_size_within_limit(page.image_size(), max_side);
+        let texture_byte_size = upload_size[0]
+            .saturating_mul(upload_size[1])
             .saturating_mul(BYTES_PER_RGBA_PIXEL);
         if !self.texture_cache_has_room_for(texture_byte_size) {
             return false;
         }
 
-        let image = Arc::new(page.color_image());
+        let image = Arc::new(crate::core::worker::color_image_within_texture_limit(
+            &page.pixels,
+            page.image_size(),
+            max_side,
+            self.settings.expert_downscale.cpu.filter(),
+        ));
         self.decoded_pages.promote(&best_key);
         let byte_size = texture_byte_size;
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]

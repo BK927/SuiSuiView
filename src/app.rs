@@ -91,8 +91,10 @@ pub(in crate::app) use glow_scale::{GlowScaleState, KernelChoice};
 pub(crate) use opening::{start_startup_open_loader, StartupOpen};
 pub(in crate::app) use opening::{LoaderEvent, OpenOrigin};
 
-pub(crate) fn restart_current_process_into_glow() -> Result<(), String> {
-    platform::restart_current_process_into_glow()
+pub(crate) fn restart_current_process_into_glow(
+    reopen_path: Option<&Path>,
+) -> Result<(), String> {
+    platform::restart_current_process_into_glow(reopen_path)
 }
 pub(in crate::app) use refresh::{RefreshOutcome, RefreshTicket};
 #[cfg(test)]
@@ -774,12 +776,15 @@ impl SuiSuiViewApp {
         self.source_task.cancel();
         self.loader_generation = self.loader_generation.wrapping_add(1);
         self.loader_pending = false;
+        self.refresh_inflight = None;
         self.bookmark_rows.clear();
+        self.pending_bookmark_jump = None;
         self.source = None;
         self.book_id = None;
         self.open_origin = None;
         self.opened_path = None;
         self.current_page = 0;
+        self.smart_spread_phase = 0;
         self.pan = Vec2::ZERO;
         self.manual_zoom = 1.0;
         self.effects = self.settings.view_adjustments.effects(Default::default());
@@ -801,6 +806,7 @@ impl SuiSuiViewApp {
         self.strip_edge_overscroll_at = None;
         self.strip_scroll_pending_px = 0.0;
         self.strip_flick_pending_px = 0.0;
+        self.paged_fit_mode_before_strip = None;
         self.strip_panel_gutters.clear();
         if let Some(thumbnails) = self.bookmark_thumbnails.as_mut() {
             thumbnails.clear();
@@ -812,6 +818,7 @@ impl SuiSuiViewApp {
             self.open_to_first_visible_trace = None;
         }
         self.transition = None;
+        self.clear_pending_page_turns();
         self.clear_pending_sibling_book_turns();
         self.sibling_book_visual_pending = false;
         self.sibling_book_wgpu_present_wait = None;
@@ -2218,7 +2225,7 @@ mod tests {
 
     fn dummy_page(target_long_edge: u32) -> Arc<PreparedPage> {
         Arc::new(PreparedPage {
-            pixels: PagePixels::Rgba(Arc::<[u8]>::from([255, 255, 255, 255])),
+            pixels: PagePixels::Rgba(Arc::new(vec![255, 255, 255, 255])),
             original_width: 1,
             original_height: 1,
             display_width: 1,

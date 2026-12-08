@@ -1,8 +1,8 @@
-pub(crate) mod buffers;
+pub mod buffers;
 mod executor;
-pub(crate) mod kernel;
-pub(crate) mod model_validation;
-pub(crate) mod tiled;
+pub mod kernel;
+pub mod model_validation;
+pub mod tiled;
 mod validation;
 
 use self::executor::SpanGpuExecutor;

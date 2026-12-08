@@ -243,7 +243,7 @@ pub(in crate::core::worker) fn sampled_index_map(out_len: usize, source_len: usi
 }
 
 pub(in crate::core::worker) fn prepared_page_from_rgba(
-    raw: Vec<u8>,
+    mut raw: Vec<u8>,
     original_width: u32,
     original_height: u32,
     display_width: u32,
@@ -251,7 +251,8 @@ pub(in crate::core::worker) fn prepared_page_from_rgba(
     target_long_edge: u32,
     decode_backend: DecodeBackend,
 ) -> Result<PreparedPage, String> {
-    let rgba = Arc::<[u8]>::from(raw.into_boxed_slice());
+    raw.shrink_to_fit();
+    let rgba = Arc::new(raw);
     prepared_page_from_pixels(
         PagePixels::Rgba(rgba),
         original_width,
@@ -267,7 +268,7 @@ pub(in crate::core::worker) fn prepared_page_from_rgba(
 /// Callers must only reach this for content the decoder reported as grayscale with no separate
 /// alpha and no color-management transform in play; VRAM still uploads RGBA via a transient expand.
 pub(in crate::core::worker) fn prepared_page_from_luma(
-    raw: Vec<u8>,
+    mut raw: Vec<u8>,
     original_width: u32,
     original_height: u32,
     display_width: u32,
@@ -275,7 +276,8 @@ pub(in crate::core::worker) fn prepared_page_from_luma(
     target_long_edge: u32,
     decode_backend: DecodeBackend,
 ) -> Result<PreparedPage, String> {
-    let luma = Arc::<[u8]>::from(raw.into_boxed_slice());
+    raw.shrink_to_fit();
+    let luma = Arc::new(raw);
     prepared_page_from_pixels(
         PagePixels::Luma(luma),
         original_width,

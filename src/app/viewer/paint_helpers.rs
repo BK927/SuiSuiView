@@ -41,7 +41,11 @@ impl SuiSuiViewApp {
         tint: Color32,
     ) -> bool {
         let target_size = rect_target_size(request.rect, ctx.pixels_per_point());
+        let max_side = ctx.input(|input| input.max_texture_side);
+        let exceeds_texture_limit =
+            max_side > 0 && (request.image_size[0] > max_side || request.image_size[1] > max_side);
         if force_texture_fallback
+            || exceeds_texture_limit
             || !gpu_visual_needs_wgsl(
                 request.image_size,
                 target_size,
@@ -94,10 +98,25 @@ impl SuiSuiViewApp {
             return texture;
         }
 
-        // egui textures are RGBA. Build the ColorImage directly from whatever the page retained
-        // (luma builds gray Color32s with no intermediate RGBA Vec) and account the RGBA footprint.
-        let image = Arc::new(pixels.to_color_image(image_size));
-        let texture_byte_size = image_size
+        // egui textures are RGBA. Downscale proportionally only when a page
+        // exceeds the device's 2D texture limit (e.g. tall webtoon strips), so
+        // oversized pages stay visible instead of painting blank; then apply
+        // CPU effects when non-identity so fallback draws never cache
+        // uncorrected pixels under an effects key.
+        let max_side = ctx.input(|input| input.max_texture_side);
+        let base_image = crate::core::worker::color_image_within_texture_limit(
+            pixels,
+            image_size,
+            max_side,
+            self.settings.expert_downscale.cpu.filter(),
+        );
+        let image = if effects == ViewEffects::default() {
+            base_image
+        } else {
+            crate::core::effects::apply_effects_to_image(&base_image, effects)
+        };
+        let texture_byte_size = image
+            .size
             .iter()
             .copied()
             .product::<usize>()
@@ -107,7 +126,7 @@ impl SuiSuiViewApp {
                 "page-{}-{}-{:?}",
                 source_key.page.page_id.0, source_key.page.target_long_edge, effects
             ),
-            ImageData::Color(image),
+            ImageData::Color(Arc::new(image)),
             texture_options_for_sampling(texture_key.sampling),
         );
         if request_present_repaint {

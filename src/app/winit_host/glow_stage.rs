@@ -1,5 +1,4 @@
 use super::glow_window::{create_gl_display, startup_placement, GlutinWindowContext};
-use super::title_sync::{schedule_process_visible_window_title, sync_visible_window_title};
 use super::SuiSuiViewApp;
 use super::{elapsed_ms, injected_failure, HostFailureStage, Stage, WinitHostApp};
 use crate::app::runtime::{AppRuntime, StartupReveal};
@@ -98,22 +97,6 @@ impl WinitHostApp {
         if self.metrics.first_glow_present_ms.is_none() {
             self.metrics.first_glow_present_ms = Some(now_ms);
             gl_window.reveal_after_first_frame(self.startup_placement);
-        }
-        // egui_glow applies Title viewport commands itself, so detect changes from
-        // the winit side. A change re-schedules the timed re-assert with the new
-        // title (killing the pending one, which would clobber it back — the book
-        // title used to vanish ~900ms after a fresh open until the next input).
-        let title = gl_window.window().title();
-        let title = if title.is_empty() {
-            "SuiSuiView".to_owned()
-        } else {
-            title
-        };
-        if self.glow_synced_title.as_ref() != Some(&title) {
-            self.glow_synced_title = Some(title.clone());
-            schedule_process_visible_window_title(title);
-        } else {
-            sync_visible_window_title(gl_window.window());
         }
 
         // The Glow host is reactive: the next redraw is scheduled by egui's

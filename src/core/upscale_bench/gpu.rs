@@ -33,7 +33,7 @@ struct UpscaleParams {
     method: [u32; 4],
 }
 
-pub(crate) struct GpuUpscaleBench {
+pub struct GpuUpscaleBench {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
@@ -49,7 +49,7 @@ pub(crate) struct GpuUpscaleBench {
 
 /// Sentinel `slot` marking the chain's visible 2x output rather than one of the
 /// numbered intermediates.
-pub(crate) const FINAL_OUTPUT_SLOT: usize = usize::MAX;
+pub const FINAL_OUTPUT_SLOT: usize = usize::MAX;
 
 /// Read a whole texture back to RGBA bytes, unpadding the copy rows. Diagnostic
 /// path only: it stalls the GPU.
@@ -123,19 +123,19 @@ fn read_texture_bytes(
 /// convolution chain fails — saturation at either rail, a collapse to a constant,
 /// or a dead (all-zero) plane — without moving whole images around.
 #[derive(Debug, Clone, Copy, serde::Serialize)]
-pub(crate) struct ByteStats {
-    pub(crate) mean: f64,
-    pub(crate) std_dev: f64,
-    pub(crate) min: u8,
-    pub(crate) max: u8,
+pub struct ByteStats {
+    pub mean: f64,
+    pub std_dev: f64,
+    pub min: u8,
+    pub max: u8,
     /// Fraction of bytes at exactly 0 and exactly 255. A healthy activation map
     /// keeps both small; a broken one pins to a rail.
-    pub(crate) zero_ratio: f64,
-    pub(crate) saturated_ratio: f64,
+    pub zero_ratio: f64,
+    pub saturated_ratio: f64,
 }
 
 impl ByteStats {
-    pub(crate) fn of(bytes: &[u8]) -> Self {
+    pub fn of(bytes: &[u8]) -> Self {
         if bytes.is_empty() {
             return Self {
                 mean: 0.0,
@@ -179,15 +179,15 @@ impl ByteStats {
 
 /// One intermediate texture as it stood right after the pass that wrote it.
 #[derive(Debug, Clone, Copy, serde::Serialize)]
-pub(crate) struct CunnyStageSample {
-    pub(crate) pass: usize,
-    pub(crate) slot: usize,
-    pub(crate) stats: ByteStats,
+pub struct CunnyStageSample {
+    pub pass: usize,
+    pub slot: usize,
+    pub stats: ByteStats,
 }
 
-pub(crate) struct GpuUpscaleOutput {
-    pub(crate) image: ColorImage,
-    pub(crate) elapsed: Duration,
+pub struct GpuUpscaleOutput {
+    pub image: ColorImage,
+    pub elapsed: Duration,
 }
 
 /// Which sub-benches a constructor should compile. `All` reproduces the historical
@@ -236,7 +236,7 @@ impl MethodFilter<'_> {
 }
 
 impl GpuUpscaleBench {
-    pub(crate) fn new_for_method(method: Option<WgpuUpscaleMethod>) -> Result<Self, String> {
+    pub fn new_for_method(method: Option<WgpuUpscaleMethod>) -> Result<Self, String> {
         match method {
             Some(method) => Self::new_for_methods(std::slice::from_ref(&method)),
             None => pollster::block_on(Self::new_async(MethodFilter::All)),
@@ -245,7 +245,7 @@ impl GpuUpscaleBench {
 
     /// Build one device/queue and compile the base pipeline plus only the sub-benches any
     /// of `methods` needs. Used by the per-book upscale probe, which passes a two-method set.
-    pub(crate) fn new_for_methods(methods: &[WgpuUpscaleMethod]) -> Result<Self, String> {
+    pub fn new_for_methods(methods: &[WgpuUpscaleMethod]) -> Result<Self, String> {
         pollster::block_on(Self::new_async(MethodFilter::Only(methods)))
     }
 
@@ -392,7 +392,7 @@ impl GpuUpscaleBench {
     /// [`cunny::CunnyBench::stage_stats`]). Only the CuNNy family is chained
     /// deeply enough for this to say anything, so other methods are rejected
     /// rather than silently returning an empty run.
-    pub(crate) fn cunny_stage_stats(
+    pub fn cunny_stage_stats(
         &self,
         method: WgpuUpscaleMethod,
         image: &ColorImage,
@@ -409,7 +409,7 @@ impl GpuUpscaleBench {
             .stage_stats(method, &self.device, &self.queue, image)
     }
 
-    pub(crate) fn apply(
+    pub fn apply(
         &self,
         image: &ColorImage,
         output_size: [usize; 2],

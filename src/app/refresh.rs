@@ -13,7 +13,7 @@ pub(in crate::app) struct RefreshTicket {
 
 pub(in crate::app) struct RefreshOutcome {
     pub(in crate::app) ticket: RefreshTicket,
-    pub(in crate::app) result: Result<SharedSource, SourceError>,
+    pub(in crate::app) result: Option<Result<SharedSource, SourceError>>,
 }
 
 /// True when `ticket` still describes the book the app currently has open, so a
@@ -121,10 +121,13 @@ impl SuiSuiViewApp {
         let spawned = thread::Builder::new()
             .name("suisuiview-folder-refresh".to_owned())
             .spawn(move || {
-                // A non-refreshable source kind returns None; send nothing.
-                let Some(result) = old_source.refresh_snapshot() else {
-                    return;
-                };
+                // Always send an outcome (even on None or a panic) so
+                // `refresh_inflight` is never permanently stuck.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    old_source.refresh_snapshot()
+                }))
+                .ok()
+                .flatten();
                 let _ = tx.send(RefreshOutcome { ticket, result });
                 ctx.request_repaint();
             });
@@ -152,7 +155,10 @@ impl SuiSuiViewApp {
             }
             // Consuming a matching ticket: this rebuild is no longer in flight.
             self.refresh_inflight = None;
-            match outcome.result {
+            let Some(result) = outcome.result else {
+                continue;
+            };
+            match result {
                 Ok(new_source) => self.apply_refreshed_source(new_source),
                 Err(SourceError::NoPages(_)) => {
                     self.clear_local_book_state(self.i18n().text("status.folder_emptied"));

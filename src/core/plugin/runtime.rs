@@ -15,6 +15,7 @@ use crate::core::i18n::{Language, ResolvedLanguage};
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 /// A catalog of an enabled plugin, as the catalog panel lists it.
@@ -51,6 +52,12 @@ static CURRENT: RwLock<Option<Arc<PluginRuntime>>> = RwLock::new(None);
 /// Serializes successor computation and installation, so a background rescan
 /// and a settings change never build on the same predecessor. Held briefly.
 static TRANSITION: Mutex<()> = Mutex::new(());
+/// Serializes background per-plugin settings writes and the follow-up rescan so
+/// rapid edits never race or publish an older snapshot last.
+static SETTINGS_SAVE_LOCK: Mutex<()> = Mutex::new(());
+/// Set by `shutdown_current` so an in-flight background rescan cannot install a
+/// fresh runtime after app exit has already begun.
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
 /// The installed runtime, if any. Never blocks on I/O.
 pub fn current() -> Option<Arc<PluginRuntime>> {
@@ -62,6 +69,9 @@ pub fn current() -> Option<Arc<PluginRuntime>> {
 
 /// Install `runtime` and return the previous one.
 pub fn replace(runtime: Option<Arc<PluginRuntime>>) -> Option<Arc<PluginRuntime>> {
+    if runtime.is_some() {
+        SHUTDOWN.store(false, Ordering::Release);
+    }
     std::mem::replace(
         &mut *CURRENT.write().unwrap_or_else(PoisonError::into_inner),
         runtime,
@@ -71,6 +81,7 @@ pub fn replace(runtime: Option<Arc<PluginRuntime>>) -> Option<Arc<PluginRuntime>
 /// Startup install. With no plugin enabled the plugins directory is not even
 /// read; the settings section scans it on demand.
 pub fn install_at_startup(enabled: &[String], language: Language) {
+    SHUTDOWN.store(false, Ordering::Release);
     let runtime = if enabled.is_empty() {
         PluginRuntime::unscanned(language)
     } else {
@@ -82,8 +93,12 @@ pub fn install_at_startup(enabled: &[String], language: Language) {
 /// Stop every host of the installed runtime (app exit). Blocks for up to the
 /// shutdown grace per running plugin; call it after the window is gone.
 pub fn shutdown_current() {
-    let _transition = lock(&TRANSITION);
-    if let Some(runtime) = replace(None) {
+    let runtime = {
+        let _transition = lock(&TRANSITION);
+        SHUTDOWN.store(true, Ordering::Release);
+        replace(None)
+    };
+    if let Some(runtime) = runtime {
         runtime.shutdown();
     }
 }
@@ -128,6 +143,7 @@ pub fn save_settings_in_background(
     let _ = std::thread::Builder::new()
         .name("suisuiview-plugin-settings".to_owned())
         .spawn(move || {
+            let _save_guard = lock(&SETTINGS_SAVE_LOCK);
             let plugin = current().and_then(|runtime| runtime.plugin(&plugin_id).cloned());
             let result = match plugin {
                 Some(plugin) => super::settings::save(
@@ -148,11 +164,17 @@ pub fn save_settings_in_background(
 
 /// Blocking rescan and install; retired hosts are shut down before returning.
 fn rescan_now() {
+    if SHUTDOWN.load(Ordering::Acquire) {
+        return;
+    }
     let registry = default_plugins_dir()
         .map(|dir| PluginRegistry::scan(&dir))
         .unwrap_or_default();
     let retired = {
         let _transition = lock(&TRANSITION);
+        if SHUTDOWN.load(Ordering::Acquire) {
+            return;
+        }
         let (next, retired) = match current() {
             Some(current) => {
                 current.successor(Some(registry), current.enabled.clone(), current.language)
@@ -190,6 +212,10 @@ pub struct PluginRuntime {
     language: Language,
     locale: &'static str,
     hosts: Mutex<HashMap<String, Arc<PluginHost>>>,
+    /// Set under `hosts` when this runtime has been superseded or shut down,
+    /// preventing stale `Arc<PluginRuntime>` holders from lazily spawning a new
+    /// host after the plugin was disabled.
+    retired: AtomicBool,
 }
 
 impl PluginRuntime {
@@ -216,6 +242,7 @@ impl PluginRuntime {
             language,
             locale: locale_tag(language),
             hosts: Mutex::new(HashMap::new()),
+            retired: AtomicBool::new(false),
         }
     }
 
@@ -231,7 +258,9 @@ impl PluginRuntime {
         let registry = registry.or_else(|| self.registry.clone());
         let next = Self::with_registry(registry, enabled, language);
         let mut retired = Vec::new();
-        for (id, host) in lock(&self.hosts).drain() {
+        let mut hosts = lock(&self.hosts);
+        self.retired.store(true, Ordering::Release);
+        for (id, host) in hosts.drain() {
             let unchanged = self
                 .plugin(&id)
                 .is_some_and(|before| next.plugin(&id).is_some_and(|after| after == before));
@@ -316,11 +345,14 @@ impl PluginRuntime {
     /// values read at scan time; no I/O. The process starts on the first
     /// request.
     pub fn host(&self, plugin_id: &str) -> Option<Arc<PluginHost>> {
-        if !self.is_enabled(plugin_id) {
+        if !self.is_enabled(plugin_id) || self.retired.load(Ordering::Acquire) {
             return None;
         }
         let plugin = self.plugin(plugin_id)?;
         let mut hosts = lock(&self.hosts);
+        if self.retired.load(Ordering::Acquire) {
+            return None;
+        }
         let host = hosts.entry(plugin_id.to_owned()).or_insert_with(|| {
             let params =
                 InitializeParams::new(self.locale, image_media_types(), plugin.settings.clone());
@@ -338,16 +370,18 @@ impl PluginRuntime {
         lock(&self.hosts).get(plugin_id).cloned()
     }
 
-    /// Tests: serve `plugin_id` from a host built around a fake plugin. Only
-    /// the app's catalog tests (binary crate) call it.
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub(crate) fn insert_host(&self, plugin_id: &str, host: Arc<PluginHost>) {
+    /// Test hook: serve `plugin_id` from a host built around a fake plugin.
+    #[doc(hidden)]
+    pub fn insert_host(&self, plugin_id: &str, host: Arc<PluginHost>) {
         lock(&self.hosts).insert(plugin_id.to_owned(), host);
     }
 
     pub fn shutdown(&self) {
-        let hosts: Vec<_> = lock(&self.hosts).drain().map(|(_, host)| host).collect();
+        let hosts: Vec<_> = {
+            let mut hosts = lock(&self.hosts);
+            self.retired.store(true, Ordering::Release);
+            hosts.drain().map(|(_, host)| host).collect()
+        };
         for host in hosts {
             host.shutdown();
         }

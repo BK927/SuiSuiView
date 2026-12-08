@@ -231,3 +231,17 @@ fn advertised_media_types_are_decodable_formats() {
         );
     }
 }
+
+#[test]
+fn a_retired_runtime_refuses_to_spawn_new_hosts() {
+    let (root, registry) = fixture("runtime-retired-host");
+    let first =
+        PluginRuntime::with_registry(Some(registry), enabled(&["synth", "other"]), Language::EnUs);
+    let (_second, _retired) = first.successor(None, enabled(&["synth"]), Language::EnUs);
+
+    // Even if a worker still holds an Arc to the superseded runtime, calling
+    // `host` must not lazily create a host for a disabled plugin.
+    assert!(first.host("other").is_none());
+    assert!(first.host("synth").is_none());
+    let _ = fs::remove_dir_all(&root);
+}

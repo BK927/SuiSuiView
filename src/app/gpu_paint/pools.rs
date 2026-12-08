@@ -1,14 +1,15 @@
+pub(super) use super::keys::{
+    downscale_intermediate_texture_key, easu_cache_plan, mipmap_intermediate_texture_key,
+    source_texture_content_key,
+};
 use super::{
-    GpuDisplayRect, GpuPaintResources, GpuPaintSourceKey, GPU_DRAW_STATE_BYTES_LIVE,
+    GpuPaintResources, GpuPaintSourceKey, GPU_DRAW_STATE_BYTES_LIVE,
     GPU_INTERMEDIATE_TEXTURE_BYTES_LIVE, GPU_SOURCE_TEXTURE_BYTES_LIVE,
 };
-use crate::core::effects::ViewEffects;
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use crate::core::perf_trace::{self, PerfField};
-use crate::core::state::{WgpuDownscaleMethod, WgpuUpscaleMethod};
 use crate::core::worker::PagePixels;
 use std::borrow::Cow;
-use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -59,6 +60,11 @@ pub(super) struct GpuIntermediateTexture {
     /// the (identical, key-determined) passes. A fresh allocation after LRU eviction starts `false`,
     /// so an evicted-and-recreated texture is naturally re-rendered.
     pub(super) rendered: AtomicBool,
+    /// Content signature last rendered into this texture. For content-keyed
+    /// entries this equals `content_key`; for slot-reused viewport EASU
+    /// textures it tracks which scroll offset/effects are currently stored so
+    /// scrolling reuses the texture allocation instead of allocating each frame.
+    pub(super) rendered_signature: AtomicU64,
     /// egui pass number that last created or reused this texture; entries from
     /// the CURRENT pass are never pruned (see `prune_intermediate_textures`).
     pub(super) last_used_pass: AtomicU64,
@@ -248,6 +254,7 @@ impl GpuPaintResources {
                 content_key: key,
                 byte_size,
                 rendered: AtomicBool::new(false),
+                rendered_signature: AtomicU64::new(0),
                 last_used_pass: AtomicU64::new(self.current_pass),
             }),
         ) {
@@ -304,6 +311,7 @@ impl GpuPaintResources {
                 content_key: key,
                 byte_size,
                 rendered: AtomicBool::new(false),
+                rendered_signature: AtomicU64::new(0),
                 last_used_pass: AtomicU64::new(self.current_pass),
             }),
         ) {
@@ -440,7 +448,8 @@ impl GpuPaintResources {
     }
 
     pub(super) fn prune_source_textures(&mut self) {
-        while self.source_texture_bytes > self.source_texture_budget_bytes
+        while (self.source_texture_bytes > self.source_texture_budget_bytes
+            || self.source_textures.len() > super::GPU_SOURCE_TEXTURE_CACHE_LIMIT)
             && self.source_textures.len() > 1
         {
             // Same current-pass shield as the intermediate/draw-state pools: a
@@ -518,7 +527,8 @@ impl GpuPaintResources {
     }
 
     pub(super) fn prune_intermediate_textures(&mut self) {
-        while self.intermediate_texture_bytes > self.intermediate_texture_budget_bytes
+        while (self.intermediate_texture_bytes > self.intermediate_texture_budget_bytes
+            || self.intermediate_textures.len() > super::GPU_INTERMEDIATE_TEXTURE_CACHE_LIMIT)
             && self.intermediate_textures.len() > 1
         {
             // Entries the CURRENT egui pass created or reused must survive it: a
@@ -546,7 +556,8 @@ impl GpuPaintResources {
     }
 
     pub(super) fn prune_draw_states(&mut self) {
-        while self.draw_state_intermediate_bytes > self.intermediate_texture_budget_bytes
+        while (self.draw_state_intermediate_bytes > self.intermediate_texture_budget_bytes
+            || self.draw_bind_groups.len() > super::GPU_DRAW_BIND_GROUP_CACHE_LIMIT)
             && self.draw_bind_groups.len() > 1
         {
             // Same current-pass shield as `prune_intermediate_textures`: the
@@ -572,7 +583,7 @@ impl GpuPaintResources {
 
 pub(super) fn source_upload_bytes(pixels: &PagePixels, size: [usize; 2]) -> Cow<'_, [u8]> {
     match pixels {
-        PagePixels::Rgba(bytes) => Cow::Borrowed(bytes.as_ref()),
+        PagePixels::Rgba(bytes) => Cow::Borrowed(bytes.as_slice()),
         PagePixels::Luma(_) => Cow::Owned(pixels.to_rgba_vec(size[0], size[1])),
     }
 }
@@ -593,94 +604,6 @@ fn record_gpu_texture_upload_stage(
             PerfField::Usize("height", height),
         ],
     );
-}
-
-pub(super) fn intermediate_texture_key(
-    source_key: GpuPaintSourceKey,
-    source_size: [usize; 2],
-    output_size: [usize; 2],
-    effects: ViewEffects,
-    wgpu_upscale_method: WgpuUpscaleMethod,
-    display_rect: GpuDisplayRect,
-    deband: crate::core::deband::ResolvedDeband,
-) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    // EASU renders from the (possibly debanded) source bind group; key on it.
-    deband.hash(&mut hasher);
-    source_key.hash(&mut hasher);
-    source_size.hash(&mut hasher);
-    output_size.hash(&mut hasher);
-    effects.hash(&mut hasher);
-    wgpu_upscale_method.token().hash(&mut hasher);
-    display_rect.visible_size.hash(&mut hasher);
-    display_rect.sample_offset.hash(&mut hasher);
-    display_rect.full_size.hash(&mut hasher);
-    hasher.finish()
-}
-
-pub(super) fn source_texture_content_key(
-    source_key: GpuPaintSourceKey,
-    source_size: [usize; 2],
-    output_size: [usize; 2],
-    effects: ViewEffects,
-    deband: crate::core::deband::ResolvedDeband,
-) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    "source_texture_content".hash(&mut hasher);
-    source_key.hash(&mut hasher);
-    source_size.hash(&mut hasher);
-    output_size.hash(&mut hasher);
-    effects.hash(&mut hasher);
-    // The debanded pre-pass changes the pixels every downstream stage renders
-    // from, so the content roots must separate per strength — otherwise a
-    // strength change keeps serving stale rendered=true chain intermediates
-    // until LRU eviction.
-    deband.hash(&mut hasher);
-    hasher.finish()
-}
-
-// established key surface; the linear flag pushed it to 8 args
-#[allow(clippy::too_many_arguments)]
-pub(super) fn downscale_intermediate_texture_key(
-    namespace: &'static str,
-    content_key: u64,
-    downscaler: WgpuDownscaleMethod,
-    effects: ViewEffects,
-    linear_downscale: bool,
-    stage_size: [u32; 2],
-    current_size: [usize; 2],
-    stage_index: u32,
-) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    namespace.hash(&mut hasher);
-    content_key.hash(&mut hasher);
-    downscaler.token().hash(&mut hasher);
-    // The first pyramid stage bakes `effects` into its output, and every later stage inherits that
-    // through its input. `content_key` only carries `effects` on the direct-from-source path; on the
-    // post-realtime-SR path it does not, so hash `effects` here to keep the key content-complete
-    // (harmless redundancy on the source path — it only splits cache entries).
-    effects.hash(&mut hasher);
-    // Linear-light changes every downscale stage's pixels; keying on it lets a
-    // live settings toggle re-render instead of serving the other mode's
-    // rendered=true intermediates until LRU eviction (the V10 stale-key lesson).
-    linear_downscale.hash(&mut hasher);
-    stage_size.hash(&mut hasher);
-    current_size.hash(&mut hasher);
-    stage_index.hash(&mut hasher);
-    hasher.finish()
-}
-
-// NOTE: deliberately NOT keyed on linear-downscale — the hardware-mipmap chain
-// blends in hardware trilinear sampling and stays gamma regardless of the flag
-// (see the V13 deviation note in gpu_effect.wgsl), so its pixels are flag-free.
-pub(super) fn mipmap_intermediate_texture_key(content_key: u64, effects: ViewEffects) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    "hardware_mipmap_linear".hash(&mut hasher);
-    content_key.hash(&mut hasher);
-    // Mip 0 bakes `effects` into the chain; `content_key` omits `effects` on the post-realtime-SR
-    // path, so hash it here to keep the key content-complete.
-    effects.hash(&mut hasher);
-    hasher.finish()
 }
 
 pub(super) fn mip_level_count(size: [usize; 2]) -> u32 {
@@ -736,6 +659,11 @@ const INTERMEDIATE_BYTES_PER_PIXEL: usize = 8;
 pub(super) fn fits_texture_limit(device: &wgpu::Device, size: [usize; 2]) -> bool {
     let max_side = device.limits().max_texture_dimension_2d as usize;
     size.iter().all(|&side| side <= max_side)
+}
+
+pub(super) fn fits_u32_texture_limit(device: &wgpu::Device, size: [u32; 2]) -> bool {
+    let max_side = device.limits().max_texture_dimension_2d;
+    size[0] > 0 && size[1] > 0 && size[0] <= max_side && size[1] <= max_side
 }
 
 pub(super) fn texture_byte_size(size: [u32; 2], mip_levels: u32) -> usize {

@@ -30,7 +30,7 @@ struct SpanParams {
     _pad2: f32,
 }
 
-pub(crate) struct SpanGpuKernel {
+pub struct SpanGpuKernel {
     device: wgpu::Device,
     bind_group_layout: wgpu::BindGroupLayout,
     mean_shift_pipeline: wgpu::ComputePipeline,
@@ -41,7 +41,7 @@ pub(crate) struct SpanGpuKernel {
     dummy: GpuBuffer,
 }
 
-pub(crate) struct SpanGpuWorkspace {
+pub struct SpanGpuWorkspace {
     pub(super) input: GpuBuffer,
     pub(super) shifted: GpuBuffer,
     pub(super) out_feature: GpuBuffer,
@@ -59,12 +59,12 @@ pub(crate) struct SpanGpuWorkspace {
     pub(super) output: GpuBuffer,
 }
 
-pub(crate) struct SpanGpuGraphPlan {
+pub struct SpanGpuGraphPlan {
     steps: Vec<SpanGpuGraphStep>,
 }
 
 impl SpanGpuGraphPlan {
-    pub(crate) fn step_count(&self) -> usize {
+    pub fn step_count(&self) -> usize {
         self.steps.len()
     }
 }
@@ -97,7 +97,7 @@ enum SpanPipeline {
 }
 
 impl SpanGpuKernel {
-    pub(crate) fn new(device: wgpu::Device) -> Self {
+    pub fn new(device: wgpu::Device) -> Self {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("suisuiview-sr-lab-span-bind-group-layout"),
             entries: &[
@@ -150,7 +150,7 @@ impl SpanGpuKernel {
         }
     }
 
-    pub(crate) fn create_workspace(
+    pub fn create_workspace(
         &self,
         manifest: &SrLabManifest,
         input: &FeatureMap,
@@ -237,7 +237,7 @@ impl SpanGpuKernel {
         })
     }
 
-    pub(crate) fn encode_workspace(
+    pub fn encode_workspace(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         manifest: &SrLabManifest,
@@ -254,7 +254,7 @@ impl SpanGpuKernel {
     }
 
     /// Encodes a workspace whose manifest, model, and buffer shapes were already validated.
-    pub(crate) fn encode_prevalidated_workspace(
+    pub fn encode_prevalidated_workspace(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         manifest: &SrLabManifest,
@@ -266,7 +266,7 @@ impl SpanGpuKernel {
         Ok(())
     }
 
-    pub(crate) fn create_prevalidated_graph_plan(
+    pub fn create_prevalidated_graph_plan(
         &self,
         manifest: &SrLabManifest,
         model: &SpanGpuModel,
@@ -399,7 +399,7 @@ impl SpanGpuKernel {
         Ok(SpanGpuGraphPlan { steps })
     }
 
-    pub(crate) fn encode_graph_plan(
+    pub fn encode_graph_plan(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         graph_plan: &SpanGpuGraphPlan,
@@ -409,7 +409,7 @@ impl SpanGpuKernel {
 
     /// Encode a bounded, dependency-ordered range on a worker. A caller must
     /// complete the preceding submission before advancing this cursor.
-    pub(crate) fn encode_graph_plan_range(
+    pub fn encode_graph_plan_range(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         graph_plan: &SpanGpuGraphPlan,
@@ -438,7 +438,7 @@ impl SpanGpuKernel {
         end
     }
 
-    pub(crate) fn encode_graph_plan_with_hooks(
+    pub fn encode_graph_plan_with_hooks(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         graph_plan: &SpanGpuGraphPlan,
@@ -486,7 +486,7 @@ impl SpanGpuKernel {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn workspace_byte_size(
+    pub fn workspace_byte_size(
         &self,
         manifest: &SrLabManifest,
         input: &FeatureMap,
@@ -724,15 +724,15 @@ fn dispatch_run_count(steps: &[SpanGpuGraphStep]) -> usize {
 
 #[allow(dead_code)]
 impl SpanGpuWorkspace {
-    pub(crate) fn input_buffer(&self) -> &wgpu::Buffer {
+    pub fn input_buffer(&self) -> &wgpu::Buffer {
         &self.input.buffer
     }
 
-    pub(crate) fn output_buffer(&self) -> &wgpu::Buffer {
+    pub fn output_buffer(&self) -> &wgpu::Buffer {
         &self.output.buffer
     }
 
-    pub(crate) fn output_size(&self) -> [usize; 2] {
+    pub fn output_size(&self) -> [usize; 2] {
         [self.output.width, self.output.height]
     }
 }

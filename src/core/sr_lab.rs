@@ -7,7 +7,7 @@ pub mod blob;
 pub mod cpu;
 pub mod gpu;
 #[allow(dead_code)]
-pub(crate) mod sha256;
+pub mod sha256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -275,7 +275,7 @@ fn validate_manifest(manifest: &SrLabManifest) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
-pub(crate) fn validate_span_graph_contract(manifest: &SrLabManifest) -> Result<(), String> {
+pub fn validate_span_graph_contract(manifest: &SrLabManifest) -> Result<(), String> {
     if !matches!(manifest.family, SrLabFamily::Span | SrLabFamily::SpanS) {
         return Err("SPAN graph contract requires a SPAN-family manifest".to_owned());
     }

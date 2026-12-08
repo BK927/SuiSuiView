@@ -52,23 +52,23 @@ pub struct SpanGpuTileReport {
     pub gpu_elapsed_ms: f64,
 }
 
-pub(crate) struct SpanGpuTiledRunner {
+pub struct SpanGpuTiledRunner {
     executor: SpanGpuExecutor,
     model: SpanGpuModel,
 }
 
-pub(crate) struct SpanGpuTiledRun {
-    pub(crate) output: FeatureMap,
+pub struct SpanGpuTiledRun {
+    pub output: FeatureMap,
 }
 
 impl SpanGpuTiledRunner {
-    pub(crate) fn new(weights: &SrLabWeights) -> Result<Self, String> {
+    pub fn new(weights: &SrLabWeights) -> Result<Self, String> {
         let executor = SpanGpuExecutor::new()?;
         let model = executor.upload_model(weights);
         Ok(Self { executor, model })
     }
 
-    pub(crate) fn run(
+    pub fn run(
         &self,
         manifest: &SrLabManifest,
         input: &FeatureMap,
@@ -248,18 +248,18 @@ pub fn run_span_gpu_tiled_reference(
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct SpanTileSpec {
-    pub(crate) x: usize,
-    pub(crate) y: usize,
-    pub(crate) width: usize,
-    pub(crate) height: usize,
-    pub(crate) crop_x: usize,
-    pub(crate) crop_y: usize,
-    pub(crate) crop_width: usize,
-    pub(crate) crop_height: usize,
+pub struct SpanTileSpec {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+    pub crop_x: usize,
+    pub crop_y: usize,
+    pub crop_width: usize,
+    pub crop_height: usize,
 }
 
-pub(crate) fn span_tile_halo(manifest: &SrLabManifest) -> Result<usize, String> {
+pub fn span_tile_halo(manifest: &SrLabManifest) -> Result<usize, String> {
     let block_count = manifest
         .span
         .as_ref()
@@ -271,7 +271,7 @@ pub(crate) fn span_tile_halo(manifest: &SrLabManifest) -> Result<usize, String> 
         .ok_or_else(|| "SPAN tiled halo radius overflowed".to_owned())
 }
 
-pub(crate) fn span_tile_specs(
+pub fn span_tile_specs(
     input: &FeatureMap,
     tile_edge: usize,
     halo: usize,
@@ -307,7 +307,7 @@ pub(crate) fn span_tile_specs(
     specs
 }
 
-pub(crate) fn workspace_shape_count(tile_specs: &[SpanTileSpec]) -> usize {
+pub fn workspace_shape_count(tile_specs: &[SpanTileSpec]) -> usize {
     let mut shapes = Vec::new();
     for spec in tile_specs {
         let shape = (spec.crop_width, spec.crop_height);

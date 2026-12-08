@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub(crate) mod gpu;
+pub mod gpu;
 use gpu::GpuUpscaleBench;
 
 #[derive(Debug, Serialize)]
@@ -167,7 +167,7 @@ pub fn run_upscale_render(
     Ok(())
 }
 
-pub(crate) fn gpu_methods_for_filter(
+pub fn gpu_methods_for_filter(
     method_filter: Option<WgpuUpscaleMethod>,
 ) -> Vec<WgpuUpscaleMethod> {
     match method_filter {

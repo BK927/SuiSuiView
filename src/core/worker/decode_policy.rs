@@ -425,7 +425,7 @@ mod tests {
 
     fn prepared_page(decode_backend: DecodeBackend) -> PreparedPage {
         PreparedPage {
-            pixels: PagePixels::Rgba(Arc::from([0, 0, 0, 255])),
+            pixels: PagePixels::Rgba(Arc::new(vec![0, 0, 0, 255])),
             original_width: 1,
             original_height: 1,
             display_width: 1,

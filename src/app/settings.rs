@@ -449,7 +449,7 @@ impl SuiSuiViewApp {
         platform::apply_window_level(ctx, self.settings.always_on_top);
 
         if previous_renderer_mode != self.settings.renderer_mode {
-            match platform::restart_current_process() {
+            match platform::restart_current_process(self.opened_path.as_deref()) {
                 Ok(()) => {
                     self.set_status(self.i18n().text("status.gpu_restart"));
                     self.close_requested = true;

@@ -96,8 +96,10 @@ pub fn decode_zune_jpeg(bytes: &[u8]) -> Result<DecodedRgba, String> {
         .set_max_height(MAX_BACKEND_DIMENSION)
         .jpeg_set_out_colorspace(ColorSpace::RGBA);
     let mut decoder = ZuneJpegDecoder::new_with_options(ZCursor::new(bytes), options);
-    let pixels = decoder.decode().map_err(|error| error.to_string())?;
+    decoder.decode_headers().map_err(|error| error.to_string())?;
     let (width, height) = dimensions_to_u32(decoder.dimensions())?;
+    ensure_backend_rgba_budget(width, height, "JPEG output")?;
+    let pixels = decoder.decode().map_err(|error| error.to_string())?;
     let colorspace = decoder
         .output_colorspace()
         .ok_or_else(|| "zune-jpeg did not report output colorspace".to_owned())?;
@@ -105,9 +107,12 @@ pub fn decode_zune_jpeg(bytes: &[u8]) -> Result<DecodedRgba, String> {
 }
 
 pub fn decode_png_crate(bytes: &[u8]) -> Result<DecodedRgba, String> {
-    let mut decoder = PngDecoder::new(Cursor::new(bytes));
+    let mut limits = png::Limits::default();
+    limits.bytes = MAX_BACKEND_DECODED_BYTES;
+    let mut decoder = PngDecoder::new_with_limits(Cursor::new(bytes), limits);
     decoder.set_transformations(PngTransformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|error| error.to_string())?;
+    ensure_backend_rgba_budget(reader.info().width, reader.info().height, "PNG output")?;
     let output_size = reader
         .output_buffer_size()
         .ok_or_else(|| "PNG output size exceeds platform limits".to_owned())?;
@@ -133,11 +138,13 @@ pub fn decode_zune_png(bytes: &[u8]) -> Result<DecodedRgba, String> {
         .png_set_strip_to_8bit(true)
         .png_set_add_alpha_channel(true);
     let mut decoder = ZunePngDecoder::new_with_options(ZCursor::new(bytes), options);
+    decoder.decode_headers().map_err(|error| error.to_string())?;
+    let (width, height) = dimensions_to_u32(decoder.dimensions())?;
+    ensure_backend_rgba_budget(width, height, "PNG output")?;
     let decoded = decoder.decode().map_err(|error| error.to_string())?;
     let DecodingResult::U8(pixels) = decoded else {
         return Err("zune-png returned a non-u8 decode result".to_owned());
     };
-    let (width, height) = dimensions_to_u32(decoder.dimensions())?;
     let colorspace = decoder
         .colorspace()
         .ok_or_else(|| "zune-png did not report output colorspace".to_owned())?;
@@ -177,6 +184,7 @@ pub fn decode_libwebp(bytes: &[u8]) -> Result<DecodedRgba, String> {
     if features.has_animation() {
         return Err("libwebp still-image path rejected animated WebP".to_owned());
     }
+    ensure_backend_rgba_budget(features.width(), features.height(), "WebP output")?;
     let decoder = webp::Decoder::new(bytes);
     let image = decoder
         .decode()

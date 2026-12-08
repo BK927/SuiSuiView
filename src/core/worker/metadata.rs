@@ -100,12 +100,13 @@ pub(super) fn apply_exif_orientation_to_page(
         page.pixels.byte_len(),
         source_size[0] * source_size[1] * bpp
     );
-    let Some((output_size, output_bytes)) =
+    let Some((output_size, mut output_bytes)) =
         transform_pixels(source_size, page.pixels.as_slice(), bpp, transform)
     else {
         return page;
     };
-    let bytes = Arc::<[u8]>::from(output_bytes.into_boxed_slice());
+    output_bytes.shrink_to_fit();
+    let bytes = Arc::new(output_bytes);
     page.byte_size = retained_page_byte_size(bytes.len());
     page.pixels = match &page.pixels {
         PagePixels::Rgba(_) => PagePixels::Rgba(bytes),

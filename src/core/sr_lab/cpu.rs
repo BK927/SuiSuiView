@@ -7,8 +7,8 @@ use std::path::Path;
 use std::time::Instant;
 
 const DEFAULT_LONG_EDGE: u32 = 64;
-pub(crate) const DEFAULT_SPAN_REFERENCE_MAX_LONG_EDGE: u32 = 128;
-pub(crate) const HARD_SPAN_REFERENCE_MAX_LONG_EDGE: u32 = 512;
+pub const DEFAULT_SPAN_REFERENCE_MAX_LONG_EDGE: u32 = 128;
+pub const HARD_SPAN_REFERENCE_MAX_LONG_EDGE: u32 = 512;
 
 #[derive(Debug, Serialize)]
 pub struct SpanCpuReferenceReport {
@@ -26,15 +26,15 @@ pub struct SpanCpuReferenceReport {
 }
 
 #[derive(Clone)]
-pub(crate) struct FeatureMap {
-    pub(crate) channels: usize,
-    pub(crate) height: usize,
-    pub(crate) width: usize,
-    pub(crate) values: Vec<f32>,
+pub struct FeatureMap {
+    pub channels: usize,
+    pub height: usize,
+    pub width: usize,
+    pub values: Vec<f32>,
 }
 
 impl FeatureMap {
-    pub(crate) fn zeros(channels: usize, height: usize, width: usize) -> Self {
+    pub fn zeros(channels: usize, height: usize, width: usize) -> Self {
         Self {
             channels,
             height,
@@ -43,14 +43,14 @@ impl FeatureMap {
         }
     }
 
-    pub(crate) fn get(&self, channel: usize, y: isize, x: isize) -> f32 {
+    pub fn get(&self, channel: usize, y: isize, x: isize) -> f32 {
         if y < 0 || x < 0 || y >= self.height as isize || x >= self.width as isize {
             return 0.0;
         }
         self.values[self.offset(channel, y as usize, x as usize)]
     }
 
-    pub(crate) fn set(&mut self, channel: usize, y: usize, x: usize, value: f32) {
+    pub fn set(&mut self, channel: usize, y: usize, x: usize, value: f32) {
         let offset = self.offset(channel, y, x);
         self.values[offset] = value;
     }
@@ -119,7 +119,7 @@ pub fn run_span_cpu_reference(
     Ok(())
 }
 
-pub(crate) fn span_reference_long_edge(
+pub fn span_reference_long_edge(
     long_edge: Option<u32>,
     max_long_edge: Option<u32>,
 ) -> (u32, u32) {
@@ -133,7 +133,7 @@ pub(crate) fn span_reference_long_edge(
     )
 }
 
-pub(crate) fn load_input_image(path: &Path, long_edge: u32) -> Result<FeatureMap, String> {
+pub fn load_input_image(path: &Path, long_edge: u32) -> Result<FeatureMap, String> {
     let mut image = image::ImageReader::open(path)
         .map_err(|error| error.to_string())?
         .decode()
@@ -167,7 +167,7 @@ pub(crate) fn load_input_image(path: &Path, long_edge: u32) -> Result<FeatureMap
     Ok(input)
 }
 
-pub(crate) fn span_forward(
+pub fn span_forward(
     manifest: &SrLabManifest,
     weights: &SrLabWeights,
     input: &FeatureMap,
@@ -390,7 +390,7 @@ fn ensure_same_shape(left: &FeatureMap, right: &FeatureMap, label: &str) -> Resu
     Ok(())
 }
 
-pub(crate) fn write_output_image(path: &Path, output: &FeatureMap) -> Result<(), String> {
+pub fn write_output_image(path: &Path, output: &FeatureMap) -> Result<(), String> {
     let rgba = RgbaImage::from_raw(
         output.width as u32,
         output.height as u32,

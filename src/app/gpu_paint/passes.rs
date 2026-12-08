@@ -1,7 +1,7 @@
 use super::pools::{
-    downscale_intermediate_texture_key, fits_texture_limit, intermediate_texture_key,
-    mip_level_count, mip_size, mipmap_intermediate_texture_key, source_texture_content_key,
-    GpuDrawState, GpuIntermediateTexture,
+    downscale_intermediate_texture_key, easu_cache_plan, fits_texture_limit, mip_level_count,
+    mip_size, mipmap_intermediate_texture_key, source_texture_content_key, GpuDrawState,
+    GpuIntermediateTexture,
 };
 use super::{GpuDisplayRect, GpuPaintResources, GpuPaintSourceKey};
 use crate::app::realtime_sr::RealtimeSrResources;
@@ -9,7 +9,7 @@ use crate::core::deband::ResolvedDeband;
 use crate::core::effects::ViewEffects;
 use crate::core::gpu_effect::{
     output_size_for_effects, params_for_effects, params_for_effects_with_display,
-    params_for_effects_with_shader_method, params_for_hardware_mipmap_sample,
+    params_for_effects_with_shader_method_and_display, params_for_hardware_mipmap_sample,
     params_for_hardware_mipmap_sample_with_display,
 };
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -185,8 +185,13 @@ impl GpuPaintResources {
             }
             self.display_scale_capture.fallback(slot_id, false);
         }
-        if let Some(rcas_method) = effective_upscaler.rcas_shader_method_id() {
-            let intermediate_key = intermediate_texture_key(
+        if let Some(rcas_method) = effective_upscaler
+            .rcas_shader_method_id()
+            .filter(|_| super::pools::fits_u32_texture_limit(device, display_rect.visible_size))
+        {
+            let plan = easu_cache_plan(
+                device.limits().max_texture_dimension_2d,
+                slot_id,
                 source_key,
                 source_size,
                 output_size,
@@ -195,17 +200,17 @@ impl GpuPaintResources {
                 display_rect,
                 deband,
             );
-            self.ensure_intermediate_texture(device, intermediate_key, display_rect.visible_size);
+            self.ensure_intermediate_texture(device, plan.texture_key, plan.texture_size);
             let intermediate = self
                 .intermediate_textures
-                .peek(&intermediate_key)
+                .peek(&plan.texture_key)
                 .expect("intermediate texture should be cached before rendering")
                 .clone();
             let intermediate_bind_group = intermediate.bind_group.clone();
-            // Skip re-recording the EASU pass when this key'd intermediate already holds its
-            // (key-determined) contents; `intermediate_texture_key` covers source, effects, upscaler
-            // and the display rect, so the cached pixels are exact.
-            if !intermediate.rendered.load(Ordering::Relaxed) {
+            let needs_render = !intermediate.rendered.load(Ordering::Relaxed)
+                || intermediate.rendered_signature.load(Ordering::Relaxed)
+                    != plan.content_signature;
+            if needs_render {
                 let intermediate_view = intermediate
                     .mip_views
                     .first()
@@ -217,8 +222,8 @@ impl GpuPaintResources {
                     effective_upscaler,
                     WgpuDownscaleMethod::Bilinear,
                     [0, 0],
-                    display_rect.visible_size,
-                    display_rect.sample_offset,
+                    plan.texture_size,
+                    plan.easu_sample_offset,
                     display_rect.full_size,
                     1.0,
                 );
@@ -229,23 +234,23 @@ impl GpuPaintResources {
                     &source_bind_group,
                     &easu_params_bind_group,
                 );
+                intermediate
+                    .rendered_signature
+                    .store(plan.content_signature, Ordering::Relaxed);
                 intermediate.rendered.store(true, Ordering::Relaxed);
             }
 
-            let rcas_params = params_for_effects_with_shader_method(
-                [
-                    display_rect.visible_size[0] as usize,
-                    display_rect.visible_size[1] as usize,
-                ],
-                [
-                    display_rect.visible_size[0] as usize,
-                    display_rect.visible_size[1] as usize,
-                ],
+            let rcas_size = [plan.texture_size[0] as usize, plan.texture_size[1] as usize];
+            let rcas_params = params_for_effects_with_shader_method_and_display(
+                rcas_size,
+                rcas_size,
                 ViewEffects::default(),
                 rcas_method,
                 0,
                 display_rect.origin,
                 display_rect.visible_size,
+                plan.rcas_sample_offset,
+                plan.rcas_full_size,
                 opacity,
             );
             // Final composite samples the fp16 EASU intermediate -> dither on.
@@ -955,6 +960,7 @@ impl GpuPaintResources {
             // (see `ensure_realtime_sr_stage_texture_from_*`), so they carry their own once-only
             // semantics; mark `rendered` for honesty even though no fill site re-checks this Arc.
             rendered: AtomicBool::new(true),
+            rendered_signature: AtomicU64::new(key),
             last_used_pass: AtomicU64::new(self.current_pass),
         });
         let evicted_on_insert = if let Some((_old_key, old_texture)) =

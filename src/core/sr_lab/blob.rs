@@ -37,7 +37,7 @@ pub fn read_weights(path: &Path) -> Result<SrLabWeights, String> {
     parse_weights(&fs::read(path).map_err(|error| error.to_string())?)
 }
 
-pub(crate) fn read_checked_weights(
+pub fn read_checked_weights(
     manifest_path: &Path,
     manifest: &SrLabManifest,
     context: &str,

@@ -97,7 +97,7 @@ impl ResolvedDeband {
             }
         }
     }
-    pub(crate) fn params(self) -> Option<DebandParams> {
+    pub fn params(self) -> Option<DebandParams> {
         match self {
             Self::Off => None,
             Self::Weak => DebandStrength::Weak.params(),

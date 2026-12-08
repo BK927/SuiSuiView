@@ -278,6 +278,7 @@ impl GpuPaintResources {
                         content_key: key,
                         byte_size: output.byte_size,
                         rendered: AtomicBool::new(true),
+                        rendered_signature: AtomicU64::new(key),
                         last_used_pass: AtomicU64::new(self.current_pass),
                     });
                     self.refine.outputs.insert(

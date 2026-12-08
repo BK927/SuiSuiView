@@ -189,8 +189,8 @@ impl DecodeBackend {
 /// wrong-length buffer and paint a blank page rather than crash).
 #[derive(Clone)]
 pub enum PagePixels {
-    Rgba(Arc<[u8]>),
-    Luma(Arc<[u8]>),
+    Rgba(Arc<Vec<u8>>),
+    Luma(Arc<Vec<u8>>),
 }
 
 impl PagePixels {

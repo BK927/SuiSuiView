@@ -10,9 +10,11 @@ use serde_json::{Map, Value};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const SETTINGS_FILE_NAME: &str = "settings.json";
 const MAX_SETTINGS_BYTES: u64 = 256 * 1024;
+static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Effective values: stored ones that fit the schema, else the defaults.
 pub fn load(plugin_dir: &Path, specs: &[SettingSpec]) -> Map<String, Value> {
@@ -35,13 +37,25 @@ pub fn save(
         })
         .collect();
     let path = plugin_dir.join(SETTINGS_FILE_NAME);
-    let temporary = plugin_dir.join(format!("{SETTINGS_FILE_NAME}.tmp"));
-    {
+    let seq = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+    let temporary = plugin_dir.join(format!(
+        "{SETTINGS_FILE_NAME}.{}.{seq}.tmp",
+        std::process::id()
+    ));
+    let write_result = (|| -> io::Result<()> {
         let mut file = File::create(&temporary)?;
         file.write_all(&serde_json::to_vec_pretty(&Value::Object(stored.clone()))?)?;
         file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
     }
-    fs::rename(&temporary, &path)?;
+    if let Err(error) = fs::rename(&temporary, &path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
     Ok(effective(&stored, specs))
 }
 

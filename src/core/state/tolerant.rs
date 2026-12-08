@@ -25,6 +25,12 @@ pub(super) fn parse_persisted_state(text: &str) -> serde_json::Result<PersistedS
     let Ok(Value::Object(mut root)) = serde_json::from_str::<Value>(text) else {
         return Err(strict_error);
     };
+    if root
+        .get("version")
+        .is_some_and(|version| !parses_as::<u32>(version))
+    {
+        root.remove("version");
+    }
     if let Some(settings) = root.get_mut("settings") {
         *settings = keep_readable_fields::<AppSettings>(settings.take());
     }
@@ -76,6 +82,19 @@ where
                 })
                 .collect();
             if let Some(object) = with_field::<T>(&accepted, &key, Value::Array(readable)) {
+                accepted = object;
+            }
+        } else if let (Value::Object(nested_fields), Some(Value::Object(mut nested_accepted))) =
+            (value, accepted.get(&key).cloned())
+        {
+            for (nested_key, nested_value) in nested_fields {
+                let mut candidate = nested_accepted.clone();
+                candidate.insert(nested_key, nested_value);
+                if with_field::<T>(&accepted, &key, Value::Object(candidate.clone())).is_some() {
+                    nested_accepted = candidate;
+                }
+            }
+            if let Some(object) = with_field::<T>(&accepted, &key, Value::Object(nested_accepted)) {
                 accepted = object;
             }
         }
@@ -186,5 +205,28 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(fs::read(&moved).unwrap(), b"{ truncated");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_version_and_nested_setting_values_preserve_sibling_fields() {
+        let mut settings = serde_json::to_value(AppSettings::default()).unwrap();
+        settings["decoder_preferences"]["jpeg"] = "RemovedDecoder".into();
+        settings["decoder_preferences"]["png"] = "ImageCrate".into();
+        let text = serde_json::json!({
+            "version": "not-a-number",
+            "settings": settings,
+        })
+        .to_string();
+
+        let state = parse_persisted_state(&text).unwrap();
+
+        assert_eq!(
+            state.settings.decoder_preferences.png,
+            crate::core::state::DecoderPreference::ImageCrate
+        );
+        assert_eq!(
+            state.settings.decoder_preferences.jpeg,
+            AppSettings::default().decoder_preferences.jpeg
+        );
     }
 }

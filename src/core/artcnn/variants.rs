@@ -70,7 +70,7 @@ pub enum ArtcnnVariant {
 }
 
 impl ArtcnnVariant {
-    pub(crate) const ALL: [Self; 6] = [
+    pub const ALL: [Self; 6] = [
         Self::C4F16,
         Self::C4F16Dn,
         Self::C4F16Ds,
@@ -79,7 +79,7 @@ impl ArtcnnVariant {
         Self::C4F32Ds,
     ];
 
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::C4F16 => "ArtCNN C4F16",
             Self::C4F16Dn => "ArtCNN C4F16 DN",
@@ -90,7 +90,7 @@ impl ArtcnnVariant {
         }
     }
 
-    pub(crate) fn token(self) -> &'static str {
+    pub fn token(self) -> &'static str {
         match self {
             Self::C4F16 => "artcnn_c4f16",
             Self::C4F16Dn => "artcnn_c4f16_dn",
@@ -123,7 +123,7 @@ impl ArtcnnVariant {
         }
     }
 
-    pub(crate) fn feature_size(self, source_size: [usize; 2]) -> Result<[usize; 2], String> {
+    pub fn feature_size(self, source_size: [usize; 2]) -> Result<[usize; 2], String> {
         let [tile_width, tile_height] = self.feature_tile_size();
         Ok([
             source_size[0]

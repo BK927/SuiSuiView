@@ -2,7 +2,7 @@ use crate::core::sr_lab::blob::SrLabWeights;
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
-pub(crate) struct SpanGpuModel {
+pub struct SpanGpuModel {
     tensors: Vec<GpuTensor>,
     tensor_indices: HashMap<String, usize>,
 }
@@ -21,7 +21,7 @@ pub(super) struct GpuBuffer {
 }
 
 impl SpanGpuModel {
-    pub(crate) fn from_weights(device: &wgpu::Device, weights: &SrLabWeights) -> Self {
+    pub fn from_weights(device: &wgpu::Device, weights: &SrLabWeights) -> Self {
         let tensors: Vec<_> = weights
             .tensors
             .iter()

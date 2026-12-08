@@ -15,7 +15,6 @@ mod dpi_guard;
 mod glow_stage;
 mod glow_window;
 mod prewarm;
-mod title_sync;
 mod wgpu_stage;
 
 use dpi_guard::DpiSizeGuard;
@@ -120,9 +119,12 @@ impl HostStartFailure {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) enum HostFailureStage {
+    WindowCreate,
     GlCreate,
     GlSwap,
     WgpuPrewarm,
+    WgpuSurfaceAttach,
+    WgpuRenderState,
     FirstWgpuFrame,
     Unknown,
 }
@@ -130,12 +132,21 @@ pub(crate) enum HostFailureStage {
 impl HostFailureStage {
     pub(crate) fn key(self) -> &'static str {
         match self {
+            Self::WindowCreate => "window_create",
             Self::GlCreate => "gl_create",
             Self::GlSwap => "gl_swap",
             Self::WgpuPrewarm => "wgpu_prewarm",
+            Self::WgpuSurfaceAttach => "wgpu_surface_attach",
+            Self::WgpuRenderState => "wgpu_render_state",
             Self::FirstWgpuFrame => "first_wgpu_frame",
             Self::Unknown => "unknown",
         }
+    }
+
+    /// Window-system failures unrelated to the GPU driver should not
+    /// permanently switch the user's renderer preference to LowMemoryGlow.
+    pub(crate) fn should_demote_gpu(self) -> bool {
+        !matches!(self, Self::WindowCreate)
     }
 }
 
@@ -163,10 +174,6 @@ struct WinitHostApp {
     /// Authoritative logical inner size, defended against winit 0.30's mixed-DPI
     /// drag storms (see DpiSizeGuard docs).
     dpi_size_guard: DpiSizeGuard,
-    // Last window title the Glow stage broadcast. A change must go through
-    // `schedule_process_visible_window_title` so its generation bump kills any
-    // stale timed re-assert that would otherwise restore the old title.
-    glow_synced_title: Option<String>,
     // Saved placement (restore rect + maximized flag), captured when the window
     // is created (non-maximized) and applied at the first-frame reveal so the
     // first show lands directly at the saved rect on the correct monitor. See
@@ -233,7 +240,6 @@ impl WinitHostApp {
             redraw_deadline: Arc::new(Mutex::new(None)),
             wake_proxy,
             dpi_size_guard: DpiSizeGuard::new(),
-            glow_synced_title: None,
             startup_placement: glow_window::StartupPlacement::default(),
         }
     }

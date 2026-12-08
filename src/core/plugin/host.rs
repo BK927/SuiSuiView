@@ -10,7 +10,7 @@ use super::protocol::{method, InitializeParams, InitializeResult, RpcError};
 use super::transport::Launcher;
 use super::{protocol_major, PROTOCOL_MAJOR};
 use serde_json::Value;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
@@ -128,6 +128,7 @@ pub struct PluginHost {
     /// queries never take it.
     start_lock: Mutex<()>,
     state: Mutex<HostState>,
+    state_changed: Condvar,
     stderr_tail: Arc<Mutex<StderrTail>>,
 }
 
@@ -137,6 +138,9 @@ struct HostState {
     /// Successful launches so far. Plugin-side state (book keys) belongs to
     /// one generation and is meaningless in the next.
     generation: u64,
+    /// Bumped by every intentional stop so a launch that was already in flight
+    /// does not install a stale connection after `stop` returned.
+    stop_generation: u64,
     handshake: Option<InitializeResult>,
     failures: u32,
     retry_at: Option<Instant>,
@@ -158,6 +162,7 @@ impl PluginHost {
             config,
             start_lock: Mutex::new(()),
             state: Mutex::new(HostState::default()),
+            state_changed: Condvar::new(),
         }
     }
 
@@ -249,6 +254,7 @@ impl PluginHost {
             let mut state = lock(&self.state);
             match &state.connection {
                 Some(connection) if connection.is_alive() && connection.is_idle_for(idle_for) => {
+                    state.stop_generation = state.stop_generation.wrapping_add(1);
                     state.handshake = None;
                     state.connection.take()
                 }
@@ -269,6 +275,7 @@ impl PluginHost {
     pub fn stop(&self) {
         let connection = {
             let mut state = lock(&self.state);
+            state.stop_generation = state.stop_generation.wrapping_add(1);
             state.handshake = None;
             state.connection.take()
         };
@@ -279,7 +286,12 @@ impl PluginHost {
 
     /// Stop the process and refuse all later requests (app exit).
     pub fn shutdown(&self) {
-        lock(&self.state).stopped = true;
+        {
+            let mut state = lock(&self.state);
+            state.stopped = true;
+            state.stop_generation = state.stop_generation.wrapping_add(1);
+        }
+        self.state_changed.notify_all();
         self.stop();
     }
 
@@ -291,30 +303,40 @@ impl PluginHost {
         if let Some(connection) = self.live_connection()? {
             return Ok(connection);
         }
-        let retry_at = {
-            let state = lock(&self.state);
-            if state.disabled {
-                return Err(PluginError::Disabled);
-            }
-            state.retry_at
-        };
-        if let Some(retry_at) = retry_at {
-            let now = Instant::now();
-            if retry_at > now {
+        let stop_generation = {
+            let mut state = lock(&self.state);
+            loop {
+                if state.stopped {
+                    return Err(PluginError::Stopped);
+                }
+                if state.disabled {
+                    return Err(PluginError::Disabled);
+                }
+                let Some(retry_at) = state.retry_at else {
+                    break state.stop_generation;
+                };
+                let now = Instant::now();
+                if retry_at <= now {
+                    break state.stop_generation;
+                }
                 if retry_at >= deadline {
                     return Err(PluginError::Backoff {
                         retry_in: retry_at - now,
                     });
                 }
-                std::thread::sleep(retry_at - now);
+                let (guard, _) = self
+                    .state_changed
+                    .wait_timeout(state, retry_at - now)
+                    .unwrap_or_else(PoisonError::into_inner);
+                state = guard;
             }
-        }
+        };
 
         let launched = self.launch();
         let mut state = lock(&self.state);
         match launched {
             Ok((connection, handshake)) => {
-                if state.stopped {
+                if state.stopped || state.stop_generation != stop_generation {
                     drop(state);
                     connection.terminate();
                     return Err(PluginError::Stopped);

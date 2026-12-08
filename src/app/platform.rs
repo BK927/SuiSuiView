@@ -14,7 +14,9 @@ const GPU_DEMOTION_GLOW_RESTART_ENV: &str = "SUISUIVIEW_GPU_DEMOTION_GLOW_RESTAR
 
 pub(in crate::app) fn install_app_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    if let Some((name, bytes)) = load_first_existing_font(korean_font_candidates()) {
+    if let Some((name, bytes)) = load_windows_env_korean_font()
+        .or_else(|| load_first_existing_font(korean_font_candidates()))
+    {
         fonts
             .font_data
             .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
@@ -53,6 +55,27 @@ pub(in crate::app) fn load_first_existing_font(candidates: &[&str]) -> Option<(S
             )
         })
     })
+}
+
+fn load_windows_env_korean_font() -> Option<(String, Vec<u8>)> {
+    #[cfg(target_os = "windows")]
+    {
+        let windir = std::env::var_os("WINDIR")?;
+        let fonts_dir = std::path::PathBuf::from(windir).join("Fonts");
+        for file in ["malgun.ttf", "malgunbd.ttf"] {
+            let candidate = fonts_dir.join(file);
+            if let Ok(bytes) = fs::read(&candidate) {
+                return Some((
+                    format!(
+                        "suisuiview-cjk-{}",
+                        sanitize_font_name(&candidate.to_string_lossy())
+                    ),
+                    bytes,
+                ));
+            }
+        }
+    }
+    None
 }
 
 pub(in crate::app) fn korean_font_candidates() -> &'static [&'static str] {
@@ -134,21 +157,26 @@ pub(in crate::app) fn reveal_in_file_manager(path: &Path) -> Result<(), String> 
     }
 }
 
-pub(in crate::app) fn restart_current_process() -> Result<(), String> {
-    restart_current_process_with_env(false)
+pub(in crate::app) fn restart_current_process(reopen_path: Option<&Path>) -> Result<(), String> {
+    restart_current_process_with_env(reopen_path, false)
 }
 
-pub(in crate::app) fn restart_current_process_into_glow() -> Result<(), String> {
-    restart_current_process_with_env(true)
+pub(in crate::app) fn restart_current_process_into_glow(
+    reopen_path: Option<&Path>,
+) -> Result<(), String> {
+    restart_current_process_with_env(reopen_path, true)
 }
 
-fn restart_current_process_with_env(force_glow_once: bool) -> Result<(), String> {
+fn restart_current_process_with_env(
+    reopen_path: Option<&Path>,
+    force_glow_once: bool,
+) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    let args = std::env::args_os().skip(1);
     let mut command = Command::new(exe);
-    command
-        .args(args)
-        .env(RESTART_BYPASS_SINGLE_INSTANCE_ENV, "1");
+    if let Some(path) = reopen_path {
+        command.arg(path);
+    }
+    command.env(RESTART_BYPASS_SINGLE_INSTANCE_ENV, "1");
     if force_glow_once {
         command.env(GPU_DEMOTION_GLOW_RESTART_ENV, "1");
     } else {
@@ -178,11 +206,30 @@ mod clipboard_tests {
         let image = egui::ColorImage::from_rgba_unmultiplied([4, 1], &rgba);
         assert_eq!(super::clipboard_rgba_bytes(&image), rgba);
     }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn explorer_select_arguments_strip_verbatim_prefixes() {
+        use std::ffi::OsStr;
+        use std::path::Path;
+
+        let local = super::windows_explorer_select_arguments(Path::new(r"\\?\C:\Books\a.cbz"));
+        assert_eq!(local[0], OsStr::new("/select,"));
+        assert_eq!(local[1], OsStr::new(r"C:\Books\a.cbz"));
+
+        let unc =
+            super::windows_explorer_select_arguments(Path::new(r"\\?\UNC\nas\comics\b.cbz"));
+        assert_eq!(unc[1], OsStr::new(r"\\nas\comics\b.cbz"));
+    }
 }
 
 #[cfg(target_os = "windows")]
 pub(in crate::app) fn windows_explorer_select_arguments(path: &Path) -> [OsString; 2] {
-    [OsString::from("/select,"), path.as_os_str().to_os_string()]
+    let normalized = crate::core::package::strip_verbatim_prefix(path);
+    [
+        OsString::from("/select,"),
+        normalized.as_os_str().to_os_string(),
+    ]
 }
 
 #[cfg(target_os = "windows")]

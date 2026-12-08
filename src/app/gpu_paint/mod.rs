@@ -25,6 +25,7 @@ mod accounting;
 mod deband;
 mod initialization;
 mod inspection;
+mod keys;
 mod passes;
 mod pools;
 mod request;
@@ -52,9 +53,9 @@ use pools::{
 
 pub(super) const GPU_SOURCE_TEXTURE_BUDGET_BYTES: usize = 192 * 1024 * 1024;
 pub(super) const GPU_INTERMEDIATE_TEXTURE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
-const GPU_SOURCE_TEXTURE_CACHE_LIMIT: usize = 32;
-const GPU_DRAW_BIND_GROUP_CACHE_LIMIT: usize = 16;
-const GPU_INTERMEDIATE_TEXTURE_CACHE_LIMIT: usize = 16;
+pub(super) const GPU_SOURCE_TEXTURE_CACHE_LIMIT: usize = 32;
+pub(super) const GPU_DRAW_BIND_GROUP_CACHE_LIMIT: usize = 16;
+pub(super) const GPU_INTERMEDIATE_TEXTURE_CACHE_LIMIT: usize = 16;
 const GPU_REALTIME_SR_DEFER_CACHE_LIMIT: usize = 64;
 
 // Read-only mirrors of the render-thread-owned `GpuPaintResources` byte counters, so the

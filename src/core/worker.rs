@@ -42,13 +42,9 @@ pub use prepare::{
     clamp_navigation_target_long_edge, clamp_target_long_edge, display_dimensions,
     display_dimensions_with_upscale, prepare_image_with_options, prepare_image_with_strategy,
 };
-// Part of the worker's public API surface (unused in this binary's own `mod core`
-// tree, which is compiled with `#[allow(dead_code)]`; the library re-export is
-// reachable). Kept as a re-export so `crate::core::worker::is_original_inspection_target`
-// stays valid.
-#[allow(unused_imports)]
 pub use prepare::is_original_inspection_target;
 pub use region::{prepare_original_region_with_options, OriginalRegion, PreparedRegion};
+pub use resize::{color_image_within_texture_limit, fit_size_within_limit};
 
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use prepare::record_prepare_stage;

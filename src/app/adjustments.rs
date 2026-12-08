@@ -147,17 +147,19 @@ impl SuiSuiViewApp {
                             .is_pointer_button_down_on();
                     });
                     ui.collapsing(i18n.text("adjust.downscale"), |ui| {
-                        egui::ComboBox::from_id_salt("gpu-downscale")
-                            .selected_text(format!("GPU · {:?}", settings.expert_downscale.gpu))
-                            .show_ui(ui, |ui| {
-                                for value in GpuDownscaleChoice::ALL {
-                                    ui.selectable_value(
-                                        &mut settings.expert_downscale.gpu,
-                                        value,
-                                        format!("Pyramid {value:?}"),
-                                    );
-                                }
-                            });
+                        ui.add_enabled_ui(self.gpu_effects_available, |ui| {
+                            egui::ComboBox::from_id_salt("gpu-downscale")
+                                .selected_text(format!("GPU · {:?}", settings.expert_downscale.gpu))
+                                .show_ui(ui, |ui| {
+                                    for value in GpuDownscaleChoice::ALL {
+                                        ui.selectable_value(
+                                            &mut settings.expert_downscale.gpu,
+                                            value,
+                                            format!("Pyramid {value:?}"),
+                                        );
+                                    }
+                                });
+                        });
                         egui::ComboBox::from_id_salt("cpu-downscale")
                             .selected_text(format!("CPU · {:?}", settings.expert_downscale.cpu))
                             .show_ui(ui, |ui| {
@@ -169,49 +171,54 @@ impl SuiSuiViewApp {
                                     );
                                 }
                             });
-                        ui.checkbox(
-                            &mut settings.linear_light_downscale,
-                            i18n.text("adjust.linear"),
+                        ui.add_enabled(
+                            self.gpu_effects_available,
+                            egui::Checkbox::new(
+                                &mut settings.linear_light_downscale,
+                                i18n.text("adjust.linear"),
+                            ),
                         );
                         ui.small(i18n.text("adjust.downscale_help"));
                     });
                     ui.collapsing(i18n.text("adjust.deband"), |ui| {
-                        egui::ComboBox::from_id_salt("deband-control")
-                            .selected_text(settings.deband.label_i18n(i18n))
-                            .show_ui(ui, |ui| {
-                                for value in DebandStrength::ALL {
-                                    ui.selectable_value(
-                                        &mut settings.deband,
-                                        value,
-                                        value.label_i18n(i18n),
-                                    );
-                                }
-                            });
-                        if settings.deband == DebandStrength::Custom {
-                            let d = &mut settings.custom_deband;
-                            ui.add(
-                                egui::Slider::new(&mut d.threshold_hundredths, 0..=800)
-                                    .text(i18n.text("adjust.deband_strength"))
-                                    .custom_formatter(|v, _| format!("{:.2}", v / 100.0))
-                                    .custom_parser(parse_hundredths),
-                            );
-                            ui.add(
-                                egui::Slider::new(&mut d.radius, 1..=32)
-                                    .text(i18n.text("adjust.radius")),
-                            );
-                            ui.add(
-                                egui::Slider::new(&mut d.grain_hundredths, 0..=200)
-                                    .text(i18n.text("adjust.grain"))
-                                    .custom_formatter(|v, _| format!("{:.2}", v / 100.0))
-                                    .custom_parser(parse_hundredths),
-                            );
-                            ui.collapsing(i18n.text("adjust.advanced"), |ui| {
+                        ui.add_enabled_ui(self.gpu_effects_available, |ui| {
+                            egui::ComboBox::from_id_salt("deband-control")
+                                .selected_text(settings.deband.label_i18n(i18n))
+                                .show_ui(ui, |ui| {
+                                    for value in DebandStrength::ALL {
+                                        ui.selectable_value(
+                                            &mut settings.deband,
+                                            value,
+                                            value.label_i18n(i18n),
+                                        );
+                                    }
+                                });
+                            if settings.deband == DebandStrength::Custom {
+                                let d = &mut settings.custom_deband;
                                 ui.add(
-                                    egui::Slider::new(&mut d.iterations, 1..=4)
-                                        .text(i18n.text("adjust.iterations")),
+                                    egui::Slider::new(&mut d.threshold_hundredths, 0..=800)
+                                        .text(i18n.text("adjust.deband_strength"))
+                                        .custom_formatter(|v, _| format!("{:.2}", v / 100.0))
+                                        .custom_parser(parse_hundredths),
                                 );
-                            });
-                        }
+                                ui.add(
+                                    egui::Slider::new(&mut d.radius, 1..=32)
+                                        .text(i18n.text("adjust.radius")),
+                                );
+                                ui.add(
+                                    egui::Slider::new(&mut d.grain_hundredths, 0..=200)
+                                        .text(i18n.text("adjust.grain"))
+                                        .custom_formatter(|v, _| format!("{:.2}", v / 100.0))
+                                        .custom_parser(parse_hundredths),
+                                );
+                                ui.collapsing(i18n.text("adjust.advanced"), |ui| {
+                                    ui.add(
+                                        egui::Slider::new(&mut d.iterations, 1..=4)
+                                            .text(i18n.text("adjust.iterations")),
+                                    );
+                                });
+                            }
+                        });
                     });
                     let supported = self.gpu_effects_available
                         && settings.wgpu_upscale_method

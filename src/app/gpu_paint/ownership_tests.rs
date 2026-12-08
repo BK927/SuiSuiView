@@ -202,3 +202,141 @@ fn source_above_the_texture_limit_is_skipped_not_allocated() {
         assert!(resources.source_textures.peek(&source_key(1)).is_none());
     });
 }
+
+#[test]
+#[ignore = "requires a local WGPU adapter; no app, user profile, or media files"]
+fn current_pass_intermediates_and_draws_survive_entry_count_limit() {
+    pollster::block_on(async {
+        let (device, queue) = tests::smoke_device().await.expect("GPU adapter required");
+        let mut resources = GpuPaintResources::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        resources.current_pass = 1;
+        let total = super::GPU_INTERMEDIATE_TEXTURE_CACHE_LIMIT + 4;
+        for id in 0..total as u64 {
+            resources.ensure_intermediate_texture(&device, id, [16, 16]);
+            let intermediate = resources.intermediate_textures.peek(&id).unwrap().clone();
+            insert_draw(
+                &mut resources,
+                &device,
+                &queue,
+                id,
+                intermediate.bind_group.clone(),
+                vec![intermediate],
+            );
+        }
+        assert_eq!(resources.intermediate_textures.len(), total);
+        assert_eq!(resources.draw_bind_groups.len(), total);
+
+        resources.current_pass = 2;
+        let next_id = total as u64;
+        resources.ensure_intermediate_texture(&device, next_id, [16, 16]);
+        let intermediate = resources
+            .intermediate_textures
+            .peek(&next_id)
+            .unwrap()
+            .clone();
+        insert_draw(
+            &mut resources,
+            &device,
+            &queue,
+            next_id,
+            intermediate.bind_group.clone(),
+            vec![intermediate],
+        );
+        assert_eq!(
+            resources.intermediate_textures.len(),
+            super::GPU_INTERMEDIATE_TEXTURE_CACHE_LIMIT
+        );
+        assert_eq!(
+            resources.draw_bind_groups.len(),
+            super::GPU_DRAW_BIND_GROUP_CACHE_LIMIT
+        );
+        device.poll(wgpu::PollType::Wait).unwrap();
+    });
+}
+
+#[test]
+fn hybrid_easu_caches_full_page_within_budget_and_reuses_slot_when_oversized() {
+    use super::pools::easu_cache_plan;
+    use super::GpuDisplayRect;
+    use crate::core::deband::ResolvedDeband;
+
+    let rect_top = GpuDisplayRect {
+        origin: [0, 0],
+        visible_size: [1920, 1080],
+        sample_offset: [0, 0],
+        full_size: [1920, 2700],
+    };
+    let rect_scrolled = GpuDisplayRect {
+        sample_offset: [0, 420],
+        ..rect_top
+    };
+    let plan_a = easu_cache_plan(
+        16384,
+        7,
+        source_key(1),
+        [960, 1350],
+        [960, 1350],
+        ViewEffects::default(),
+        WgpuUpscaleMethod::WgslFsr1EasuRcas,
+        rect_top,
+        ResolvedDeband::Off,
+    );
+    let plan_b = easu_cache_plan(
+        16384,
+        7,
+        source_key(1),
+        [960, 1350],
+        [960, 1350],
+        ViewEffects::default(),
+        WgpuUpscaleMethod::WgslFsr1EasuRcas,
+        rect_scrolled,
+        ResolvedDeband::Off,
+    );
+    // Within budget: scrolling keeps the exact same texture_key and content_signature,
+    // forwarding only the scroll offset to the RCAS final composite.
+    assert_eq!(plan_a.texture_key, plan_b.texture_key);
+    assert_eq!(plan_a.content_signature, plan_b.content_signature);
+    assert_eq!(plan_a.texture_size, [1920, 2700]);
+    assert_eq!(plan_b.easu_sample_offset, [0, 0]);
+    assert_eq!(plan_b.rcas_sample_offset, [0, 420]);
+
+    // Over 96 MiB fp16 budget (e.g. deep zoom 6000x8000 = 384 MiB):
+    // reuse the same viewport-sized slot texture while changing content_signature on scroll.
+    let huge_top = GpuDisplayRect {
+        origin: [0, 0],
+        visible_size: [1920, 1080],
+        sample_offset: [0, 0],
+        full_size: [6000, 8000],
+    };
+    let huge_scrolled = GpuDisplayRect {
+        sample_offset: [200, 300],
+        ..huge_top
+    };
+    let huge_a = easu_cache_plan(
+        16384,
+        7,
+        source_key(1),
+        [1500, 2000],
+        [1500, 2000],
+        ViewEffects::default(),
+        WgpuUpscaleMethod::WgslFsr1EasuRcas,
+        huge_top,
+        ResolvedDeband::Off,
+    );
+    let huge_b = easu_cache_plan(
+        16384,
+        7,
+        source_key(1),
+        [1500, 2000],
+        [1500, 2000],
+        ViewEffects::default(),
+        WgpuUpscaleMethod::WgslFsr1EasuRcas,
+        huge_scrolled,
+        ResolvedDeband::Off,
+    );
+    assert_eq!(huge_a.texture_key, huge_b.texture_key);
+    assert_ne!(huge_a.content_signature, huge_b.content_signature);
+    assert_eq!(huge_a.texture_size, [1920, 1080]);
+    assert_eq!(huge_b.easu_sample_offset, [200, 300]);
+    assert_eq!(huge_b.rcas_sample_offset, [0, 0]);
+}

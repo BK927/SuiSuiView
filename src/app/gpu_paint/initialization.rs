@@ -3,9 +3,8 @@
 use super::pools::texture_format_label;
 use super::pools::INTERMEDIATE_TEXTURE_FORMAT;
 use super::{
-    GpuPaintResources, GPU_DRAW_BIND_GROUP_CACHE_LIMIT, GPU_INTERMEDIATE_TEXTURE_BUDGET_BYTES,
-    GPU_INTERMEDIATE_TEXTURE_CACHE_LIMIT, GPU_REALTIME_SR_DEFER_CACHE_LIMIT,
-    GPU_SOURCE_TEXTURE_BUDGET_BYTES, GPU_SOURCE_TEXTURE_CACHE_LIMIT,
+    GpuPaintResources, GPU_INTERMEDIATE_TEXTURE_BUDGET_BYTES, GPU_REALTIME_SR_DEFER_CACHE_LIMIT,
+    GPU_SOURCE_TEXTURE_BUDGET_BYTES,
 };
 use crate::app::realtime_sr::RealtimeSrResources;
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -108,17 +107,11 @@ impl GpuPaintResources {
             display_pipeline_backup: None,
             display_scale_capture: Default::default(),
             refine: super::refine::RefineCoordinator::default(),
-            source_textures: LruCache::new(
-                NonZeroUsize::new(GPU_SOURCE_TEXTURE_CACHE_LIMIT).unwrap(),
-            ),
+            source_textures: LruCache::unbounded(),
             source_texture_bytes: 0,
-            draw_bind_groups: LruCache::new(
-                NonZeroUsize::new(GPU_DRAW_BIND_GROUP_CACHE_LIMIT).unwrap(),
-            ),
+            draw_bind_groups: LruCache::unbounded(),
             draw_state_intermediate_bytes: 0,
-            intermediate_textures: LruCache::new(
-                NonZeroUsize::new(GPU_INTERMEDIATE_TEXTURE_CACHE_LIMIT).unwrap(),
-            ),
+            intermediate_textures: LruCache::unbounded(),
             intermediate_texture_bytes: 0,
             source_texture_budget_bytes: GPU_SOURCE_TEXTURE_BUDGET_BYTES,
             intermediate_texture_budget_bytes: GPU_INTERMEDIATE_TEXTURE_BUDGET_BYTES,

@@ -13,7 +13,7 @@ const UTF8_NAME_FLAG: u16 = 1 << 11;
 /// CP437 maps every byte to a distinct char, so an identity name decoded that
 /// way converts back to its exact bytes; archivers that wrote UTF-8 without
 /// the flag get their real name back. Anything else is returned unchanged.
-pub(crate) fn readable_entry_name(name: &str) -> Cow<'_, str> {
+pub fn readable_entry_name(name: &str) -> Cow<'_, str> {
     if name.is_ascii() {
         return Cow::Borrowed(name);
     }

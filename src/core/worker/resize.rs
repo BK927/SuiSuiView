@@ -1,4 +1,6 @@
 use crate::core::state::CpuScaleFilter;
+use crate::core::worker::PagePixels;
+use egui::ColorImage;
 use fast_image_resize::{
     images::{Image as FastImage, ImageRef as FastImageRef},
     Filter as FastFilter, FilterType as FastFilterType, PixelType as FastPixelType,
@@ -6,6 +8,42 @@ use fast_image_resize::{
 };
 use image::{imageops::FilterType as ImageFilterType, GrayImage, RgbaImage};
 use std::f64::consts::PI;
+
+pub fn fit_size_within_limit(size: [usize; 2], max_side: usize) -> [usize; 2] {
+    if max_side == 0 || (size[0] <= max_side && size[1] <= max_side) {
+        return size;
+    }
+    let long_edge = size[0].max(size[1]).max(1) as u64;
+    let limit = max_side as u64;
+    let scale = |side: usize| -> usize {
+        (((side as u64).saturating_mul(limit) + long_edge / 2) / long_edge)
+            .clamp(1, limit) as usize
+    };
+    [scale(size[0]), scale(size[1])]
+}
+
+/// Convert prepared pixels into an egui `ColorImage` guaranteed to fit within
+/// `max_side` on both axes. Pages within the limit take the zero-resize path;
+/// oversized pages (e.g. tall webtoon strips above the GPU 2D texture limit)
+/// downscale proportionally with SIMD `fast_image_resize` instead of painting
+/// blank or failing wgpu validation.
+pub fn color_image_within_texture_limit(
+    pixels: &PagePixels,
+    size: [usize; 2],
+    max_side: usize,
+    filter: CpuScaleFilter,
+) -> ColorImage {
+    let target = fit_size_within_limit(size, max_side);
+    if target == size {
+        return pixels.to_color_image(size);
+    }
+    let rgba = pixels.to_rgba_vec(size[0], size[1]);
+    let Some(source) = RgbaImage::from_raw(size[0] as u32, size[1] as u32, rgba) else {
+        return pixels.to_color_image(size);
+    };
+    let resized = resize_rgba(&source, target[0] as u32, target[1] as u32, filter);
+    ColorImage::from_rgba_unmultiplied(target, resized.as_raw())
+}
 
 pub(super) fn resize_rgba(
     image: &RgbaImage,
@@ -355,5 +393,34 @@ mod tests {
                 min_ssim[2]
             );
         }
+    }
+
+    #[test]
+    fn fit_size_within_limit_scales_oversized_pages_proportionally() {
+        assert_eq!(super::fit_size_within_limit([1200, 18000], 8192), [546, 8192]);
+        assert_eq!(super::fit_size_within_limit([18000, 1200], 8192), [8192, 546]);
+        assert_eq!(super::fit_size_within_limit([2000, 4000], 8192), [2000, 4000]);
+        assert_eq!(super::fit_size_within_limit([2000, 4000], 0), [2000, 4000]);
+    }
+
+    #[test]
+    fn color_image_within_texture_limit_downscales_only_when_exceeding_max_side() {
+        use crate::core::worker::PagePixels;
+        let pixels = PagePixels::Rgba(vec![200u8; 64 * 16 * 4].into());
+        let within = super::color_image_within_texture_limit(
+            &pixels,
+            [64, 16],
+            128,
+            CpuScaleFilter::CatmullRom,
+        );
+        assert_eq!(within.size, [64, 16]);
+
+        let downscaled = super::color_image_within_texture_limit(
+            &pixels,
+            [64, 16],
+            32,
+            CpuScaleFilter::CatmullRom,
+        );
+        assert_eq!(downscaled.size, [32, 8]);
     }
 }

@@ -242,7 +242,7 @@ mod tests {
 
     fn test_prepared_page(target_long_edge: u32, byte_size: usize) -> Arc<PreparedPage> {
         Arc::new(PreparedPage {
-            pixels: PagePixels::Rgba(Arc::<[u8]>::from([255, 255, 255, 255])),
+            pixels: PagePixels::Rgba(Arc::new(vec![255, 255, 255, 255])),
             original_width: 1,
             original_height: 1,
             display_width: 1,
