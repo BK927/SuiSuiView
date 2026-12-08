@@ -247,7 +247,7 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("settings.rendering.gpu", "GPU acceleration"),
     ("settings.rendering.gpu.help", "Use GPU upscalers and GPU display effects. Restart required after changing."),
     ("settings.rendering.gpu_upscaler", "GPU upscaler"),
-    ("settings.rendering.gpu_upscaler.help", "Upscaler used for screen enlargement when GPU acceleration is enabled. Auto routes confident webtoon/anime/manga pages to Anime4K M and keeps photos or uncertain images on the FSR fallback."),
+    ("settings.rendering.gpu_upscaler.help", "Upscaler used for screen enlargement when GPU acceleration is enabled. Auto probes upscaled books per book and routes confident webtoon/anime/manga pages to CuNNy 4x12 SOFT while keeping photos or ties on the FSR1 EASU+RCAS fallback."),
     ("settings.rendering.fixed_2x_min_scale", "Fixed-2x model minimum scale"),
     ("settings.rendering.fixed_2x_min_scale.help", "Fixed-2x upscalers (Anime4K etc.) are substituted with FSR when the needed upscale ratio is below this value. 100% = always use the selected model (2x upscale then downscale)."),
     ("settings.rendering.gpu_upscaler.disabled", "Available when GPU acceleration is enabled."),

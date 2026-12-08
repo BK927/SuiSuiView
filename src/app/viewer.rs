@@ -558,7 +558,14 @@ impl SuiSuiViewApp {
                     deband,
                     target_intent,
                 );
+                let live_auto_upscale = active_wgsl
+                    && wgpu_upscale_origin == UpscaleDecisionOrigin::AutoDefault
+                    && matches!(gpu_view_state.wgpu_scale, WgpuScaleState::Upscale { .. })
+                    && !self.debug_compare.enabled;
                 self.record_current_view_state(gpu_view_state, settled);
+                if live_auto_upscale {
+                    self.maybe_enqueue_upscale_probe_for_live_paint(index, source_key.page);
+                }
                 let gpu_painted = self.paint_ready_gpu_visual(
                     ctx,
                     painter,

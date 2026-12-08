@@ -8,9 +8,16 @@ fn upscale_probe_round_trips_and_defaults_when_absent() {
     let without: BookRecord = serde_json::from_str(&(base.to_owned() + "}")).unwrap();
     assert!(without.upscale_probe.is_none());
 
-    // A present probe survives a serialize/deserialize round-trip.
-    let with_probe = base.to_owned()
-        + r#","upscale_probe":{"winner":"wgsl_fsr1_easu_rcas","ssim_anime4k":0.91,"ssim_fsr":0.93,"pages":3,"version":1}}"#;
+    // A legacy v1 probe record still deserializes cleanly so old state files load without error.
+    let legacy_v1 = base.to_owned()
+        + r#","upscale_probe":{"winner":"anime4k_v32_cnn_x2_m","ssim_anime4k":0.91,"ssim_fsr":0.89,"pages":3,"version":1}}"#;
+    let legacy_record: BookRecord = serde_json::from_str(&legacy_v1).unwrap();
+    assert_eq!(legacy_record.upscale_probe.as_ref().map(|p| p.version), Some(1));
+
+    // A current probe survives a serialize/deserialize round-trip.
+    let with_probe = format!(
+        r#"{base},"upscale_probe":{{"winner":"wgsl_fsr1_easu_rcas","ssim_anime4k":0.91,"ssim_fsr":0.93,"pages":3,"version":{UPSCALE_PROBE_VERSION}}}}}"#
+    );
     let record: BookRecord = serde_json::from_str(&with_probe).unwrap();
     let reloaded: BookRecord =
         serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();

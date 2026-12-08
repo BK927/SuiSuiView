@@ -196,6 +196,18 @@ impl RealtimeSrResources {
         }
     }
 
+    pub(super) fn is_compiled(&self, method: WgpuUpscaleMethod) -> bool {
+        if !method.is_cunny() {
+            return true;
+        }
+        self.cunny.as_ref().is_some_and(|cunny| {
+            cunny
+                .variants
+                .iter()
+                .any(|variant| variant.method == method && variant.pipelines.is_some())
+        })
+    }
+
     pub(super) fn has_pending_async_work(&self, method: WgpuUpscaleMethod) -> bool {
         match method {
             method if method.is_artcnn() => {

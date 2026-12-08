@@ -40,7 +40,8 @@ pub struct BookRecord {
 
 /// Persisted outcome of the per-book AUTO upscaler round-trip probe. `winner` stores a
 /// [`WgpuUpscaleMethod::token`]; `version` guards against reusing a decision made by an
-/// older probe algorithm.
+/// older probe algorithm. `ssim_anime4k` keeps its v1 JSON field name while storing the
+/// current AUTO neural SR candidate's composite score for schema compatibility.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UpscaleProbeRecord {
     pub winner: String,
@@ -50,7 +51,7 @@ pub struct UpscaleProbeRecord {
     pub version: u32,
 }
 
-pub const UPSCALE_PROBE_VERSION: u32 = 1;
+pub const UPSCALE_PROBE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReadingPosition {

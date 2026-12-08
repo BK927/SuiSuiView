@@ -328,6 +328,7 @@ fn compact_wgpu_upscale_label(method: WgpuUpscaleMethod) -> String {
         WgpuUpscaleMethod::WgslNisStyle | WgpuUpscaleMethod::NvidiaNis => "NIS".to_owned(),
         WgpuUpscaleMethod::WgslAnime4kV32CnnX2S => "Anime4K S".to_owned(),
         WgpuUpscaleMethod::WgslAnime4kV32CnnX2M => "Anime4K M".to_owned(),
+        WgpuUpscaleMethod::Cunny4x12Soft => "CuNNy 4x12".to_owned(),
         WgpuUpscaleMethod::WgslSrLabSpanX2 => "SPAN".to_owned(),
         _ => abbreviate(method.label(), 14),
     }
@@ -414,14 +415,14 @@ mod tests {
         let probe = test_view_state(
             PrepareScaleState::Native,
             WgpuScaleState::Upscale {
-                method: WgpuUpscaleMethod::WgslAnime4kV32CnnX2M,
+                method: WgpuUpscaleMethod::Cunny4x12Soft,
                 origin: UpscaleDecisionOrigin::ProbeAuto,
                 substituted_below: None,
             },
         );
         assert_eq!(
             top_bar_scaler_summary(Some(&probe), i18n),
-            "Anime4K M·probe"
+            "CuNNy 4x12·probe"
         );
 
         // AUTO with no decision yet: the built-in default.

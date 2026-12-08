@@ -271,7 +271,9 @@ per-book file.
   present (`SUISUIVIEW_SR_LAB_SPAN_MANIFEST` names their manifest).
   Fixed 2x GPU SR upscalers skip tiny enlargements, can auto-stack once for
   large enlargement, and use the selected WGPU downscaler when their 2x/4x
-  output is larger than the final display size. The defaults remain CPU
+  output is larger than the final display size. Auto runs a per-book round-trip
+  probe only on books that actually upscale at native resolution, choosing
+  between CuNNy 4x12 SOFT and WGSL FSR1 EASU+RCAS. The defaults remain CPU
   CatmullRom and GPU Pyramid Lanczos3. The adjustment window also offers CPU
   Mitchell/Lanczos3 and GPU Pyramid Mitchell/Hamming, with linear-light scaling.
   GPU debanding offers Off/Weak/Medium/Strong and custom strength, radius, grain,

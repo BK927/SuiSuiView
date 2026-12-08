@@ -223,7 +223,7 @@ impl SuiSuiViewApp {
                 self.insert_prepared_page(key, page.clone());
                 decoded_cache_changed = true;
                 if !self.debug_compare.enabled {
-                    self.maybe_enqueue_upscale_probe(key, page);
+                    self.maybe_enqueue_upscale_probe(index, key, page);
                 }
                 self.commit_pending_page_turn_if_ready();
                 if self.spread_indices().contains(&index) {

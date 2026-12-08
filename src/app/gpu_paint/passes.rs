@@ -886,6 +886,7 @@ impl GpuPaintResources {
     ) -> bool {
         if !defer_initial_realtime_sr_frame(method)
             || self.intermediate_textures.peek(&key).is_some()
+            || (method.is_cunny() && self.realtime_sr.is_compiled(method))
         {
             return false;
         }

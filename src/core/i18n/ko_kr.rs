@@ -247,7 +247,7 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("settings.rendering.gpu", "GPU 가속"),
     ("settings.rendering.gpu.help", "GPU 업스케일러와 GPU 표시 효과를 사용합니다. 변경 시 앱을 다시 시작해야 합니다."),
     ("settings.rendering.gpu_upscaler", "GPU 가속 업스케일러"),
-    ("settings.rendering.gpu_upscaler.help", "GPU 가속이 활성화된 경우 화면 확대에 사용할 업스케일러입니다. Auto는 확실한 웹툰/아니메/만화를 Anime4K M으로 보내고, 사진이나 애매한 이미지는 FSR fallback을 사용합니다."),
+    ("settings.rendering.gpu_upscaler.help", "GPU 가속이 활성화된 경우 화면 확대에 사용할 업스케일러입니다. Auto는 확대가 필요한 책의 픽셀을 책 단위로 측정해 확실한 웹툰/아니메/만화는 CuNNy 4x12 SOFT로 보내고, 사진이나 차이가 작은 책은 FSR1 EASU+RCAS를 사용합니다."),
     ("settings.rendering.fixed_2x_min_scale", "2× 모델 최소 배율"),
     ("settings.rendering.fixed_2x_min_scale.help", "2배 전용 업스케일러(Anime4K 등)는 필요한 확대 배율이 이 값 미만이면 FSR로 대체됩니다. 100% = 항상 지정한 모델 사용(2배 확대 후 축소)."),
     ("settings.rendering.gpu_upscaler.disabled", "GPU 가속 활성화 시 선택할 수 있습니다."),

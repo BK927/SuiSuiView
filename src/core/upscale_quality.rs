@@ -82,8 +82,8 @@ pub struct QualityMetrics {
     psnr: f64,
     max_abs_diff: u8,
     different_pixel_ratio: f64,
-    edge_mae: f64,
-    ringing_score: f64,
+    pub edge_mae: f64,
+    pub ringing_score: f64,
 }
 
 pub fn run_upscale_quality_scan(

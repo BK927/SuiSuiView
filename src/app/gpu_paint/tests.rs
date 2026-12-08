@@ -205,6 +205,15 @@ fn hidden_realtime_sr_methods_defer_the_first_frame() {
 }
 
 #[test]
+fn cunny_reports_uncompiled_until_first_use() {
+    let sr = RealtimeSrResources::new();
+    assert!(!sr.is_compiled(WgpuUpscaleMethod::Cunny3x12Soft));
+    assert!(!sr.is_compiled(WgpuUpscaleMethod::CunnyFastSoft));
+    assert!(sr.is_compiled(WgpuUpscaleMethod::WgslAnime4kV32CnnX2M));
+    assert!(sr.is_compiled(WgpuUpscaleMethod::WgslFsr1EasuRcas));
+}
+
+#[test]
 fn realtime_sr_stage_texture_keys_separate_stack_stages() {
     let source_key = GpuPaintSourceKey {
         book: 1,

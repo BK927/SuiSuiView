@@ -102,6 +102,7 @@ fn recommended(method: WgpuUpscaleMethod) -> bool {
         method,
         WgpuUpscaleMethod::Auto
             | WgpuUpscaleMethod::WgslFsr1EasuRcas
+            | WgpuUpscaleMethod::Cunny4x12Soft
             | WgpuUpscaleMethod::WgslAnime4kV32CnnX2M
     )
 }
