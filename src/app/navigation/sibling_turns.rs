@@ -97,15 +97,42 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn sibling_book_hold_active(&self) -> bool {
-        self.sibling_book_visual_hold_until
-            .is_some_and(|until| Instant::now() < until)
+        sibling_hold_remaining(self.sibling_book_visual_hold_until, Instant::now()).is_some()
     }
 
+    /// Clear an expired burst-fallback hold before `show_viewer` paints so the
+    /// paint pass and post-paint repaint scheduler observe a consistent state.
+    pub(in crate::app) fn expire_sibling_book_hold_if_due(&mut self) {
+        if self.sibling_book_visual_hold_until.is_some()
+            && sibling_hold_remaining(self.sibling_book_visual_hold_until, Instant::now()).is_none()
+        {
+            self.sibling_book_visual_hold_until = None;
+        }
+    }
+
+    /// Remaining time until a burst-fallback hold expires, so `update_frame`
+    /// schedules one repaint to upgrade back to WGSL even without user input.
+    /// If the deadline crossed mid-frame (after `show_viewer` already drew the
+    /// fallback), clears the hold and returns `Some(Duration::ZERO)` for one
+    /// immediate upgrade frame instead of stranding the fallback on screen.
+    pub(in crate::app) fn sibling_book_hold_repaint_delay(&mut self) -> Option<Duration> {
+        let (remaining, expired_mid_frame) =
+            sibling_hold_repaint_plan(self.sibling_book_visual_hold_until, Instant::now());
+        if expired_mid_frame {
+            self.sibling_book_visual_hold_until = None;
+        }
+        remaining
+    }
+
+    /// True only while a multi-book burst is actively queued (or cooling down
+    /// from one). A single book open or single next/previous-file turn renders
+    /// directly through WGSL on the first frame instead of flashing a Bilinear
+    /// egui texture fallback and holding it for 260 ms.
     pub(in crate::app) fn sibling_book_transition_stabilizing(&self) -> bool {
-        self.loader_pending
-            || self.sibling_book_visual_pending
-            || self.sibling_book_hold_active()
-            || self.sibling_book_turn_reserved()
+        should_use_sibling_texture_fallback(
+            self.sibling_book_turn_reserved(),
+            self.sibling_book_hold_active(),
+        )
     }
 
     fn queue_sibling_book_turn(&mut self, direction: isize, cancellable: bool) {
@@ -181,6 +208,26 @@ impl SuiSuiViewApp {
             }
         }
     }
+}
+
+fn sibling_hold_remaining(until: Option<Instant>, now: Instant) -> Option<Duration> {
+    let until = until?;
+    (now < until).then(|| until.saturating_duration_since(now))
+}
+
+fn sibling_hold_repaint_plan(until: Option<Instant>, now: Instant) -> (Option<Duration>, bool) {
+    let Some(until) = until else {
+        return (None, false);
+    };
+    if now < until {
+        (Some(until.saturating_duration_since(now)), false)
+    } else {
+        (Some(Duration::ZERO), true)
+    }
+}
+
+fn should_use_sibling_texture_fallback(turn_reserved: bool, hold_active: bool) -> bool {
+    turn_reserved || hold_active
 }
 
 fn navigation_direction_for_sibling(direction: isize) -> NavigationDirection {
@@ -418,5 +465,43 @@ mod tests {
         assert_eq!(take_sibling_book_turn(&mut pending, &mut queue), Some(-1));
         assert_eq!(take_sibling_book_turn(&mut pending, &mut queue), Some(1));
         assert_eq!(take_sibling_book_turn(&mut pending, &mut queue), None);
+    }
+
+    #[test]
+    fn sibling_texture_fallback_only_fires_during_burst_or_active_hold() {
+        assert!(!should_use_sibling_texture_fallback(false, false));
+        assert!(should_use_sibling_texture_fallback(true, false));
+        assert!(should_use_sibling_texture_fallback(false, true));
+        assert!(should_use_sibling_texture_fallback(true, true));
+    }
+
+    #[test]
+    fn sibling_hold_remaining_reports_delay_until_expiry_and_stops_at_deadline() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_millis(260);
+
+        assert_eq!(sibling_hold_remaining(None, now), None);
+        assert_eq!(
+            sibling_hold_remaining(Some(deadline), now),
+            Some(Duration::from_millis(260))
+        );
+        assert_eq!(
+            sibling_hold_remaining(Some(deadline), now + Duration::from_millis(100)),
+            Some(Duration::from_millis(160))
+        );
+        assert_eq!(sibling_hold_remaining(Some(deadline), deadline), None);
+        assert_eq!(
+            sibling_hold_remaining(Some(deadline), deadline + Duration::from_millis(1)),
+            None
+        );
+        assert_eq!(sibling_hold_repaint_plan(None, now), (None, false));
+        assert_eq!(
+            sibling_hold_repaint_plan(Some(deadline), now + Duration::from_millis(100)),
+            (Some(Duration::from_millis(160)), false)
+        );
+        assert_eq!(
+            sibling_hold_repaint_plan(Some(deadline), deadline),
+            (Some(Duration::ZERO), true)
+        );
     }
 }

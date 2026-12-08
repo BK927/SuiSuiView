@@ -527,9 +527,13 @@ impl SuiSuiViewApp {
             } => {
                 let target_size = rect_target_size(page_rect, ctx.pixels_per_point());
                 let force_texture_fallback = self.sibling_book_transition_stabilizing();
+                let max_side = ctx.input(|input| input.max_texture_side);
+                let exceeds_texture_limit =
+                    max_side > 0 && (image_size[0] > max_side || image_size[1] > max_side);
                 let fixed_2x_sr_min_scale = self.settings.fixed_2x_sr_min_scale();
                 let deband = self.active_deband();
                 let active_wgsl = !force_texture_fallback
+                    && !exceeds_texture_limit
                     && gpu_visual_needs_wgsl(
                         image_size,
                         target_size,
@@ -648,7 +652,9 @@ impl SuiSuiViewApp {
 
         let wait_key = (self.gpu_paint_book_key(), self.current_page);
         if self.sibling_book_wgpu_present_wait == Some(wait_key) {
-            self.mark_current_book_visual_painted_with_hold(WGPU_SIBLING_VISIBLE_HOLD);
+            // A clean single-turn WGPU present is already final quality: clear
+            // the pending gate without entering a Bilinear fallback hold.
+            self.mark_current_book_visual_painted();
             return;
         }
 

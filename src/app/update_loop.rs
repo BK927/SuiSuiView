@@ -102,6 +102,7 @@ impl SuiSuiViewApp {
         record_update_phase!("status_surfaces");
 
         self.drain_cpu_adjustments(ctx);
+        self.expire_sibling_book_hold_if_due();
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
@@ -131,6 +132,12 @@ impl SuiSuiViewApp {
         // used; schedule a repaint for when the settle window expires so the exact
         // quality path re-renders automatically once input stops.
         if let Some(remaining) = self.zoom_settle_repaint_delay() {
+            ctx.request_repaint_after(remaining);
+        }
+        // If a rapid sibling-book burst ended during a Bilinear fallback hold,
+        // schedule one repaint when the hold expires so WGSL restores final
+        // quality automatically even without further input.
+        if let Some(remaining) = self.sibling_book_hold_repaint_delay() {
             ctx.request_repaint_after(remaining);
         }
         self.reveal_startup_window_after_first_frame(ctx);
