@@ -24,6 +24,10 @@ pub type SharedSource = Arc<dyn BookSource>;
 /// Per-page byte cap for every source, including plugin attachments.
 pub const MAX_SOURCE_PAGE_BYTES: u64 = 256 * 1024 * 1024;
 const FOLDER_ID_SAMPLE_BYTES: usize = 4 * 1024;
+/// Maximum pages whose file bytes are sampled when computing a folder's content
+/// fingerprint. Every page still contributes its relative path and exact byte
+/// size, while content samples span the sorted book uniformly from first to last.
+const FOLDER_ID_SAMPLE_PAGES: usize = 8;
 
 pub trait BookSource: Send + Sync {
     fn title(&self) -> &str;
@@ -421,7 +425,6 @@ struct FolderPage {
     relative_name: String,
     path: PathBuf,
     byte_size: u64,
-    content_sample: Option<[u8; 32]>,
 }
 
 impl FolderSource {
@@ -843,7 +846,12 @@ fn collect_folder_pages_bounded(
             continue;
         }
 
-        if path.is_dir() {
+        let is_dir = match entry.file_type() {
+            Ok(file_type) if file_type.is_symlink() => path.is_dir(),
+            Ok(file_type) => file_type.is_dir(),
+            Err(_) => path.is_dir(),
+        };
+        if is_dir {
             if depth >= MAX_FOLDER_SCAN_DEPTH {
                 continue;
             }
@@ -856,12 +864,10 @@ fn collect_folder_pages_bounded(
             let relative = path.strip_prefix(root).unwrap_or(&path);
             let relative_name = normalize_path_text(relative);
             let byte_size = entry.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-            let content_sample = folder_page_content_sample(&path, byte_size);
             pages.push(FolderPage {
                 relative_name,
                 path,
                 byte_size,
-                content_sample,
             });
         }
     }
@@ -879,7 +885,12 @@ fn collect_direct_folder_pages(
         let file_name = entry.file_name();
         let file_name = file_name.to_string_lossy();
 
-        if path.is_dir()
+        let is_dir = match entry.file_type() {
+            Ok(file_type) if file_type.is_symlink() => path.is_dir(),
+            Ok(file_type) => file_type.is_dir(),
+            Err(_) => path.is_dir(),
+        };
+        if is_dir
             || should_skip_component(&file_name)
             || !is_supported_image_name(&file_name)
         {
@@ -887,41 +898,52 @@ fn collect_direct_folder_pages(
         }
 
         let byte_size = entry.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-        let content_sample = folder_page_content_sample(&path, byte_size);
         pages.push(FolderPage {
             relative_name: file_name.into_owned(),
             path,
             byte_size,
-            content_sample,
         });
     }
 
     Ok(())
 }
 
+fn folder_sample_indices(len: usize) -> Vec<usize> {
+    if len <= FOLDER_ID_SAMPLE_PAGES {
+        return (0..len).collect();
+    }
+    let last = len - 1;
+    let steps = FOLDER_ID_SAMPLE_PAGES - 1;
+    (0..FOLDER_ID_SAMPLE_PAGES)
+        .map(|slot| slot * last / steps)
+        .collect()
+}
+
 fn folder_book_id(pages: &[FolderPage]) -> String {
     let mut hasher = Hasher::new();
-    hasher.update(b"suisuiview:folder-v2\0");
+    hasher.update(b"suisuiview:folder-v3\0");
     hasher.update(&(pages.len() as u64).to_le_bytes());
     for page in pages {
         hasher.update(page.relative_name.as_bytes());
         hasher.update(&[0]);
         hasher.update(&page.byte_size.to_le_bytes());
-        match page.content_sample {
+        hasher.update(&[0]);
+    }
+    for index in folder_sample_indices(pages.len()) {
+        let page = &pages[index];
+        hasher.update(&(index as u64).to_le_bytes());
+        match folder_page_content_sample(&page.path, page.byte_size) {
             Some(sample) => {
                 hasher.update(&[1]);
                 hasher.update(&sample);
             }
             None => {
-                // Preserve the old name+size fallback for a temporarily
-                // unreadable page. The page will report its own read error if
-                // selected, without making the entire folder impossible to open.
                 hasher.update(&[0]);
             }
         }
         hasher.update(&[0]);
     }
-    format!("folder-v2:{}", hasher.finalize().to_hex())
+    format!("folder-v3:{}", hasher.finalize().to_hex())
 }
 
 /// Bounded content identity for folder pages. Reading every byte of a large

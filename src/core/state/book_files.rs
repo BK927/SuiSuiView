@@ -1,3 +1,4 @@
+use super::book_index;
 use super::{BookRecord, StateStore};
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use crate::core::perf_trace::{self, PerfField};
@@ -71,29 +72,16 @@ impl StateStore {
             let mut books = self.books.borrow_mut();
             #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
             let mut scanned = 0usize;
-            let entries = match fs::read_dir(&self.books_dir) {
-                Ok(entries) => Some(entries),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error),
-            };
-            if let Some(entries) = entries {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                        continue;
-                    }
-                    let Ok(text) = fs::read_to_string(&path) else {
-                        continue;
-                    };
-                    if let Ok(record) = serde_json::from_str::<BookRecord>(&text) {
-                        if book_redirect_exists(&self.books_dir, &record.book_id) {
-                            continue;
-                        }
-                        books.records.insert(record.book_id.clone(), record);
-                        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
-                        {
-                            scanned += 1;
-                        }
+            let paths = book_index::collect_active_book_json_paths(&self.books_dir)?;
+            for path in paths {
+                let Ok(text) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                if let Ok(record) = serde_json::from_str::<BookRecord>(&text) {
+                    books.records.insert(record.book_id.clone(), record);
+                    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+                    {
+                        scanned += 1;
                     }
                 }
             }
@@ -108,32 +96,6 @@ impl StateStore {
             );
         }
         Ok(())
-    }
-
-    /// Visit every current book record in place, in unspecified order.
-    ///
-    /// [`Self::load_all_book_records`] deep-copies the whole library, which is
-    /// the wrong primitive for a question that only needs to look at it. Use
-    /// this for aggregates.
-    pub(super) fn for_each_book_record(&self, mut visit: impl FnMut(&BookRecord)) {
-        let _ = self.ensure_all_book_records_loaded();
-        let books = self.books.borrow();
-        for record in books.records.values() {
-            // A pending edit supersedes the parsed copy; it is visited below.
-            if self.pending_books.contains_key(&record.book_id) {
-                continue;
-            }
-            if book_redirect_exists(&self.books_dir, &record.book_id) {
-                continue;
-            }
-            visit(record);
-        }
-        for pending in self.pending_books.values() {
-            if book_redirect_exists(&self.books_dir, &pending.book_id) {
-                continue;
-            }
-            visit(pending);
-        }
     }
 
     pub(super) fn load_all_book_records(&self) -> Vec<BookRecord> {
@@ -394,6 +356,7 @@ mod tests {
             pending_books: Default::default(),
             state_dirty: false,
             books: Default::default(),
+            shared_index: Default::default(),
         }
     }
 

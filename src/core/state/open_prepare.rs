@@ -45,6 +45,10 @@ const DISCOVERY_RETRY_DELAY: Duration = Duration::from_millis(1);
 pub struct PreparedBookState {
     pub adoption: BookRecordAdoption,
     pub reading_position: Option<super::ReadingPosition>,
+    /// True when the finalized book record (freshly read under the books lock)
+    /// carries at least one manual page bookmark, so open-time rebase/remap
+    /// can skip locking entirely for unbookmarked books.
+    pub has_page_bookmarks: bool,
 }
 
 /// Best-effort read-only discovery produced away from the UI thread. The
@@ -152,6 +156,7 @@ impl StateStore {
             pending_books: self.pending_books.clone(),
             state_dirty: self.state_dirty,
             books: Default::default(),
+            shared_index: self.shared_index.clone(),
         }
     }
 
@@ -256,17 +261,36 @@ impl StateStore {
             return Ok(BookRecordAdoptionHint::DestinationExact { revision });
         }
 
-        let records = self.load_active_records_with_pending_fresh()?;
-        let exact = records
-            .iter()
-            .filter(|record| {
-                record.book_id != book_id && record_references_exact_path(record, wanted)
-            })
-            .collect::<Vec<_>>();
+        let mut candidate_ids =
+            self.shared_index
+                .path_candidates(&self.books_dir, revision, wanted)?;
+        for pending in self.pending_books.values() {
+            if pending.book_id != book_id
+                && record_references_exact_path(pending, wanted)
+                && !candidate_ids.iter().any(|id| id == &pending.book_id)
+            {
+                candidate_ids.push(pending.book_id.clone());
+            }
+        }
+        candidate_ids.retain(|id| id != book_id);
+        candidate_ids.sort_unstable();
+        candidate_ids.dedup();
+
+        let mut exact = Vec::new();
+        for candidate_id in candidate_ids {
+            if let Some(record) = self.active_record_with_pending_fresh(&candidate_id)? {
+                if record_references_exact_path(&record, wanted) {
+                    exact.push(record.book_id);
+                    if exact.len() > 1 {
+                        break;
+                    }
+                }
+            }
+        }
         Ok(match exact.as_slice() {
             [] => BookRecordAdoptionHint::NotFound { revision },
-            [record] => BookRecordAdoptionHint::Candidate {
-                book_id: record.book_id.clone(),
+            [candidate] => BookRecordAdoptionHint::Candidate {
+                book_id: candidate.clone(),
                 revision,
             },
             _ => BookRecordAdoptionHint::Ambiguous { revision },
@@ -342,15 +366,44 @@ impl StateStore {
         let adoption = match hint {
             BookRecordAdoptionHint::Candidate {
                 book_id: candidate, ..
-            } => run_book_catalog_mutation_locked(&books_dir, revision, || {
-                self.rekey_book_record_for_path_locked(&candidate, book_id, &wanted)
-            })?,
+            } => {
+                let outcome = run_book_catalog_mutation_locked(&books_dir, revision, || {
+                    self.rekey_book_record_for_path_locked(&candidate, book_id, &wanted)
+                })?;
+                if outcome == BookRecordAdoption::Adopted {
+                    let updated = self.books.borrow().records.get(book_id).cloned();
+                    self.shared_index.record_path_scope_mutation_locked(
+                        &books_dir,
+                        revision,
+                        revision.saturating_add(2),
+                        book_id,
+                        updated.as_ref(),
+                        Some(&candidate),
+                    );
+                    self.shared_index.record_bookmark_mutation_locked(
+                        &books_dir,
+                        book_id,
+                        updated.as_ref(),
+                        Some(&candidate),
+                    );
+                    self.shared_index.record_recent_mutation_locked(
+                        &books_dir,
+                        book_id,
+                        updated.as_ref(),
+                        Some(&candidate),
+                    );
+                }
+                outcome
+            }
             BookRecordAdoptionHint::DestinationExact { .. }
             | BookRecordAdoptionHint::NotFound { .. } => BookRecordAdoption::NotNeeded,
             BookRecordAdoptionHint::Ambiguous { .. } => BookRecordAdoption::Ambiguous,
         };
 
         let record = self.active_record_with_pending_fresh(book_id)?;
+        let has_page_bookmarks = record
+            .as_ref()
+            .is_some_and(|record| !record.page_bookmarks.is_empty());
         let reading_position = record.as_ref().and_then(|record| {
             if allow_identity_match {
                 record
@@ -385,6 +438,7 @@ impl StateStore {
         Ok(PreparedBookState {
             adoption,
             reading_position,
+            has_page_bookmarks,
         })
     }
 
@@ -397,46 +451,6 @@ impl StateStore {
             Some(pending) => Some(merge_reading_record(latest, pending)),
             None => latest,
         })
-    }
-
-    fn load_active_records_with_pending_fresh(&self) -> io::Result<Vec<BookRecord>> {
-        let mut records = Vec::new();
-        match fs::read_dir(&self.books_dir) {
-            Ok(entries) => {
-                for entry in entries {
-                    let path = entry?.path();
-                    if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
-                        continue;
-                    }
-                    let Ok(text) = fs::read_to_string(&path) else {
-                        continue;
-                    };
-                    let Ok(record) = serde_json::from_str::<BookRecord>(&text) else {
-                        continue;
-                    };
-                    if read_book_redirect(&self.books_dir, &record.book_id)?.is_none() {
-                        records.push(record);
-                    }
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        for pending in self.pending_books.values() {
-            if read_book_redirect(&self.books_dir, &pending.book_id)?.is_some() {
-                continue;
-            }
-            match records
-                .iter_mut()
-                .find(|record| record.book_id == pending.book_id)
-            {
-                Some(record) => {
-                    *record = merge_reading_record(Some(record.clone()), pending);
-                }
-                None => records.push(pending.clone()),
-            }
-        }
-        Ok(records)
     }
 
     /// Re-key a path-proven, single-scope record without opening a gap between
@@ -605,6 +619,13 @@ fn record_path_scope_fingerprint(record: &BookRecord) -> Vec<&str> {
     paths.sort_unstable();
     paths.dedup();
     paths
+}
+
+pub(super) fn record_path_scope_owned(record: &BookRecord) -> Vec<String> {
+    record_path_scope_fingerprint(record)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
 }
 
 pub(super) fn book_record_path_scope_changed(

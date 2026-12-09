@@ -128,6 +128,7 @@ impl SuiSuiViewApp {
         let message = delete_result_message(self.i18n(), mode, &plan.target, &result);
         match result {
             Ok(()) => {
+                super::sibling_books::invalidate_sibling_book_cache();
                 if let Some(next) = plan.success {
                     next.open_after_successful_delete(self, view_fallback);
                     self.notify(message);

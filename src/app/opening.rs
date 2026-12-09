@@ -421,7 +421,7 @@ impl SuiSuiViewApp {
             self.bookmark_rows.clear();
             self.forget_removed_bookmark_thumbnails();
         }
-        if rebase_archive_page_bookmarks_on_open(origin) {
+        if prepared_book_state.has_page_bookmarks && rebase_archive_page_bookmarks_on_open(origin) {
             match self
                 .store
                 .rebase_moved_archive_page_bookmarks(&book_id, &bookmark_path)
@@ -440,10 +440,9 @@ impl SuiSuiViewApp {
         }
         // Manual page bookmarks are independent of automatic resume. Re-resolve
         // only their page indices from their remembered names after adoption
-        // (and, for an archive, after a moved-path rebase). This is intentionally
-        // run on every folder/archive open; the store mutation is a no-op when
-        // the saved mapping already matches the source.
-        if remap_page_bookmarks_on_open(origin) {
+        // (and, for an archive, after a moved-path rebase). Skip locking on
+        // books that have no bookmarks according to the fresh open transaction.
+        if prepared_book_state.has_page_bookmarks && remap_page_bookmarks_on_open(origin) {
             match self
                 .store
                 .remap_page_bookmarks(&book_id, &bookmark_path, |page_name| {
@@ -549,9 +548,6 @@ impl SuiSuiViewApp {
         self.seed_upscale_decision_from_record(&book_id);
         self.clear_strip_dim_scan_state();
         self.kick_strip_dim_scan();
-        if let Some(thumbnails) = self.bookmark_thumbnails.as_mut() {
-            thumbnails.clear();
-        }
         self.page_errors.clear();
         self.edge_prompt = None;
         self.transition = None;

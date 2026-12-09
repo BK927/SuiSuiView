@@ -105,10 +105,44 @@ impl StateStore {
             let latest = read_book_record_fresh(&path, &update.book_id)?;
             let merged = merge_reading_record(latest.clone(), update);
             let write = || write_book_record_atomic(&path, &merged);
-            if book_record_path_scope_changed(latest.as_ref(), Some(&merged)) {
+            let path_changed = book_record_path_scope_changed(latest.as_ref(), Some(&merged));
+            if path_changed {
                 run_book_catalog_mutation_locked(&books_dir, revision, write)?;
+                self.shared_index.record_path_scope_mutation_locked(
+                    &books_dir,
+                    revision,
+                    revision.saturating_add(2),
+                    &merged.book_id,
+                    Some(&merged),
+                    None,
+                );
             } else {
                 write()?;
+            }
+            if super::book_index::bookmarks_changed(latest.as_ref(), Some(&merged)) {
+                self.shared_index.record_bookmark_mutation_locked(
+                    &books_dir,
+                    &merged.book_id,
+                    Some(&merged),
+                    None,
+                );
+            }
+            let recent_relevant = merged
+                .known_paths
+                .last()
+                .is_some_and(|known| !known.is_empty())
+                || latest.as_ref().is_some_and(|prev| {
+                    prev.known_paths
+                        .last()
+                        .is_some_and(|known| !known.is_empty())
+                });
+            if recent_relevant {
+                self.shared_index.record_recent_mutation_locked(
+                    &books_dir,
+                    &merged.book_id,
+                    Some(&merged),
+                    None,
+                );
             }
             self.books
                 .borrow_mut()
@@ -150,10 +184,45 @@ impl StateStore {
             let (result, changed) = mutate(&mut record);
             if changed || pending_was_merged {
                 let write = || write_book_record_atomic(&path, &record);
-                if book_record_path_scope_changed(latest_for_scope.as_ref(), Some(&record)) {
+                let path_changed =
+                    book_record_path_scope_changed(latest_for_scope.as_ref(), Some(&record));
+                if path_changed {
                     run_book_catalog_mutation_locked(&books_dir, revision, write)?;
+                    self.shared_index.record_path_scope_mutation_locked(
+                        &books_dir,
+                        revision,
+                        revision.saturating_add(2),
+                        &record.book_id,
+                        Some(&record),
+                        None,
+                    );
                 } else {
                     write()?;
+                }
+                if super::book_index::bookmarks_changed(latest_for_scope.as_ref(), Some(&record)) {
+                    self.shared_index.record_bookmark_mutation_locked(
+                        &books_dir,
+                        &record.book_id,
+                        Some(&record),
+                        None,
+                    );
+                }
+                let recent_relevant = record
+                    .known_paths
+                    .last()
+                    .is_some_and(|known| !known.is_empty())
+                    || latest_for_scope.as_ref().is_some_and(|prev| {
+                        prev.known_paths
+                            .last()
+                            .is_some_and(|known| !known.is_empty())
+                    });
+                if recent_relevant {
+                    self.shared_index.record_recent_mutation_locked(
+                        &books_dir,
+                        &record.book_id,
+                        Some(&record),
+                        None,
+                    );
                 }
             }
             self.books
@@ -195,10 +264,45 @@ impl StateStore {
             };
             if should_write {
                 let write = || write_book_record_atomic(&path, &record);
-                if book_record_path_scope_changed(latest_for_scope.as_ref(), Some(&record)) {
+                let path_changed =
+                    book_record_path_scope_changed(latest_for_scope.as_ref(), Some(&record));
+                if path_changed {
                     run_book_catalog_mutation_locked(&books_dir, revision, write)?;
+                    self.shared_index.record_path_scope_mutation_locked(
+                        &books_dir,
+                        revision,
+                        revision.saturating_add(2),
+                        &record.book_id,
+                        Some(&record),
+                        None,
+                    );
                 } else {
                     write()?;
+                }
+                if super::book_index::bookmarks_changed(latest_for_scope.as_ref(), Some(&record)) {
+                    self.shared_index.record_bookmark_mutation_locked(
+                        &books_dir,
+                        &record.book_id,
+                        Some(&record),
+                        None,
+                    );
+                }
+                let recent_relevant = record
+                    .known_paths
+                    .last()
+                    .is_some_and(|known| !known.is_empty())
+                    || latest_for_scope.as_ref().is_some_and(|prev| {
+                        prev.known_paths
+                            .last()
+                            .is_some_and(|known| !known.is_empty())
+                    });
+                if recent_relevant {
+                    self.shared_index.record_recent_mutation_locked(
+                        &books_dir,
+                        &record.book_id,
+                        Some(&record),
+                        None,
+                    );
                 }
             }
             self.books
@@ -623,6 +727,7 @@ mod tests {
             pending_books: BTreeMap::new(),
             state_dirty: false,
             books: Default::default(),
+            shared_index: Default::default(),
         }
     }
 

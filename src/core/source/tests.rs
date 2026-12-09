@@ -40,13 +40,42 @@ fn folder_book_id_uses_bounded_content_identity_not_only_name_and_size() {
 }
 
 #[test]
-fn folder_identity_uses_the_v2_fingerprint() {
-    let dir = temp_test_dir("folder-v2-id");
+fn folder_identity_uses_the_v3_fingerprint() {
+    let dir = temp_test_dir("folder-v3-id");
     fs::write(dir.join("page.jpg"), b"synthetic image contents").unwrap();
 
     let source = FolderSource::open(&dir).unwrap();
 
-    assert!(source.book_id().starts_with("folder-v2:"));
+    assert!(source.book_id().starts_with("folder-v3:"));
+}
+
+#[test]
+fn folder_sample_indices_span_first_to_last_and_cap_at_eight() {
+    assert_eq!(super::folder_sample_indices(0), Vec::<usize>::new());
+    assert_eq!(super::folder_sample_indices(5), vec![0, 1, 2, 3, 4]);
+    let many = super::folder_sample_indices(200);
+    assert_eq!(many.len(), 8);
+    assert_eq!(many[0], 0);
+    assert_eq!(*many.last().unwrap(), 199);
+    assert!(many.windows(2).all(|w| w[0] < w[1]));
+}
+
+#[test]
+fn folder_book_id_separates_bundle_sharing_first_pages_from_single_volume() {
+    let single = temp_test_dir("folder-v3-single-vol");
+    let bundle = temp_test_dir("folder-v3-bundle-vol");
+    for i in 0..10 {
+        let name = format!("page-{i:03}.jpg");
+        let body = format!("shared-first-volume-page-{i:03}");
+        fs::write(single.join(&name), &body).unwrap();
+        fs::write(bundle.join(&name), &body).unwrap();
+    }
+    for i in 10..24 {
+        fs::write(bundle.join(format!("page-{i:03}.jpg")), format!("extra-{i}")).unwrap();
+    }
+    let single_src = FolderSource::open(&single).unwrap();
+    let bundle_src = FolderSource::open(&bundle).unwrap();
+    assert_ne!(single_src.book_id(), bundle_src.book_id());
 }
 
 #[test]
@@ -388,4 +417,60 @@ fn temp_test_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("suisuiview-{name}-{stamp}"));
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+#[test]
+#[ignore = "synthetic release benchmark comparing folder-v3 8-page open vs all-page sampling"]
+fn synthetic_folder_v3_open_benchmark() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    const PAGES: usize = 200;
+    const SAMPLES: usize = 21;
+
+    let dir = temp_test_dir("folder-v3-bench");
+    let payload = vec![0xA5u8; 32 * 1024];
+    for idx in 0..PAGES {
+        fs::write(dir.join(format!("page-{idx:04}.jpg")), &payload).unwrap();
+    }
+
+    let mut v3_us = Vec::with_capacity(SAMPLES);
+    for _ in 0..SAMPLES {
+        let t = Instant::now();
+        let src = black_box(FolderSource::open(&dir).unwrap());
+        v3_us.push(t.elapsed().as_micros());
+        assert_eq!(src.page_count(), PAGES);
+    }
+    v3_us.sort_unstable();
+
+    let mut all_sample_us = Vec::with_capacity(SAMPLES);
+    for _ in 0..SAMPLES {
+        let t = Instant::now();
+        let mut pages = Vec::new();
+        super::collect_folder_pages(&dir, &dir, &mut pages).unwrap();
+        let mut acc = 0u64;
+        for page in &pages {
+            if let Some(sample) = super::folder_page_content_sample(&page.path, page.byte_size) {
+                acc = acc.wrapping_add(u64::from(sample[0]));
+            }
+        }
+        black_box(acc);
+        all_sample_us.push(t.elapsed().as_micros());
+    }
+    all_sample_us.sort_unstable();
+
+    let p95_idx = (SAMPLES * 95 / 100).min(SAMPLES - 1);
+    println!(
+        "{}",
+        serde_json::json!({
+            "benchmark": "synthetic_folder_v3_open",
+            "pages": PAGES,
+            "samples": SAMPLES,
+            "v3_median_us": v3_us[SAMPLES / 2],
+            "v3_p95_us": v3_us[p95_idx],
+            "all_pages_sample_median_us": all_sample_us[SAMPLES / 2],
+            "all_pages_sample_p95_us": all_sample_us[p95_idx],
+        })
+    );
+    let _ = fs::remove_dir_all(dir);
 }

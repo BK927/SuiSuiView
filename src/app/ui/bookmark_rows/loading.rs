@@ -6,6 +6,7 @@ mod tests;
 pub(super) struct LoadedCatalog {
     scope: BookmarkScopeKey,
     entries: Arc<Vec<PageBookmarkEntry>>,
+    initial: Option<(String, Vec<BookmarkRow>)>,
 }
 
 impl BookmarkRowsCache {
@@ -25,6 +26,7 @@ impl BookmarkRowsCache {
         if self.loading_scope.as_ref() != Some(&scope) {
             let store = fork_store();
             let requested_scope = scope.clone();
+            let initial_query = query.to_owned();
             self.loading.request(ctx, move || {
                 let _stall_scope =
                     crate::core::stall_trace::scope(crate::core::stall_trace::Stage::BookmarkList);
@@ -40,9 +42,18 @@ impl BookmarkRowsCache {
                         .unwrap_or_else(|| Ok(Vec::new())),
                 }
                 .map_err(|error| error.to_string())?;
+                // Pre-filter for the query active when the load started so the
+                // common case (no typing during load) finishes in one job and
+                // one repaint without spawning a second filter thread.
+                let initial_rows = filtered_bookmark_rows(
+                    entries.iter().cloned(),
+                    &initial_query,
+                    requested_scope.filter,
+                );
                 Ok(LoadedCatalog {
                     scope: requested_scope,
                     entries: Arc::new(entries),
+                    initial: Some((initial_query, initial_rows)),
                 })
             });
             self.loading_scope = Some(scope.clone());
@@ -57,7 +68,17 @@ impl BookmarkRowsCache {
             match result.and_then(|result| result) {
                 Ok(loaded) => {
                     self.scope_count = Some((loaded.scope.clone(), loaded.entries.len()));
-                    self.catalog = Some((loaded.scope, loaded.entries));
+                    self.catalog = Some((loaded.scope.clone(), loaded.entries));
+                    if let Some((initial_query, initial_rows)) = loaded.initial {
+                        if initial_query == query && loaded.scope == scope {
+                            self.rows = initial_rows;
+                            self.key = Some(BookmarkRowsKey {
+                                scope: loaded.scope,
+                                query: initial_query,
+                            });
+                            self.error = None;
+                        }
+                    }
                 }
                 Err(error) => self.error = Some(error),
             }

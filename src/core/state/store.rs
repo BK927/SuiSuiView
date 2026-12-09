@@ -38,6 +38,7 @@ impl StateStore {
             pending_books: BTreeMap::new(),
             state_dirty: false,
             books: Default::default(),
+            shared_index: Default::default(),
         }
     }
 

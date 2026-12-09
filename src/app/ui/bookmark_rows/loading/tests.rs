@@ -10,7 +10,11 @@ fn changing_search_and_active_book_during_initial_read_reuses_catalog() {
     let (tx, rx) = crossbeam_channel::bounded(1);
     cache.loading.request(&ctx, move || {
         rx.recv().unwrap();
-        Ok(LoadedCatalog { scope, entries: Arc::new(super::super::tests::sample_entries()) })
+        Ok(LoadedCatalog {
+            scope,
+            entries: Arc::new(super::super::tests::sample_entries()),
+            initial: None,
+        })
     });
     for search in ["c", "co", "cover"] {
         cache.refresh_async(&ctx, || panic!("must not reread catalog"), BookmarkFilter::All, Some("book-2"), Some("other.zip"), search);

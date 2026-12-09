@@ -126,7 +126,7 @@ pub struct PageBookmark {
     pub updated_at: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageBookmarkEntry {
     pub book_id: String,
     pub book_title: String,
@@ -173,6 +173,48 @@ impl StateStore {
     }
 
     pub fn recent_books(&self, limit: usize) -> Vec<BookRecord> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        if limit <= super::book_index::RECENT_INDEX_LIMIT {
+            if let Ok(slots) = self.shared_index.recent_book_slots(&self.books_dir) {
+                let mut candidates: BTreeMap<String, u64> = slots
+                    .into_iter()
+                    .map(|slot| (slot.book_id, slot.updated_at))
+                    .collect();
+                for pending in self.pending_books.values() {
+                    if pending
+                        .known_paths
+                        .last()
+                        .is_some_and(|path| !path.is_empty())
+                    {
+                        candidates.insert(pending.book_id.clone(), pending.updated_at);
+                    } else {
+                        candidates.remove(&pending.book_id);
+                    }
+                }
+                let mut ordered: Vec<(String, u64)> = candidates.into_iter().collect();
+                ordered.sort_by(|left, right| right.1.cmp(&left.1));
+                let mut records = Vec::with_capacity(limit.min(ordered.len()));
+                for (book_id, _) in ordered {
+                    if records.len() >= limit {
+                        break;
+                    }
+                    if let Some(record) = self.read_book_record(&book_id) {
+                        if record
+                            .known_paths
+                            .last()
+                            .is_some_and(|path| !path.is_empty())
+                        {
+                            records.push(record);
+                        }
+                    }
+                }
+                records.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+                records.truncate(limit);
+                return records;
+            }
+        }
         let mut records = self.load_all_book_records();
         // Automatic resume records continue to exist while recent locations
         // are disabled, but they are not recent-menu entries. Filter them
@@ -196,8 +238,17 @@ impl StateStore {
     }
 
     pub fn try_all_page_bookmarks(&self) -> std::io::Result<Vec<PageBookmarkEntry>> {
-        self.ensure_all_book_records_loaded()?;
-        Ok(self.all_page_bookmarks())
+        let mut entries = self.shared_index.all_page_bookmarks(&self.books_dir)?;
+        if !self.pending_books.is_empty() {
+            for pending in self.pending_books.values() {
+                if pending.page_bookmarks.is_empty() {
+                    continue;
+                }
+                entries.retain(|entry| entry.book_id != pending.book_id);
+                entries.extend(page_bookmark_entries_for_book(pending));
+            }
+        }
+        Ok(entries)
     }
 
     pub fn try_page_bookmark_entries(
@@ -212,10 +263,7 @@ impl StateStore {
     }
 
     pub fn all_page_bookmarks(&self) -> Vec<PageBookmarkEntry> {
-        self.load_all_book_records()
-            .iter()
-            .flat_map(page_bookmark_entries_for_book)
-            .collect()
+        self.try_all_page_bookmarks().unwrap_or_default()
     }
 
     pub fn page_bookmark_entries(
@@ -228,19 +276,18 @@ impl StateStore {
             .unwrap_or_default()
     }
 
-    /// Counts without materializing the library: this runs while the bookmark
-    /// popover is open, and cloning every record (and every string inside it)
-    /// to reach a single number showed up as popover-wide lag.
+    /// Counts without materializing the library: reads the shared revisioned
+    /// bookmark index without cloning every entry when no pending edits overlay it.
     pub fn all_page_bookmark_count(&self) -> usize {
-        let mut count = 0;
-        self.for_each_book_record(|record| {
-            count += record
-                .page_bookmarks
-                .iter()
-                .filter(|bookmark| !bookmark.source_path.is_empty())
-                .count();
-        });
-        count
+        if self.pending_books.is_empty() {
+            return self
+                .shared_index
+                .all_page_bookmark_count(&self.books_dir)
+                .unwrap_or(0);
+        }
+        self.try_all_page_bookmarks()
+            .map(|entries| entries.len())
+            .unwrap_or(0)
     }
 
     /// Display-only snapshot of the current book, loaded by open preparation or
@@ -530,8 +577,13 @@ impl StateStore {
         self.flush_pending_books()?;
         let mut removed = 0;
         let now = now_unix_nanos();
-        for record in self.load_all_book_records() {
-            if let Some(count) = self.mutate_book_record(&record.book_id, |record| {
+        let book_ids: BTreeSet<String> = self
+            .try_all_page_bookmarks()?
+            .into_iter()
+            .map(|entry| entry.book_id)
+            .collect();
+        for book_id in book_ids {
+            if let Some(count) = self.mutate_book_record(&book_id, |record| {
                 let previous_len = record.page_bookmarks.len();
                 record
                     .page_bookmarks
@@ -567,7 +619,7 @@ fn bookmark_path_rebase_candidate(old_path: &str, new_canonical: &Path) -> Optio
     }
 }
 
-fn page_bookmark_entries_for_book(book: &BookRecord) -> Vec<PageBookmarkEntry> {
+pub(super) fn page_bookmark_entries_for_book(book: &BookRecord) -> Vec<PageBookmarkEntry> {
     book.page_bookmarks
         .iter()
         .filter(|bookmark| !bookmark.source_path.is_empty())

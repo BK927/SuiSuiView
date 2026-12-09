@@ -3,9 +3,11 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod book_files;
+mod book_index;
 mod bookmarks;
 mod decoders;
 mod display;
@@ -668,6 +670,9 @@ pub struct StateStore {
     /// reopen; whole-library read-only views can otherwise remain temporarily
     /// stale for the lifetime of this store.
     books: RefCell<BookRecordCache>,
+    /// Shared across `fork_for_background()` so background bookmark lists and
+    /// open-time adoption discovery reuse warm revision-verified indexes.
+    shared_index: Arc<book_index::SharedBookCatalogIndex>,
 }
 
 /// Records already parsed. `all_loaded` means the directory scan has happened

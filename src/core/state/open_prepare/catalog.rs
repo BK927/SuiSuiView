@@ -152,7 +152,9 @@ pub(super) fn recover_book_record_migration(books_dir: &Path) -> io::Result<()> 
             // stale writers. A later recovery pass can retry cleanup.
         }
     }
-    remove_book_migration_journal(books_dir)
+    remove_book_migration_journal(books_dir)?;
+    super::super::book_index::invalidate_disk_indexes_after_recovery(books_dir);
+    Ok(())
 }
 
 pub(in crate::core::state) fn read_book_redirect(

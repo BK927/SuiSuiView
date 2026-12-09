@@ -212,6 +212,9 @@ impl SuiSuiViewApp {
                 Err(error) => self.notify_state_save_failed(&error),
             }
             self.bookmark_rows.clear();
+            if let Some(thumbnails) = self.bookmark_thumbnails.as_mut() {
+                thumbnails.clear();
+            }
         }
 
         self.transition = None;

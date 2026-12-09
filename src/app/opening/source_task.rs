@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::sibling_books::{same_path, sibling_book_path};
+use crate::app::sibling_books::{invalidate_sibling_book_cache, same_path, sibling_book_path};
 
 const SIBLING_OPEN_RETRY_LIMIT: usize = 16;
 
@@ -95,6 +95,7 @@ impl SuiSuiViewApp {
                     };
                     if sibling_direction.is_some() && attempt < SIBLING_OPEN_RETRY_LIMIT {
                         if let Err(LoaderFailure::Source(error)) = &result {
+                            invalidate_sibling_book_cache();
                             last_failure = Some(i18n.with_vars("status.open_failed", &[("path", path.display().to_string()), ("error", error.clone())]));
                             continue;
                         }

@@ -56,6 +56,7 @@ fn store_at(base: &Path) -> StateStore {
         pending_books: Default::default(),
         state_dirty: false,
         books: Default::default(),
+        shared_index: Default::default(),
     }
 }
 
