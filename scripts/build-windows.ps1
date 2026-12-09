@@ -32,16 +32,24 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'MSI transaction helper build/audit failed.' }
     $receiptPath = Join-Path $repo 'target/release-validation/build-receipt.json'
     if (Test-Path -LiteralPath $receiptPath) { Remove-Item -LiteralPath $receiptPath }
+    # The shipped CLI has no bench commands, so the decoder smoke test runs a
+    # dev-bench build of the same sources and default decoders. Build and copy
+    # it first; the shipped binaries are built last, so the executables hashed
+    # into the receipt below are the default-feature ones.
+    cargo build --release --locked --target $target --features dev-bench --bin suisuiview-cli
+    if ($LASTEXITCODE -ne 0) { throw 'Decoder probe build failed.' }
+    Copy-Item -LiteralPath "target/$target/release/suisuiview-cli.exe" -Destination target/release-validation/decoder-probe.exe
     cargo build --release --locked --target $target --bin suisuiview --bin suisuiview-cli --message-format=json-render-diagnostics > target/release-validation/build-artifacts.jsonl
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
-    Copy-Item -LiteralPath "target/$target/release/suisuiview-cli.exe" -Destination target/release-validation/decoder-probe.exe
+    $shippedHelp = & "target/$target/release/suisuiview-cli.exe" --help | Out-String
+    if ($LASTEXITCODE -ne 0 -or $shippedHelp -match '--perf-scan') { throw 'The shipped CLI is not the default-feature build.' }
     $env:SUISUIVIEW_ASSOCIATIONS_MANIFEST = Join-Path $repo 'target/release-validation/file-associations.json'
     cargo test --release --locked --target $target --lib --bin suisuiview --bin suisuiview-cli 2>&1 |
         Tee-Object target/release-validation/cargo-test.txt
     if ($LASTEXITCODE -ne 0) { throw 'Regression tests failed.' }
     cargo about generate --locked --target $target --fail --format json -o target/release-validation/licenses.json
     if ($LASTEXITCODE -ne 0) { throw 'Dependency license review failed.' }
-    python scripts/release_smoke.py --cli "target/$target/release/suisuiview-cli.exe" --output target/release-validation/decoder-smoke
+    python scripts/release_smoke.py --cli target/release-validation/decoder-probe.exe --output target/release-validation/decoder-smoke
     if ($LASTEXITCODE -ne 0) { throw 'Decoder/archive smoke tests failed.' }
     $endingCommit = git rev-parse HEAD
     if ($LASTEXITCODE -ne 0 -or $endingCommit -ne $commit) { throw 'Source commit changed during validation.' }
