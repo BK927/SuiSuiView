@@ -80,7 +80,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let wants_wgpu = wants_wgpu_for_startup(
         std::env::var_os(GPU_DEMOTION_GLOW_RESTART_ENV).is_some(),
         app::winit_host::glow_forced(),
-        app::winit_host::requested(),
         app::winit_host::enabled_for_settings(store.settings()),
     );
     let i18n = I18n::from_language(store.settings().language);
@@ -204,10 +203,9 @@ fn show_cli_redirect_message() {
 fn wants_wgpu_for_startup(
     demotion_glow_restart: bool,
     glow_forced: bool,
-    wgpu_forced: bool,
     wgpu_setting: bool,
 ) -> bool {
-    !demotion_glow_restart && !glow_forced && (wgpu_forced || wgpu_setting)
+    !demotion_glow_restart && !glow_forced && wgpu_setting
 }
 
 fn show_gpu_fallback_error(description: String) {
@@ -312,11 +310,11 @@ mod tests {
     }
 
     #[test]
-    fn demotion_restart_overrides_forced_wgpu_for_one_launch() {
-        assert!(!wants_wgpu_for_startup(true, false, true, true));
-        assert!(wants_wgpu_for_startup(false, false, true, false));
-        assert!(wants_wgpu_for_startup(false, false, false, true));
-        assert!(!wants_wgpu_for_startup(false, true, true, true));
+    fn demotion_restart_overrides_wgpu_setting_for_one_launch() {
+        assert!(!wants_wgpu_for_startup(true, false, true));
+        assert!(wants_wgpu_for_startup(false, false, true));
+        assert!(!wants_wgpu_for_startup(false, false, false));
+        assert!(!wants_wgpu_for_startup(false, true, true));
     }
 
     #[test]

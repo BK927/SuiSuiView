@@ -36,7 +36,7 @@ pub(super) fn show(ui: &mut egui::Ui, selected: &mut WgpuUpscaleMethod, i18n: I1
     );
     ui.separator();
     let mut changed = false;
-    for family in ["Basic", "Anime4K", "ACNet", "CuNNy", "ArtCNN", "SPAN"] {
+    for family in ["Basic", "Anime4K", "ACNet", "CuNNy", "ArtCNN"] {
         let choices: Vec<_> = WgpuUpscaleMethod::SETTINGS_CHOICES
             .into_iter()
             .filter(|method| *method != WgpuUpscaleMethod::None)
@@ -59,29 +59,10 @@ pub(super) fn show(ui: &mut egui::Ui, selected: &mut WgpuUpscaleMethod, i18n: I1
             .strong(),
         );
         for method in choices {
-            let unavailable = method == WgpuUpscaleMethod::WgslSrLabSpanX2 && !span_configured();
-            let response = ui
-                .add_enabled_ui(!unavailable, |ui| {
-                    ui.selectable_value(selected, method, method.settings_label_i18n(i18n))
-                })
-                .inner;
+            let response =
+                ui.selectable_value(selected, method, method.settings_label_i18n(i18n));
             changed |= response.changed();
-            if unavailable {
-                response.on_disabled_hover_text(text(i18n,
-                    "SPAN 모델 구성이 없습니다. 보유한 모델을 연결한 뒤 사용할 수 있습니다. 모델을 자동으로 다운로드하지 않습니다.",
-                    "No SPAN model is configured. Connect your existing model to use this option. Models are not downloaded automatically."));
-                ui.label(
-                    egui::RichText::new(text(
-                        i18n,
-                        "모델 연결 필요",
-                        "Model configuration required",
-                    ))
-                    .small()
-                    .weak(),
-                );
-            } else if method == WgpuUpscaleMethod::WgslSrLabSpanX2 {
-                response.on_hover_text(i18n.text("settings.rendering.slow_span.help"));
-            } else if method.experimental_selectable() {
+            if method.experimental_selectable() {
                 response.on_hover_text(i18n.text("settings.rendering.experimental_upscaler.help"));
             } else {
                 response.on_hover_text(match family {
@@ -116,20 +97,10 @@ fn family_of(method: WgpuUpscaleMethod) -> &'static str {
         | WgpuUpscaleMethod::WgslAcnetF8B4BoxLuma
         | WgpuUpscaleMethod::WgslAcnetF8B4HdnLuma
         | WgpuUpscaleMethod::WgslAcnetF8B4BoxHdnLuma => "ACNet",
-        WgpuUpscaleMethod::WgslSrLabSpanX2 => "SPAN",
         _ if method.token().contains("cunny") => "CuNNy",
         _ if method.token().contains("artcnn") => "ArtCNN",
         _ => "Basic",
     }
-}
-
-fn span_configured() -> bool {
-    [
-        "SUISUIVIEW_EXPERIMENT_SPAN_MANIFEST",
-        "SUISUIVIEW_SR_LAB_SPAN_MANIFEST",
-    ]
-    .iter()
-    .any(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()))
 }
 
 fn text<'a>(i18n: I18n, korean: &'a str, english: &'a str) -> &'a str {

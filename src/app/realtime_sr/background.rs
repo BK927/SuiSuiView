@@ -1,6 +1,6 @@
 //! Optional manual-SR refinement on the renderer's device and queue. UI calls
 //! never poll the device, wait for a channel, or join a thread.
-use super::{span::BackgroundSpanJob, RealtimeSrOutput};
+use super::RealtimeSrOutput;
 use crate::core::state::WgpuUpscaleMethod;
 use crossbeam_channel::{bounded, Receiver, Sender};
 use std::collections::{HashMap, HashSet};
@@ -190,33 +190,21 @@ impl Drop for BackgroundRefiner {
     }
 }
 
-enum Graph {
-    Texture(graph::TextureGraph),
-    Span(Box<BackgroundSpanJob>),
-}
+struct Graph(graph::TextureGraph);
 impl Graph {
     fn encode_next(
         &mut self,
-        device: &wgpu::Device,
+        _device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
     ) -> bool {
-        match self {
-            Self::Texture(g) => g.encode_next(queue, encoder),
-            Self::Span(g) => g.encode_next(device, encoder),
-        }
+        self.0.encode_next(queue, encoder)
     }
     fn output(&self) -> Arc<RealtimeSrOutput> {
-        match self {
-            Self::Texture(g) => g.output.clone(),
-            Self::Span(g) => g.output.clone(),
-        }
+        self.0.output.clone()
     }
     fn bytes(&self) -> usize {
-        match self {
-            Self::Texture(g) => g.bytes,
-            Self::Span(g) => g.bytes,
-        }
+        self.0.bytes
     }
 }
 
@@ -301,10 +289,6 @@ fn make_graph(
     {
         return Err("texture_limit");
     }
-    if request.method == WgpuUpscaleMethod::WgslSrLabSpanX2 {
-        return BackgroundSpanJob::new(device, source, size, allowance)
-            .map(|g| Graph::Span(Box::new(g)));
-    }
     let bytes = programs::graph_bytes(request.method, size).ok_or("size_overflow")?;
     if bytes > allowance {
         return Err("memory_budget");
@@ -312,7 +296,7 @@ fn make_graph(
     if let std::collections::hash_map::Entry::Vacant(entry) = programs.entry(request.method) {
         entry.insert(programs::Program::new(device, request.method).ok_or("unsupported_method")?);
     }
-    Ok(Graph::Texture(
+    Ok(Graph(
         programs
             .get(&request.method)
             .unwrap()
@@ -347,9 +331,6 @@ mod tests {
             WgpuUpscaleMethod::WgslArtcnnC4F16
         ));
         assert!(BackgroundRefiner::supports(WgpuUpscaleMethod::Cunny4x12Nvl));
-        assert!(BackgroundRefiner::supports(
-            WgpuUpscaleMethod::WgslSrLabSpanX2
-        ));
     }
     #[test]
     fn spread_reserves_both_outputs_and_shared_ab_input_once() {

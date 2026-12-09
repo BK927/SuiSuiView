@@ -34,10 +34,7 @@ pub(in crate::app) mod display_status;
 pub(in crate::app) mod refine;
 
 #[cfg(test)]
-use request::{
-    fit_mode_allows_display_upscale, parse_experimental_wgpu_upscale_method,
-    wgpu_upscale_method_from_settings,
-};
+use request::{fit_mode_allows_display_upscale, wgpu_upscale_method_from_settings};
 
 // Re-exported into the coordination module solely so the `tests` submodule can reach the
 // pool/pass helpers through its `use super::*` glob after the split.
@@ -226,9 +223,6 @@ impl CallbackTrait for GpuEffectCallback {
         resources.source_texture_budget_bytes = self.pool_budgets.source_texture_bytes;
         resources.intermediate_texture_budget_bytes = self.pool_budgets.intermediate_texture_bytes;
         resources.current_pass = self.ctx.cumulative_pass_nr();
-        resources
-            .realtime_sr
-            .begin_active_frame(resources.current_pass);
         let source_uploaded = resources.ensure_source_texture(
             device,
             queue,
@@ -341,19 +335,6 @@ impl CallbackTrait for GpuEffectCallback {
                 PerfField::Str("scale_direction", scale_plan.direction.token()),
             ],
         );
-        Vec::new()
-    }
-
-    fn finish_prepare(
-        &self,
-        _device: &wgpu::Device,
-        _queue: &wgpu::Queue,
-        _encoder: &mut wgpu::CommandEncoder,
-        callback_resources: &mut CallbackResources,
-    ) -> Vec<wgpu::CommandBuffer> {
-        if let Some(resources) = callback_resources.get_mut::<GpuPaintResources>() {
-            resources.finish_normal_sr_frame(&self.ctx);
-        }
         Vec::new()
     }
 

@@ -1,29 +1,30 @@
+#[cfg(feature = "dev-bench")]
 use crate::core::artcnn::ArtcnnVariant;
-use crate::core::worker::{
-    DecodeStrategy, OriginalRegion, DEFAULT_TARGET_LONG_EDGE, MIN_TARGET_LONG_EDGE,
-};
+#[cfg(feature = "dev-bench")]
+use crate::core::worker::{DecodeStrategy, DEFAULT_TARGET_LONG_EDGE, MIN_TARGET_LONG_EDGE};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+#[cfg(feature = "dev-bench")]
 mod artcnn_args;
-mod decoder_bench_args;
-mod gpu_copy_args;
-mod original_region_args;
 mod plugin_check_args;
-mod sr_lab_args;
+#[cfg(feature = "dev-bench")]
 mod upscale_method_arg;
+#[cfg(feature = "dev-bench")]
 mod upscale_render_args;
 
 const CLI_NAME: &str = "suisuiview-cli";
 
 pub const REDIRECT_MESSAGE: &str =
-    "CLI 명령은 suisuiview-cli를 사용하세요.\n예: suisuiview-cli --perf-scan <path>";
+    "CLI 명령은 suisuiview-cli를 사용하세요.\n예: suisuiview-cli --plugin-check <plugin-dir>";
 
+#[cfg(feature = "dev-bench")]
 const HELP: &str = "\
 SuiSuiView CLI
 
 Usage:
+  suisuiview-cli --plugin-check <plugin-dir> [--open <source-id> <locator>] [--pages <count>] [--catalog <catalog-id>]
   suisuiview-cli --perf-scan <path> [--perf-report <report.json>] [--perf-report-default] [--target-long-edge <px>] [--decode-strategy auto|image-crate]
   suisuiview-cli --quality-scan <path> [--target-long-edge <px>] [--quality-report <report.json>]
   suisuiview-cli --effect-bench <path> [--target-long-edge <px>] [--effect-report <report.json>] [--effect-report-default]
@@ -31,25 +32,25 @@ Usage:
   suisuiview-cli --upscale-quality-scan <path> [--source-long-edge <px>] [--target-long-edge <px>] [--upscale-quality-method <token>] [--upscale-quality-max-pages <count>] [--upscale-quality-report <report.json>] [--upscale-quality-report-default] [--upscale-quality-visuals <dir>]
   suisuiview-cli --cunny-probe --probe-method <token> [--probe-edge <px>] [--probe-report <report.json>] [--probe-report-default]
   suisuiview-cli --cunny-stage-stats <image> --stage-method <token> [--stage-long-edge <px>] [--stage-report <report.json>] [--stage-report-default]
-
   suisuiview-cli --upscale-render <method> <image> --upscale-output <png> --upscale-output-size <width>x<height>
-  suisuiview-cli --gpu-copy-bench <path> [--target-long-edge <px>] [--gpu-copy-iterations <count>] [--gpu-copy-max-pages <count>] [--gpu-copy-report <report.json>] [--gpu-copy-report-default]
-  suisuiview-cli --decoder-bench <path> [--decoder-iterations <count>] [--decoder-max-pages <count>] [--decoder-report <report.json>] [--decoder-report-default]
-  suisuiview-cli --original-region-bench <path> --region <x,y,width,height> [--page-index <index>] [--region-iterations <count>] [--region-report <report.json>] [--region-report-default]
   suisuiview-cli --artcnn-render <variant> <image> --artcnn-output <png>
   suisuiview-cli --artcnn-c4f16-render <image> --artcnn-output <png>
-  suisuiview-cli --sr-lab-inspect <manifest.json> [--sr-lab-report <report.json>] [--sr-lab-report-default]
-  suisuiview-cli --sr-lab-span-cpu-reference <manifest.json> <image> [--sr-lab-long-edge <px>] [--sr-lab-max-long-edge <px>] [--sr-lab-output <png>] [--sr-lab-report <report.json>] [--sr-lab-report-default]
-  suisuiview-cli --sr-lab-span-gpu-reference <manifest.json> <image> [--sr-lab-long-edge <px>] [--sr-lab-max-long-edge <px>] [--sr-lab-output <png>] [--sr-lab-report <report.json>] [--sr-lab-report-default] [--sr-lab-compare-cpu]
-  suisuiview-cli --sr-lab-span-session-bench <manifest.json> <image> [--sr-lab-long-edge <px>] [--sr-lab-max-long-edge <px>] [--sr-lab-warmups <count>] [--sr-lab-iterations <count>] [--sr-lab-report <report.json>] [--sr-lab-report-default]
-  suisuiview-cli --sr-lab-span-gpu-tiled-reference <manifest.json> <image> [--sr-lab-long-edge <px>] [--sr-lab-max-long-edge <px>] [--sr-lab-tile-edge <px>] [--sr-lab-output <png>] [--sr-lab-report <report.json>] [--sr-lab-report-default] [--sr-lab-compare-cpu]
+
+Options:
+  -h, --help    Show this help.
+";
+
+#[cfg(not(feature = "dev-bench"))]
+const HELP: &str = "\
+SuiSuiView CLI
+
+Usage:
   suisuiview-cli --plugin-check <plugin-dir> [--open <source-id> <locator>] [--pages <count>] [--catalog <catalog-id>]
 
 Options:
   -h, --help    Show this help.
 
-Decoder bench accepts a single file, CBZ/ZIP, or a recursive folder and does
-not change production decoder defaults.
+Developer benchmark commands require building with `--features dev-bench`.
 ";
 
 #[derive(Debug, Clone)]
@@ -60,22 +61,26 @@ pub enum CliAction {
 
 #[derive(Debug, Clone)]
 pub enum CliCommand {
+    #[cfg(feature = "dev-bench")]
     PerfScan {
         path: PathBuf,
         report_path: Option<PathBuf>,
         target_long_edge: u32,
         decode_strategy: DecodeStrategy,
     },
+    #[cfg(feature = "dev-bench")]
     QualityScan {
         path: PathBuf,
         target_long_edge: u32,
         report_path: Option<PathBuf>,
     },
+    #[cfg(feature = "dev-bench")]
     EffectBench {
         path: PathBuf,
         target_long_edge: u32,
         report_path: Option<PathBuf>,
     },
+    #[cfg(feature = "dev-bench")]
     UpscaleBench {
         path: PathBuf,
         source_long_edge: u32,
@@ -84,6 +89,7 @@ pub enum CliCommand {
         max_pages: Option<usize>,
         report_path: Option<PathBuf>,
     },
+    #[cfg(feature = "dev-bench")]
     UpscaleQualityScan {
         path: PathBuf,
         source_long_edge: u32,
@@ -95,6 +101,7 @@ pub enum CliCommand {
     },
     /// Synthetic structural probes for one CuNNy variant: impulse, flat field
     /// and per-axis edges, for telling a wiring fault from a weights fault.
+    #[cfg(feature = "dev-bench")]
     CunnyProbe {
         method: crate::core::state::WgpuUpscaleMethod,
         probe_edge: u32,
@@ -102,83 +109,26 @@ pub enum CliCommand {
     },
     /// Per-pass activation statistics for one CuNNy variant: the check that
     /// localises a silently mis-ported convolution chain to a pass index.
+    #[cfg(feature = "dev-bench")]
     CunnyStageStats {
         image: PathBuf,
         method: crate::core::state::WgpuUpscaleMethod,
         long_edge: u32,
         report_path: Option<PathBuf>,
     },
-    GpuCopyBench {
-        path: PathBuf,
-        target_long_edge: u32,
-        iterations: usize,
-        max_pages: usize,
-        report_path: Option<PathBuf>,
-    },
-    DecoderBench {
-        path: PathBuf,
-        iterations: usize,
-        max_pages: usize,
-        report_path: Option<PathBuf>,
-    },
-    OriginalRegionBench {
-        path: PathBuf,
-        page_index: usize,
-        region: OriginalRegion,
-        iterations: usize,
-        report_path: Option<PathBuf>,
-    },
+    #[cfg(feature = "dev-bench")]
     ArtcnnRender {
         variant: ArtcnnVariant,
         method: crate::core::state::WgpuUpscaleMethod,
         input_path: PathBuf,
         output_path: PathBuf,
     },
+    #[cfg(feature = "dev-bench")]
     UpscaleRender {
         method: crate::core::state::WgpuUpscaleMethod,
         input_path: PathBuf,
         output_path: PathBuf,
         output_size: [usize; 2],
-    },
-    SrLabInspect {
-        manifest_path: PathBuf,
-        report_path: Option<PathBuf>,
-    },
-    SrLabSpanCpuReference {
-        manifest_path: PathBuf,
-        input_path: PathBuf,
-        long_edge: Option<u32>,
-        max_long_edge: Option<u32>,
-        output_path: Option<PathBuf>,
-        report_path: Option<PathBuf>,
-    },
-    SrLabSpanGpuReference {
-        manifest_path: PathBuf,
-        input_path: PathBuf,
-        long_edge: Option<u32>,
-        max_long_edge: Option<u32>,
-        output_path: Option<PathBuf>,
-        report_path: Option<PathBuf>,
-        compare_cpu: bool,
-    },
-    SrLabSpanGpuTiledReference {
-        manifest_path: PathBuf,
-        input_path: PathBuf,
-        long_edge: Option<u32>,
-        max_long_edge: Option<u32>,
-        tile_edge: usize,
-        output_path: Option<PathBuf>,
-        report_path: Option<PathBuf>,
-        compare_cpu: bool,
-    },
-    SrLabSpanSessionBench {
-        manifest_path: PathBuf,
-        input_path: PathBuf,
-        long_edge: Option<u32>,
-        max_long_edge: Option<u32>,
-        warmups: usize,
-        iterations: usize,
-        report_path: Option<PathBuf>,
     },
     PluginCheck {
         dir: PathBuf,
@@ -234,62 +184,41 @@ pub fn parse_args(args: Vec<OsString>) -> Result<CliAction, CliError> {
     if is_help_arg(&first) {
         return Ok(CliAction::Help);
     }
-    if first == "--perf-scan" {
-        return parse_perf_scan(args).map(CliAction::Command);
-    }
-    if first == "--quality-scan" {
-        return parse_quality_scan(args).map(CliAction::Command);
-    }
-    if first == "--effect-bench" {
-        return parse_effect_bench(args).map(CliAction::Command);
-    }
-    if first == "--upscale-bench" {
-        return parse_upscale_bench(args).map(CliAction::Command);
-    }
-    if first == "--upscale-quality-scan" {
-        return parse_upscale_quality_scan(args).map(CliAction::Command);
-    }
-    if first == "--upscale-render" {
-        return upscale_render_args::parse(args).map(CliAction::Command);
-    }
-    if first == "--cunny-probe" {
-        return parse_cunny_probe(args).map(CliAction::Command);
-    }
-    if first == "--cunny-stage-stats" {
-        return parse_cunny_stage_stats(args).map(CliAction::Command);
-    }
-    if first == "--gpu-copy-bench" {
-        return gpu_copy_args::parse(args).map(CliAction::Command);
-    }
-    if first == "--decoder-bench" {
-        return decoder_bench_args::parse(args).map(CliAction::Command);
-    }
-    if first == "--original-region-bench" {
-        return original_region_args::parse(args).map(CliAction::Command);
-    }
-    if first == "--artcnn-c4f16-render" {
-        return artcnn_args::parse_c4f16(args).map(CliAction::Command);
-    }
-    if first == "--artcnn-render" {
-        return artcnn_args::parse_variant(args).map(CliAction::Command);
-    }
-    if first == "--sr-lab-inspect" {
-        return sr_lab_args::parse_inspect(args).map(CliAction::Command);
-    }
-    if first == "--sr-lab-span-cpu-reference" {
-        return sr_lab_args::parse_span_cpu_reference(args).map(CliAction::Command);
-    }
-    if first == "--sr-lab-span-gpu-reference" {
-        return sr_lab_args::parse_span_gpu_reference(args).map(CliAction::Command);
-    }
-    if first == "--sr-lab-span-gpu-tiled-reference" {
-        return sr_lab_args::parse_span_gpu_tiled_reference(args).map(CliAction::Command);
-    }
-    if first == "--sr-lab-span-session-bench" {
-        return sr_lab_args::parse_span_session_bench(args).map(CliAction::Command);
-    }
     if first == "--plugin-check" {
         return plugin_check_args::parse(args).map(CliAction::Command);
+    }
+    #[cfg(feature = "dev-bench")]
+    {
+        if first == "--perf-scan" {
+            return parse_perf_scan(args).map(CliAction::Command);
+        }
+        if first == "--quality-scan" {
+            return parse_quality_scan(args).map(CliAction::Command);
+        }
+        if first == "--effect-bench" {
+            return parse_effect_bench(args).map(CliAction::Command);
+        }
+        if first == "--upscale-bench" {
+            return parse_upscale_bench(args).map(CliAction::Command);
+        }
+        if first == "--upscale-quality-scan" {
+            return parse_upscale_quality_scan(args).map(CliAction::Command);
+        }
+        if first == "--upscale-render" {
+            return upscale_render_args::parse(args).map(CliAction::Command);
+        }
+        if first == "--cunny-probe" {
+            return parse_cunny_probe(args).map(CliAction::Command);
+        }
+        if first == "--cunny-stage-stats" {
+            return parse_cunny_stage_stats(args).map(CliAction::Command);
+        }
+        if first == "--artcnn-c4f16-render" {
+            return artcnn_args::parse_c4f16(args).map(CliAction::Command);
+        }
+        if first == "--artcnn-render" {
+            return artcnn_args::parse_variant(args).map(CliAction::Command);
+        }
     }
 
     Err(CliError::new(format!(
@@ -307,7 +236,8 @@ fn is_help_arg(arg: &OsString) -> bool {
 }
 
 fn is_cli_command_arg(arg: &OsString) -> bool {
-    arg == "--perf-scan"
+    arg == "--plugin-check"
+        || arg == "--perf-scan"
         || arg == "--quality-scan"
         || arg == "--effect-bench"
         || arg == "--upscale-bench"
@@ -315,22 +245,14 @@ fn is_cli_command_arg(arg: &OsString) -> bool {
         || arg == "--cunny-stage-stats"
         || arg == "--cunny-probe"
         || arg == "--upscale-render"
-        || arg == "--gpu-copy-bench"
-        || arg == "--decoder-bench"
-        || arg == "--original-region-bench"
         || arg == "--artcnn-render"
         || arg == "--artcnn-c4f16-render"
-        || arg == "--sr-lab-inspect"
-        || arg == "--sr-lab-span-cpu-reference"
-        || arg == "--sr-lab-span-gpu-reference"
-        || arg == "--sr-lab-span-gpu-tiled-reference"
-        || arg == "--sr-lab-span-session-bench"
-        || arg == "--plugin-check"
 }
 
 impl CliCommand {
     fn run(self) -> Result<(), String> {
         match self {
+            #[cfg(feature = "dev-bench")]
             Self::PerfScan {
                 path,
                 report_path,
@@ -343,6 +265,7 @@ impl CliCommand {
                 decode_strategy,
             )
             .map_err(|error| format!("perf scan failed: {error}")),
+            #[cfg(feature = "dev-bench")]
             Self::QualityScan {
                 path,
                 target_long_edge,
@@ -353,6 +276,7 @@ impl CliCommand {
                 report_path.as_deref(),
             )
             .map_err(|error| format!("quality scan failed: {error}")),
+            #[cfg(feature = "dev-bench")]
             Self::EffectBench {
                 path,
                 target_long_edge,
@@ -363,6 +287,7 @@ impl CliCommand {
                 target_long_edge,
             )
             .map_err(|error| format!("effect bench failed: {error}")),
+            #[cfg(feature = "dev-bench")]
             Self::UpscaleBench {
                 path,
                 source_long_edge,
@@ -379,6 +304,7 @@ impl CliCommand {
                 max_pages,
             )
             .map_err(|error| format!("upscale bench failed: {error}")),
+            #[cfg(feature = "dev-bench")]
             Self::UpscaleQualityScan {
                 path,
                 source_long_edge,
@@ -397,6 +323,7 @@ impl CliCommand {
                 max_pages,
             )
             .map_err(|error| format!("upscale quality scan failed: {error}")),
+            #[cfg(feature = "dev-bench")]
             Self::CunnyProbe {
                 method,
                 probe_edge,
@@ -410,6 +337,7 @@ impl CliCommand {
                         None => Ok(()),
                     }
                 }),
+            #[cfg(feature = "dev-bench")]
             Self::CunnyStageStats {
                 image,
                 method,
@@ -424,46 +352,7 @@ impl CliCommand {
                         None => Ok(()),
                     }
                 }),
-            Self::GpuCopyBench {
-                path,
-                target_long_edge,
-                iterations,
-                max_pages,
-                report_path,
-            } => crate::core::gpu_copy_bench::run_gpu_copy_bench(
-                &path,
-                report_path.as_deref(),
-                target_long_edge,
-                iterations,
-                max_pages,
-            )
-            .map_err(|error| format!("gpu copy bench failed: {error}")),
-            Self::DecoderBench {
-                path,
-                iterations,
-                max_pages,
-                report_path,
-            } => crate::core::decoder_bench::run_decoder_bench(
-                &path,
-                report_path.as_deref(),
-                iterations,
-                max_pages,
-            )
-            .map_err(|error| format!("decoder bench failed: {error}")),
-            Self::OriginalRegionBench {
-                path,
-                page_index,
-                region,
-                iterations,
-                report_path,
-            } => crate::core::original_region_bench::run_original_region_bench(
-                &path,
-                report_path.as_deref(),
-                page_index,
-                region,
-                iterations,
-            )
-            .map_err(|error| format!("original region bench failed: {error}")),
+            #[cfg(feature = "dev-bench")]
             Self::ArtcnnRender {
                 variant,
                 method,
@@ -476,6 +365,7 @@ impl CliCommand {
                 &output_path,
             )
             .map_err(|error| format!("{} render failed: {error}", variant.label())),
+            #[cfg(feature = "dev-bench")]
             Self::UpscaleRender {
                 method,
                 input_path,
@@ -488,88 +378,12 @@ impl CliCommand {
                 output_size,
             )
             .map_err(|error| format!("{} render failed: {error}", method.label())),
-            Self::SrLabInspect {
-                manifest_path,
-                report_path,
-            } => crate::core::sr_lab::run_sr_lab_inspect(&manifest_path, report_path.as_deref())
-                .map_err(|error| format!("SR Lab inspect failed: {error}")),
-            Self::SrLabSpanCpuReference {
-                manifest_path,
-                input_path,
-                long_edge,
-                max_long_edge,
-                output_path,
-                report_path,
-            } => crate::core::sr_lab::cpu::run_span_cpu_reference(
-                &manifest_path,
-                &input_path,
-                long_edge,
-                max_long_edge,
-                output_path.as_deref(),
-                report_path.as_deref(),
-            )
-            .map_err(|error| format!("SR Lab SPAN CPU reference failed: {error}")),
-            Self::SrLabSpanGpuReference {
-                manifest_path,
-                input_path,
-                long_edge,
-                max_long_edge,
-                output_path,
-                report_path,
-                compare_cpu,
-            } => crate::core::sr_lab::gpu::run_span_gpu_reference(
-                &manifest_path,
-                &input_path,
-                long_edge,
-                max_long_edge,
-                output_path.as_deref(),
-                report_path.as_deref(),
-                compare_cpu,
-            )
-            .map_err(|error| format!("SR Lab SPAN GPU reference failed: {error}")),
-            Self::SrLabSpanGpuTiledReference {
-                manifest_path,
-                input_path,
-                long_edge,
-                max_long_edge,
-                tile_edge,
-                output_path,
-                report_path,
-                compare_cpu,
-            } => crate::core::sr_lab::gpu::tiled::run_span_gpu_tiled_reference(
-                &manifest_path,
-                &input_path,
-                long_edge,
-                max_long_edge,
-                tile_edge,
-                output_path.as_deref(),
-                report_path.as_deref(),
-                compare_cpu,
-            )
-            .map_err(|error| format!("SR Lab SPAN GPU tiled reference failed: {error}")),
-            Self::SrLabSpanSessionBench {
-                manifest_path,
-                input_path,
-                long_edge,
-                max_long_edge,
-                warmups,
-                iterations,
-                report_path,
-            } => crate::core::sr_lab::gpu::run_span_gpu_session_bench(
-                &manifest_path,
-                &input_path,
-                long_edge,
-                max_long_edge,
-                warmups,
-                iterations,
-                report_path.as_deref(),
-            )
-            .map_err(|error| format!("SR Lab SPAN GPU session benchmark failed: {error}")),
             Self::PluginCheck { dir, options } => plugin_check_args::run(&dir, options),
         }
     }
 }
 
+#[cfg(feature = "dev-bench")]
 fn parse_perf_scan(mut args: impl Iterator<Item = OsString>) -> Result<CliCommand, CliError> {
     let path = required_path(&mut args, "usage: suisuiview-cli --perf-scan <path>")?;
     let mut report_path = None;
@@ -603,6 +417,7 @@ fn parse_perf_scan(mut args: impl Iterator<Item = OsString>) -> Result<CliComman
     })
 }
 
+#[cfg(feature = "dev-bench")]
 fn parse_quality_scan(mut args: impl Iterator<Item = OsString>) -> Result<CliCommand, CliError> {
     let path = required_path(&mut args, "usage: suisuiview-cli --quality-scan <path>")?;
     let mut target_long_edge = DEFAULT_TARGET_LONG_EDGE;
@@ -628,6 +443,7 @@ fn parse_quality_scan(mut args: impl Iterator<Item = OsString>) -> Result<CliCom
     })
 }
 
+#[cfg(feature = "dev-bench")]
 fn parse_effect_bench(mut args: impl Iterator<Item = OsString>) -> Result<CliCommand, CliError> {
     let path = required_path(&mut args, "usage: suisuiview-cli --effect-bench <path>")?;
     let mut target_long_edge = DEFAULT_TARGET_LONG_EDGE;
@@ -652,6 +468,7 @@ fn parse_effect_bench(mut args: impl Iterator<Item = OsString>) -> Result<CliCom
     })
 }
 
+#[cfg(feature = "dev-bench")]
 fn parse_upscale_bench(mut args: impl Iterator<Item = OsString>) -> Result<CliCommand, CliError> {
     let path = required_path(&mut args, "usage: suisuiview-cli --upscale-bench <path>")?;
     let mut target_long_edge = DEFAULT_TARGET_LONG_EDGE;
@@ -692,6 +509,7 @@ fn parse_upscale_bench(mut args: impl Iterator<Item = OsString>) -> Result<CliCo
     })
 }
 
+#[cfg(feature = "dev-bench")]
 fn parse_cunny_probe(mut args: impl Iterator<Item = OsString>) -> Result<CliCommand, CliError> {
     let mut method = None;
     let mut probe_edge = crate::core::cunny_probe::DEFAULT_PROBE_EDGE;
@@ -717,6 +535,7 @@ fn parse_cunny_probe(mut args: impl Iterator<Item = OsString>) -> Result<CliComm
     })
 }
 
+#[cfg(feature = "dev-bench")]
 fn parse_cunny_stage_stats(
     mut args: impl Iterator<Item = OsString>,
 ) -> Result<CliCommand, CliError> {
@@ -752,6 +571,7 @@ fn parse_cunny_stage_stats(
     })
 }
 
+#[cfg(feature = "dev-bench")]
 fn write_json_report<T: serde::Serialize>(
     path: &std::path::Path,
     report: &T,
@@ -767,6 +587,7 @@ fn write_json_report<T: serde::Serialize>(
     Ok(())
 }
 
+#[cfg(feature = "dev-bench")]
 fn parse_upscale_quality_scan(
     mut args: impl Iterator<Item = OsString>,
 ) -> Result<CliCommand, CliError> {
@@ -822,6 +643,7 @@ fn parse_upscale_quality_scan(
     })
 }
 
+#[cfg(feature = "dev-bench")]
 fn required_path(
     args: &mut impl Iterator<Item = OsString>,
     message: &'static str,
@@ -831,6 +653,7 @@ fn required_path(
         .ok_or_else(|| CliError::new(message))
 }
 
+#[cfg(feature = "dev-bench")]
 fn required_u32(
     args: &mut impl Iterator<Item = OsString>,
     flag: &'static str,
@@ -840,6 +663,7 @@ fn required_u32(
         .ok_or_else(|| CliError::new(format!("{flag} requires a positive integer")))
 }
 
+#[cfg(feature = "dev-bench")]
 fn required_usize(
     args: &mut impl Iterator<Item = OsString>,
     flag: &'static str,
@@ -849,14 +673,18 @@ fn required_usize(
         .ok_or_else(|| CliError::new(format!("{flag} requires a positive integer")))
 }
 
+#[cfg(feature = "dev-bench")]
 fn unknown_arg(arg: OsString) -> CliError {
     CliError::new(format!("unknown argument: {}", arg.to_string_lossy()))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_gui_cli_redirect_arg, parse_args, CliAction, CliCommand};
+    use super::{is_gui_cli_redirect_arg, parse_args, CliAction};
+    #[cfg(feature = "dev-bench")]
+    use super::CliCommand;
     use std::ffi::OsString;
+    #[cfg(feature = "dev-bench")]
     use std::path::PathBuf;
 
     #[test]
@@ -868,6 +696,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "dev-bench")]
     #[test]
     fn perf_scan_preserves_existing_flags() {
         let action = parse_args(vec![
@@ -895,6 +724,7 @@ mod tests {
         assert_eq!(target_long_edge, 2048);
     }
 
+    #[cfg(feature = "dev-bench")]
     #[test]
     fn upscale_source_long_edge_defaults_from_target() {
         let action = parse_args(vec![
@@ -915,6 +745,7 @@ mod tests {
         assert_eq!(source_long_edge, 2048);
     }
 
+    #[cfg(feature = "dev-bench")]
     #[test]
     fn upscale_bench_accepts_method_and_max_pages() {
         let action = parse_args(vec![
@@ -942,13 +773,14 @@ mod tests {
         assert_eq!(max_pages, Some(1));
     }
 
+    #[cfg(feature = "dev-bench")]
     #[test]
     fn upscale_quality_accepts_method_and_max_pages() {
         let action = parse_args(vec![
             OsString::from("--upscale-quality-scan"),
             OsString::from("book.cbz"),
             OsString::from("--upscale-quality-method"),
-            OsString::from("srlab_span_x2"),
+            OsString::from("cunny_4x12_soft"),
             OsString::from("--upscale-quality-max-pages"),
             OsString::from("2"),
         ])
@@ -964,11 +796,12 @@ mod tests {
         };
         assert_eq!(
             method_filter,
-            Some(crate::core::state::WgpuUpscaleMethod::WgslSrLabSpanX2)
+            Some(crate::core::state::WgpuUpscaleMethod::Cunny4x12Soft)
         );
         assert_eq!(max_pages, Some(2));
     }
 
+    #[cfg(feature = "dev-bench")]
     #[test]
     fn upscale_quality_method_reports_its_flag_name_when_missing_token() {
         let error = parse_args(vec![
@@ -985,45 +818,11 @@ mod tests {
 
     #[test]
     fn gui_redirect_matches_existing_cli_entrypoints() {
+        assert!(is_gui_cli_redirect_arg(&OsString::from("--plugin-check")));
         assert!(is_gui_cli_redirect_arg(&OsString::from("--perf-scan")));
-        assert!(is_gui_cli_redirect_arg(&OsString::from("--gpu-copy-bench")));
         assert!(is_gui_cli_redirect_arg(&OsString::from("--help")));
         assert!(!is_gui_cli_redirect_arg(&OsString::from(
             "C:/books/book.cbz"
         )));
-    }
-
-    #[test]
-    fn gpu_copy_bench_preserves_iteration_flags() {
-        let action = parse_args(vec![
-            OsString::from("--gpu-copy-bench"),
-            OsString::from("book.cbz"),
-            OsString::from("--target-long-edge"),
-            OsString::from("4096"),
-            OsString::from("--gpu-copy-iterations"),
-            OsString::from("7"),
-            OsString::from("--gpu-copy-max-pages"),
-            OsString::from("3"),
-            OsString::from("--gpu-copy-report"),
-            OsString::from("gpu-copy.json"),
-        ])
-        .unwrap();
-
-        let CliAction::Command(CliCommand::GpuCopyBench {
-            path,
-            target_long_edge,
-            iterations,
-            max_pages,
-            report_path,
-        }) = action
-        else {
-            panic!("expected gpu copy bench command");
-        };
-
-        assert_eq!(path, PathBuf::from("book.cbz"));
-        assert_eq!(target_long_edge, 4096);
-        assert_eq!(iterations, 7);
-        assert_eq!(max_pages, 3);
-        assert_eq!(report_path, Some(PathBuf::from("gpu-copy.json")));
     }
 }

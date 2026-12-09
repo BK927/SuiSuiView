@@ -479,14 +479,6 @@ fn wgpu_upscale_method_settings_normalize_only_unselectable_methods_to_auto() {
         settings.wgpu_upscale_method,
         WgpuUpscaleMethod::WgslArtcnnC4F32Ds
     );
-
-    settings.wgpu_upscale_method = WgpuUpscaleMethod::WgslSrLabSpanX2;
-    settings.normalize_product_choices();
-
-    assert_eq!(
-        settings.wgpu_upscale_method,
-        WgpuUpscaleMethod::WgslSrLabSpanX2
-    );
 }
 
 #[test]
@@ -503,6 +495,7 @@ fn an_upscaler_this_build_dropped_costs_only_that_one_setting() {
         "Cunny4x32Soft",
         "Cunny4x32Ds",
         "Cunny8x32Ds",
+        "WgslSrLabSpanX2",
     ] {
         let settings: AppSettings = serde_json::from_str(&format!(
             r#"{{"wgpu_upscale_method":"{name}","strip_wheel_scroll_pct":42}}"#

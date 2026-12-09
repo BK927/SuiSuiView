@@ -1,6 +1,6 @@
 use super::glow_window::{create_gl_display, startup_placement, GlutinWindowContext};
 use super::SuiSuiViewApp;
-use super::{elapsed_ms, injected_failure, HostFailureStage, Stage, WinitHostApp};
+use super::{elapsed_ms, HostFailureStage, Stage, WinitHostApp};
 use crate::app::runtime::{AppRuntime, StartupReveal};
 use egui_winit::winit;
 use std::sync::Arc;
@@ -10,9 +10,6 @@ impl WinitHostApp {
         &mut self,
         event_loop: &winit::event_loop::ActiveEventLoop,
     ) -> Result<(), String> {
-        if let Some(error) = injected_failure(HostFailureStage::GlCreate) {
-            return Err(error);
-        }
         let options = self
             .options
             .take()
@@ -83,10 +80,6 @@ impl WinitHostApp {
             gl.clear(glow::COLOR_BUFFER_BIT);
         }
         egui_glow.paint(gl_window.window());
-        if let Some(error) = injected_failure(HostFailureStage::GlSwap) {
-            self.fail(event_loop, HostFailureStage::GlSwap, error);
-            return;
-        }
         if let Err(error) = gl_window.swap_buffers() {
             self.fail(event_loop, HostFailureStage::GlSwap, error);
             return;

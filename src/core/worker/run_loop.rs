@@ -144,7 +144,6 @@ pub(in crate::core::worker) fn run_worker(
                     } else {
                         let bytes = state.take_read(page_id).unwrap_or_else(|| {
                             read_source_bytes(
-                                state.source_bytes_cache.as_mut(),
                                 &mut state.read_ahead,
                                 &source,
                                 &book_id,

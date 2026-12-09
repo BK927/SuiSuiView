@@ -175,11 +175,7 @@ pub fn gpu_methods_for_filter(
         None => WgpuUpscaleMethod::GPU_METHODS
             .iter()
             .copied()
-            .filter(|method| {
-                !method.is_artcnn()
-                    && !method.is_cunny()
-                    && !matches!(method, WgpuUpscaleMethod::WgslSrLabSpanX2)
-            })
+            .filter(|method| !method.is_artcnn() && !method.is_cunny())
             .collect(),
     }
 }

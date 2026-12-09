@@ -266,9 +266,7 @@ per-book file.
   amounts and panel snapping.
 - Rendering: GPU acceleration (changing it restarts the app), GPU upscaler, CPU
   upscale filter, linear-light downscaling, debanding, fast sampled/scaled
-  decode, EXIF orientation, and embedded ICC conversion. Manifest-backed SR Lab
-  SPAN x2 is available as a slow manual GPU upscaler when local SPAN weights are
-  present (`SUISUIVIEW_SR_LAB_SPAN_MANIFEST` names their manifest).
+  decode, EXIF orientation, and embedded ICC conversion.
   Fixed 2x GPU SR upscalers skip tiny enlargements, can auto-stack once for
   large enlargement, and use the selected WGPU downscaler when their 2x/4x
   output is larger than the final display size. Auto runs a per-book round-trip
@@ -355,7 +353,7 @@ not decode the source or run full SR again, and its size does not reduce the cos
 of preparing that result. These model comparisons require WGPU.
 
 **Display first, replace when refined** is optional and off by default. With a
-supported manually selected Anime4K, CuNNy, ACNet, or configured SPAN model, it
+supported manually selected Anime4K, CuNNy, or ACNet model, it
 shows a complete FSR1 EASU+RCAS image using the same debanding and color controls,
 then replaces it after the selected model finishes. It resumes GPU batches after
 150 ms without input, keeps only the current requests, and replaces a two-page
@@ -537,7 +535,7 @@ standalone files.
 
 The top-bar compare toggle opens a shared-scale A/B view of the actual display
 chain. Both sides start from the current settings. Select existing Anime4K, CuNNy,
-ACNet, ArtCNN, configured SPAN or other available methods independently; missing
+ACNet, ArtCNN, or other available methods independently; missing
 or unsupported choices show a reason. Wipe, synchronized side-by-side viewing,
 and the cached-result loupe are available in the comparison controls.
 

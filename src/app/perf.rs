@@ -4,10 +4,10 @@
 )]
 
 use crate::core::perf_trace::{self, PerfField};
+#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use std::env;
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
-use std::sync::Mutex;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use sysinfo::{ProcessesToUpdate, System};
@@ -23,10 +23,6 @@ const AUTO_PAGE_TURN_INTERVAL_MS_ENV: &str = "SUISUIVIEW_PERF_AUTO_PAGE_TURN_INT
 const AUTO_PAGE_TURN_CLOSE_DELAY_MS_ENV: &str = "SUISUIVIEW_PERF_AUTO_PAGE_TURN_CLOSE_DELAY_MS";
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 const START_PAGE_INDEX_ENV: &str = "SUISUIVIEW_PERF_START_PAGE_INDEX";
-const ADJACENT_SEED_PREFETCH_ENV: &str = "SUISUIVIEW_EXPERIMENT_ADJACENT_SEED_PREFETCH";
-const ADJACENT_SEED_MEMORY_GUARD_ENV: &str = "SUISUIVIEW_EXPERIMENT_ADJACENT_SEED_MEMORY_GUARD";
-const TEXTURE_PREWARM_ENV: &str = "SUISUIVIEW_EXPERIMENT_TEXTURE_PREWARM";
-const ORIGINAL_TEXTURE_ONLY_ENV: &str = "SUISUIVIEW_EXPERIMENT_ORIGINAL_TEXTURE_ONLY";
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 const AUTO_PAGE_TURN_INITIAL_DELAY: Duration = Duration::from_millis(1500);
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -236,63 +232,19 @@ pub(super) fn record_startup_seed_prepare(
 }
 
 pub(super) fn adjacent_seed_prefetch_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        adjacent_seed_prefetch_value_enabled(env::var(ADJACENT_SEED_PREFETCH_ENV).ok().as_deref())
-    })
+    true
 }
 
 pub(super) fn adjacent_seed_memory_guard_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        adjacent_seed_memory_guard_value_enabled(
-            env::var(ADJACENT_SEED_MEMORY_GUARD_ENV).ok().as_deref(),
-        )
-    })
+    false
 }
 
 pub(super) fn texture_prewarm_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        default_enabled_experiment_value(env::var(TEXTURE_PREWARM_ENV).ok().as_deref())
-    })
+    true
 }
 
 pub(super) fn original_texture_only_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        opt_in_experiment_value_enabled(env::var(ORIGINAL_TEXTURE_ONLY_ENV).ok().as_deref())
-    })
-}
-
-fn adjacent_seed_prefetch_value_enabled(value: Option<&str>) -> bool {
-    default_enabled_experiment_value(value)
-}
-
-fn adjacent_seed_memory_guard_value_enabled(value: Option<&str>) -> bool {
-    opt_in_experiment_value_enabled(value)
-}
-
-fn default_enabled_experiment_value(value: Option<&str>) -> bool {
-    !matches!(
-        value.map(str::trim),
-        Some(value)
-            if value.eq_ignore_ascii_case("0")
-                || value.eq_ignore_ascii_case("false")
-                || value.eq_ignore_ascii_case("off")
-                || value.eq_ignore_ascii_case("no")
-    )
-}
-
-fn opt_in_experiment_value_enabled(value: Option<&str>) -> bool {
-    matches!(
-        value.map(str::trim),
-        Some(value)
-            if value.eq_ignore_ascii_case("1")
-                || value.eq_ignore_ascii_case("true")
-                || value.eq_ignore_ascii_case("on")
-                || value.eq_ignore_ascii_case("yes")
-    )
+    false
 }
 
 pub(super) fn record_adjacent_seed_prefetch_prepare(
@@ -602,47 +554,4 @@ pub(super) fn record_app_shutdown(
 
 pub(super) fn flush() {
     let _ = perf_trace::flush_timeout(PERF_FLUSH_TIMEOUT);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        adjacent_seed_memory_guard_value_enabled, adjacent_seed_prefetch_value_enabled,
-        opt_in_experiment_value_enabled,
-    };
-
-    #[test]
-    fn adjacent_seed_prefetch_is_default_on_with_explicit_opt_out() {
-        assert!(adjacent_seed_prefetch_value_enabled(None));
-        assert!(adjacent_seed_prefetch_value_enabled(Some("")));
-        assert!(adjacent_seed_prefetch_value_enabled(Some("1")));
-        assert!(adjacent_seed_prefetch_value_enabled(Some("true")));
-        assert!(!adjacent_seed_prefetch_value_enabled(Some("0")));
-        assert!(!adjacent_seed_prefetch_value_enabled(Some("false")));
-        assert!(!adjacent_seed_prefetch_value_enabled(Some("OFF")));
-        assert!(!adjacent_seed_prefetch_value_enabled(Some(" no ")));
-    }
-
-    #[test]
-    fn adjacent_seed_memory_guard_is_opt_in() {
-        assert!(!adjacent_seed_memory_guard_value_enabled(None));
-        assert!(!adjacent_seed_memory_guard_value_enabled(Some("")));
-        assert!(!adjacent_seed_memory_guard_value_enabled(Some("0")));
-        assert!(adjacent_seed_memory_guard_value_enabled(Some("1")));
-        assert!(adjacent_seed_memory_guard_value_enabled(Some("true")));
-        assert!(adjacent_seed_memory_guard_value_enabled(Some(" ON ")));
-    }
-
-    #[test]
-    fn opt_in_experiment_requires_affirmative_value() {
-        assert!(!opt_in_experiment_value_enabled(None));
-        assert!(!opt_in_experiment_value_enabled(Some("")));
-        assert!(opt_in_experiment_value_enabled(Some("1")));
-        assert!(opt_in_experiment_value_enabled(Some("true")));
-        assert!(opt_in_experiment_value_enabled(Some("ON")));
-        assert!(opt_in_experiment_value_enabled(Some(" yes ")));
-        assert!(!opt_in_experiment_value_enabled(Some("0")));
-        assert!(!opt_in_experiment_value_enabled(Some("false")));
-        assert!(!opt_in_experiment_value_enabled(Some("off")));
-    }
 }

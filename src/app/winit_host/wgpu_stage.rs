@@ -1,8 +1,6 @@
 use super::glow_window::{create_plain_window, reveal_main_window, startup_placement};
 use super::SuiSuiViewApp;
-use super::{
-    elapsed_ms, injected_failure, HostFailureStage, HostStartFailure, Stage, WinitHostApp,
-};
+use super::{elapsed_ms, HostFailureStage, HostStartFailure, Stage, WinitHostApp};
 use crate::app::runtime::{AppRuntime, StartupReveal};
 use egui::ViewportId;
 use egui_wgpu::winit::Painter;
@@ -179,10 +177,6 @@ impl WinitHostApp {
         egui_state.handle_platform_output(&window, full_output.platform_output);
         let mut clipped_primitives =
             egui_ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
-        if let Some(error) = injected_failure(HostFailureStage::FirstWgpuFrame) {
-            self.fail(event_loop, HostFailureStage::FirstWgpuFrame, error);
-            return;
-        }
         let clear = [0.015, 0.016, 0.020, 1.0];
         if color_managed {
             self.monitor_color.as_mut().unwrap().paint(

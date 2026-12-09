@@ -8,7 +8,7 @@ use std::env;
 use std::fs::{self, File};
 use std::io::{self, Seek, Write};
 use std::path::{Path, PathBuf};
-#[cfg(feature = "bench-native-webp")]
+#[cfg(feature = "native-webp")]
 use webp::{AnimEncoder as WebpAnimEncoder, AnimFrame as WebpAnimFrame, WebPConfig};
 use zip::write::SimpleFileOptions;
 
@@ -398,7 +398,7 @@ fn animation_palette() -> Vec<u8> {
     ]
 }
 
-#[cfg(feature = "bench-native-webp")]
+#[cfg(feature = "native-webp")]
 fn write_animation_webp(path: &Path) -> Result<(), String> {
     let width = 96;
     let height = 64;
@@ -427,15 +427,15 @@ fn write_animation_webp(path: &Path) -> Result<(), String> {
     fs::write(path, &*encoded).map_err(|error| error.to_string())
 }
 
-#[cfg(not(feature = "bench-native-webp"))]
+#[cfg(not(feature = "native-webp"))]
 fn write_animation_webp(_path: &Path) -> Result<(), String> {
     Err(
-        "--profile animation requires --features bench-native-webp to generate animated WebP"
+        "--profile animation requires --features native-webp to generate animated WebP"
             .to_owned(),
     )
 }
 
-#[cfg(feature = "bench-native-webp")]
+#[cfg(feature = "native-webp")]
 fn animation_rgba_frame(width: u32, height: u32, index: usize) -> Vec<u8> {
     let mut pixels = vec![0u8; width as usize * height as usize * 4];
     for y in 0..height {

@@ -21,15 +21,10 @@ use dpi_guard::DpiSizeGuard;
 use glow_window::GlutinWindowContext;
 use prewarm::{recv_prewarm_report, run_wgpu_prewarm, PrewarmReport, PrewarmedWgpu};
 
-// The "handoff" naming in these external-facing strings (CLI arg + env vars) is
-// kept for external compatibility even though the module was renamed to winit_host.
-const REQUEST_ARG: &str = "--experimental-app-handoff";
-const REQUEST_ENV: &str = "SUISUIVIEW_EXPERIMENT_APP_HANDOFF";
 /// Forces the Glow-only host regardless of the persisted renderer setting.
 /// Testing hook: lets a harness exercise the Glow path without touching the
-/// user's state.json (mirror of `REQUEST_ENV`, which forces WGPU).
+/// user's state.json.
 const FORCE_GLOW_ENV: &str = "SUISUIVIEW_FORCE_GLOW";
-const FAIL_STAGE_ENV: &str = "SUISUIVIEW_HANDOFF_FAIL_STAGE";
 /// Opt-in startup timing line on stdout for the lifecycle benchmark. Without
 /// it the app prints nothing, as the diagnostics rules require.
 const SUMMARY_LOG_ENV: &str = "SUISUIVIEW_HANDOFF_LOG";
@@ -43,10 +38,6 @@ pub(crate) struct WinitHostOptions {
     pub(crate) icon: egui::IconData,
     pub(crate) default_window_size: [f32; 2],
     pub(crate) min_window_size: [f32; 2],
-}
-
-pub(crate) fn requested() -> bool {
-    std::env::var_os(REQUEST_ENV).is_some() || std::env::args_os().any(|arg| arg == REQUEST_ARG)
 }
 
 pub(crate) fn glow_forced() -> bool {
@@ -125,7 +116,6 @@ pub(crate) enum HostFailureStage {
     WgpuPrewarm,
     WgpuSurfaceAttach,
     WgpuRenderState,
-    FirstWgpuFrame,
     Unknown,
 }
 
@@ -138,7 +128,6 @@ impl HostFailureStage {
             Self::WgpuPrewarm => "wgpu_prewarm",
             Self::WgpuSurfaceAttach => "wgpu_surface_attach",
             Self::WgpuRenderState => "wgpu_render_state",
-            Self::FirstWgpuFrame => "first_wgpu_frame",
             Self::Unknown => "unknown",
         }
     }
@@ -316,11 +305,7 @@ impl WinitHostApp {
         self.metrics.prewarm_device_type = report.device_type;
         match report.result {
             Ok(prewarmed) => {
-                if let Some(error) = injected_failure(HostFailureStage::WgpuPrewarm) {
-                    self.metrics.prewarm_error = Some(error);
-                } else {
-                    self.prewarmed_wgpu = Some(prewarmed);
-                }
+                self.prewarmed_wgpu = Some(prewarmed);
             }
             Err(error) => {
                 self.metrics.prewarm_error = Some(error);
@@ -582,9 +567,4 @@ fn window_live_state(_window: &winit::window::Window) -> dpi_guard::WindowLiveSt
         visible: true,
         maximized: false,
     }
-}
-
-fn injected_failure(stage: HostFailureStage) -> Option<String> {
-    let requested = std::env::var(FAIL_STAGE_ENV).ok()?;
-    (requested == stage.key()).then(|| format!("injected handoff failure at {}", stage.key()))
 }

@@ -91,15 +91,6 @@ impl RefineCoordinator {
 }
 
 impl GpuPaintResources {
-    pub(super) fn finish_normal_sr_frame(&mut self, ctx: &egui::Context) {
-        if let Some(active) = self
-            .realtime_sr
-            .finish_active_frame(ctx.cumulative_pass_nr())
-        {
-            ctx.data_mut(|data| data.insert_temp(egui::Id::new("normal-span-was-active"), active));
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(super) fn enqueue_background_refine(
         &mut self,
@@ -415,7 +406,6 @@ impl CallbackTrait for RefineFrameFinish {
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         if let Some(resources) = resources.get_mut::<GpuPaintResources>() {
-            resources.finish_normal_sr_frame(&self.ctx);
             if resources.refine.worker.is_some()
                 || self
                     .ctx
@@ -443,23 +433,17 @@ impl SuiSuiViewApp {
         let enabled = self.settings.background_refine
             && self.settings.wgpu_upscale_method != WgpuUpscaleMethod::Auto;
         let was_active_key = egui::Id::new("background-refine-was-active");
-        let (was_active, normal_span) = painter.ctx().data(|data| {
-            (
-                data.get_temp::<bool>(was_active_key).unwrap_or(false),
-                data.get_temp::<bool>(egui::Id::new("normal-span-was-active"))
-                    .unwrap_or(false),
-            )
-        });
+        let was_active = painter
+            .ctx()
+            .data(|data| data.get_temp::<bool>(was_active_key).unwrap_or(false));
         // Default-off adds no GPU callback and never mutates egui temporary
         // state. One final callback after disabling cancels the previous set.
-        if !enabled && !was_active && !normal_span {
+        if !enabled && !was_active {
             return;
         }
-        if enabled || was_active {
-            painter
-                .ctx()
-                .data_mut(|data| data.insert_temp(was_active_key, enabled));
-        }
+        painter
+            .ctx()
+            .data_mut(|data| data.insert_temp(was_active_key, enabled));
         if self.gpu_target_format.is_some() {
             painter.add(egui_wgpu::Callback::new_paint_callback(
                 rect,

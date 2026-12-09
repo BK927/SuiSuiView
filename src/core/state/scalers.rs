@@ -307,7 +307,6 @@ impl WgpuUpscaleMethod {
             self,
             Self::WgslAnime4kV32CnnX2S
                 | Self::WgslAnime4kV32CnnX2M
-                | Self::WgslSrLabSpanX2
                 | Self::WgslAcnetF8B4Luma
                 | Self::WgslAcnetF8B4BoxLuma
                 | Self::WgslAcnetF8B4HdnLuma

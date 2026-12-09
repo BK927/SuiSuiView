@@ -29,9 +29,7 @@ pub(super) struct ComputeProgram {
 pub(super) fn supported(method: WgpuUpscaleMethod) -> bool {
     matches!(
         method,
-        WgpuUpscaleMethod::WgslAnime4kV32CnnX2S
-            | WgpuUpscaleMethod::WgslAnime4kV32CnnX2M
-            | WgpuUpscaleMethod::WgslSrLabSpanX2
+        WgpuUpscaleMethod::WgslAnime4kV32CnnX2S | WgpuUpscaleMethod::WgslAnime4kV32CnnX2M
     ) || CUNNY_VARIANTS
         .iter()
         .any(|variant| variant.method == method)

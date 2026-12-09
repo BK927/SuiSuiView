@@ -1,4 +1,4 @@
-name: Architecture Guard
+name: Dependency Policy
 
 on:
   pull_request:
@@ -8,15 +8,6 @@ on:
       - master
 
 jobs:
-  architecture:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python scripts/architecture_check.py
-
   # The dependency policy of docs/LEGAL_GATE.md: licenses, banned crates and
   # allowed sources for the default (shipped) feature set.
   dependency-policy:

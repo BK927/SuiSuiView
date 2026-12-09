@@ -1,7 +1,7 @@
 use super::WgpuUpscaleMethod;
 
 impl WgpuUpscaleMethod {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 35] = [
         Self::Auto,
         Self::None,
         Self::WgslBilinear,
@@ -9,7 +9,6 @@ impl WgpuUpscaleMethod {
         Self::WgslFsr1EasuRcas,
         Self::WgslAnime4kV32CnnX2S,
         Self::WgslAnime4kV32CnnX2M,
-        Self::WgslSrLabSpanX2,
         Self::WgslAcnetF8B4Luma,
         Self::WgslAcnetF8B4BoxLuma,
         Self::WgslAcnetF8B4HdnLuma,
@@ -40,7 +39,7 @@ impl WgpuUpscaleMethod {
         Self::Cunny8x32Nvl,
     ];
 
-    pub const GPU_METHODS: [Self; 42] = [
+    pub const GPU_METHODS: [Self; 41] = [
         Self::WgslBilinear,
         Self::WgslFsr1Style,
         Self::WgslFsr1EasuRcas,
@@ -54,7 +53,6 @@ impl WgpuUpscaleMethod {
         Self::WgslArtcnnC4F32,
         Self::WgslArtcnnC4F32Dn,
         Self::WgslArtcnnC4F32Ds,
-        Self::WgslSrLabSpanX2,
         Self::WgslAcnetF8B4Luma,
         Self::WgslAcnetF8B4BoxLuma,
         Self::WgslAcnetF8B4HdnLuma,
@@ -95,7 +93,7 @@ impl WgpuUpscaleMethod {
         Self::WgslArtcnnC4F32Ds,
     ];
 
-    pub const SETTINGS_CHOICES: [Self; 43] = [
+    pub const SETTINGS_CHOICES: [Self; 42] = [
         Self::Auto,
         Self::None,
         Self::WgslBilinear,
@@ -110,7 +108,6 @@ impl WgpuUpscaleMethod {
         Self::WgslArtcnnC4F32,
         Self::WgslArtcnnC4F32Dn,
         Self::WgslArtcnnC4F32Ds,
-        Self::WgslSrLabSpanX2,
         Self::WgslAcnetF8B4Luma,
         Self::WgslAcnetF8B4BoxLuma,
         Self::WgslAcnetF8B4HdnLuma,

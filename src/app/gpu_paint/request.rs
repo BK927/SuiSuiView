@@ -8,12 +8,6 @@ use crate::core::deband::ResolvedDeband;
 use crate::core::state::{FitMode, GpuEffectMode, RendererMode, WgpuUpscaleMethod};
 use egui::Rect;
 use std::hash::{Hash, Hasher};
-use std::sync::OnceLock;
-
-const EXPERIMENT_WGPU_UPSCALE_METHOD_ENV: &str = "SUISUIVIEW_EXPERIMENT_WGPU_UPSCALE_METHOD";
-const EXPERIMENT_SPAN_DISPLAY_ENV: &str = "SUISUIVIEW_SR_LAB_SPAN_DISPLAY";
-const EXPERIMENT_SPAN_MANIFEST_ENV: &str = "SUISUIVIEW_EXPERIMENT_SPAN_MANIFEST";
-const SR_LAB_SPAN_MANIFEST_ENV: &str = "SUISUIVIEW_SR_LAB_SPAN_MANIFEST";
 
 impl SuiSuiViewApp {
     pub(in crate::app) fn gpu_paint_book_key(&self) -> u64 {
@@ -50,14 +44,7 @@ impl SuiSuiViewApp {
         {
             return WgpuUpscaleMethod::None;
         }
-        if let Some(upscaler) = experimental_wgpu_upscale_method_override() {
-            return upscaler;
-        }
-        let span_manifest_present = matches!(
-            self.settings.wgpu_upscale_method,
-            WgpuUpscaleMethod::WgslSrLabSpanX2
-        ) && span_manifest_env_present();
-        wgpu_upscale_method_from_settings(self.settings.wgpu_upscale_method, span_manifest_present)
+        wgpu_upscale_method_from_settings(self.settings.wgpu_upscale_method)
     }
 
     /// The debanding strength active for the current view, or `Off`. Gated on the
@@ -168,69 +155,12 @@ pub(super) fn fit_mode_allows_display_upscale(fit_mode: FitMode) -> bool {
     !matches!(fit_mode, FitMode::Manual | FitMode::Original)
 }
 
-fn experimental_wgpu_upscale_method_override() -> Option<WgpuUpscaleMethod> {
-    static OVERRIDE: OnceLock<Option<WgpuUpscaleMethod>> = OnceLock::new();
-    *OVERRIDE.get_or_init(|| {
-        let generic_value = std::env::var(EXPERIMENT_WGPU_UPSCALE_METHOD_ENV).ok();
-        parse_experimental_wgpu_upscale_method(
-            generic_value.as_deref(),
-            opt_in_env_enabled(EXPERIMENT_SPAN_DISPLAY_ENV),
-            span_manifest_env_present(),
-        )
-    })
-}
-
-pub(super) fn parse_experimental_wgpu_upscale_method(
-    generic_value: Option<&str>,
-    explicit_span: bool,
-    span_manifest_present: bool,
-) -> Option<WgpuUpscaleMethod> {
-    if let Some(value) = generic_value.map(str::trim) {
-        if let Some(method) = WgpuUpscaleMethod::GPU_METHODS
-            .iter()
-            .copied()
-            .find(|method| method.is_artcnn() && value.eq_ignore_ascii_case(method.token()))
-        {
-            return Some(method);
-        }
-        if value.eq_ignore_ascii_case(WgpuUpscaleMethod::WgslSrLabSpanX2.token())
-            && span_manifest_present
-        {
-            return Some(WgpuUpscaleMethod::WgslSrLabSpanX2);
-        }
-    }
-    if explicit_span && span_manifest_present {
-        Some(WgpuUpscaleMethod::WgslSrLabSpanX2)
-    } else {
-        None
-    }
-}
-
 pub(super) fn wgpu_upscale_method_from_settings(
     upscaler: WgpuUpscaleMethod,
-    span_manifest_present: bool,
 ) -> WgpuUpscaleMethod {
     match upscaler {
         WgpuUpscaleMethod::None => WgpuUpscaleMethod::None,
-        WgpuUpscaleMethod::WgslSrLabSpanX2 if !span_manifest_present => WgpuUpscaleMethod::Auto,
         upscaler if upscaler.user_selectable() => upscaler,
         _ => WgpuUpscaleMethod::Auto,
     }
-}
-
-fn span_manifest_env_present() -> bool {
-    std::env::var(EXPERIMENT_SPAN_MANIFEST_ENV)
-        .or_else(|_| std::env::var(SR_LAB_SPAN_MANIFEST_ENV))
-        .is_ok_and(|value| !value.trim().is_empty())
-}
-
-fn opt_in_env_enabled(name: &str) -> bool {
-    matches!(
-        std::env::var(name).ok().as_deref().map(str::trim),
-        Some(value)
-            if value.eq_ignore_ascii_case("1")
-                || value.eq_ignore_ascii_case("true")
-                || value.eq_ignore_ascii_case("on")
-                || value.eq_ignore_ascii_case("yes")
-    )
 }

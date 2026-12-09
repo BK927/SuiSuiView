@@ -2,27 +2,20 @@ use super::{DecodeBackend, PreparedPage};
 use crate::core::source::SharedSource;
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use crate::core::{perf_trace, perf_trace::PerfField};
-use std::env;
-use std::sync::OnceLock;
 use std::time::Duration;
 
-// Experiment status (2026-07): graduated. With the env var unset the mode is
-// Adaptive, so decode-ahead is active in the product by default; the variable
-// remains only as an override (off/forced) for diagnosis.
-const DECODE_AHEAD_ENV: &str = "SUISUIVIEW_EXPERIMENT_DECODE_AHEAD";
 const ADAPTIVE_SLOW_PREPARE: Duration = Duration::from_millis(750);
 const ADAPTIVE_FAST_PREPARE: Duration = Duration::from_millis(180);
 const ADAPTIVE_FAST_DISABLE_COUNT: u8 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DecodeAheadMode {
-    Disabled,
-    Forced,
     Adaptive,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DecodeAheadCandidate {
+    #[cfg(test)]
     Any,
     WebpCluster,
 }
@@ -30,6 +23,7 @@ pub(super) enum DecodeAheadCandidate {
 impl DecodeAheadCandidate {
     pub(super) fn matches_job(self, source: &SharedSource, index: usize) -> bool {
         match self {
+            #[cfg(test)]
             Self::Any => true,
             Self::WebpCluster => {
                 is_webp_page(source.page_name(index))
@@ -50,7 +44,7 @@ pub(super) struct DecodeAheadPolicy {
 
 impl DecodeAheadPolicy {
     pub(super) fn from_env() -> Self {
-        Self::new(decode_ahead_mode())
+        Self::new(DecodeAheadMode::Adaptive)
     }
 
     fn new(mode: DecodeAheadMode) -> Self {
@@ -63,8 +57,6 @@ impl DecodeAheadPolicy {
 
     pub(super) fn candidate(&self) -> Option<DecodeAheadCandidate> {
         match self.mode {
-            DecodeAheadMode::Disabled => None,
-            DecodeAheadMode::Forced => Some(DecodeAheadCandidate::Any),
             DecodeAheadMode::Adaptive if self.adaptive_active => {
                 Some(DecodeAheadCandidate::WebpCluster)
             }
@@ -74,7 +66,6 @@ impl DecodeAheadPolicy {
 
     pub(super) fn needs_prepare_timing_for(&self, source: &SharedSource, index: usize) -> bool {
         match self.mode {
-            DecodeAheadMode::Disabled | DecodeAheadMode::Forced => false,
             DecodeAheadMode::Adaptive if self.adaptive_active => true,
             DecodeAheadMode::Adaptive => is_webp_page(source.page_name(index)),
         }
@@ -133,49 +124,6 @@ impl DecodeAheadPolicy {
     }
 }
 
-pub(super) fn decode_ahead_mode() -> DecodeAheadMode {
-    static MODE: OnceLock<DecodeAheadMode> = OnceLock::new();
-    *MODE.get_or_init(|| {
-        decode_ahead_mode_value(
-            env::var(DECODE_AHEAD_ENV).ok().as_deref(),
-            DecodeAheadMode::Adaptive,
-        )
-    })
-}
-
-fn decode_ahead_mode_value(value: Option<&str>, default_mode: DecodeAheadMode) -> DecodeAheadMode {
-    match value.map(str::trim).filter(|value| !value.is_empty()) {
-        None => default_mode,
-        Some(value)
-            if value.eq_ignore_ascii_case("0")
-                || value.eq_ignore_ascii_case("false")
-                || value.eq_ignore_ascii_case("off")
-                || value.eq_ignore_ascii_case("no")
-                || value.eq_ignore_ascii_case("disabled")
-                || value.eq_ignore_ascii_case("disable")
-                || value.eq_ignore_ascii_case("none") =>
-        {
-            DecodeAheadMode::Disabled
-        }
-        Some(value)
-            if value.eq_ignore_ascii_case("1")
-                || value.eq_ignore_ascii_case("true")
-                || value.eq_ignore_ascii_case("on")
-                || value.eq_ignore_ascii_case("yes")
-                || value.eq_ignore_ascii_case("forced")
-                || value.eq_ignore_ascii_case("force") =>
-        {
-            DecodeAheadMode::Forced
-        }
-        Some(value)
-            if value.eq_ignore_ascii_case("adaptive") || value.eq_ignore_ascii_case("auto") =>
-        {
-            DecodeAheadMode::Adaptive
-        }
-        Some(_) => DecodeAheadMode::Disabled,
-    }
-}
-
 fn is_adaptive_slow_backend(backend: DecodeBackend) -> bool {
     matches!(
         backend,
@@ -208,65 +156,11 @@ fn record_adaptive_state(_reason: &'static str, _active: bool, _fast_prepare_cou
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        decode_ahead_mode_value, DecodeAheadCandidate, DecodeAheadMode, DecodeAheadPolicy,
-    };
+    use super::{DecodeAheadCandidate, DecodeAheadMode, DecodeAheadPolicy};
     use crate::core::source::SharedSource;
     use crate::core::worker::{DecodeBackend, PagePixels, PreparedPage};
     use std::sync::Arc;
     use std::time::Duration;
-
-    #[test]
-    fn decode_ahead_mode_parses_forced_adaptive_and_disabled_values() {
-        assert_eq!(
-            decode_ahead_mode_value(Some("1"), DecodeAheadMode::Adaptive),
-            DecodeAheadMode::Forced
-        );
-        assert_eq!(
-            decode_ahead_mode_value(Some("forced"), DecodeAheadMode::Adaptive),
-            DecodeAheadMode::Forced
-        );
-        assert_eq!(
-            decode_ahead_mode_value(Some("adaptive"), DecodeAheadMode::Disabled),
-            DecodeAheadMode::Adaptive
-        );
-        assert_eq!(
-            decode_ahead_mode_value(Some("auto"), DecodeAheadMode::Disabled),
-            DecodeAheadMode::Adaptive
-        );
-        assert_eq!(
-            decode_ahead_mode_value(Some("0"), DecodeAheadMode::Adaptive),
-            DecodeAheadMode::Disabled
-        );
-        assert_eq!(
-            decode_ahead_mode_value(Some("off"), DecodeAheadMode::Adaptive),
-            DecodeAheadMode::Disabled
-        );
-    }
-
-    #[test]
-    fn decode_ahead_mode_uses_supplied_default_when_unset_or_empty() {
-        assert_eq!(
-            decode_ahead_mode_value(None, DecodeAheadMode::Adaptive),
-            DecodeAheadMode::Adaptive
-        );
-        assert_eq!(
-            decode_ahead_mode_value(Some(""), DecodeAheadMode::Adaptive),
-            DecodeAheadMode::Adaptive
-        );
-        assert_eq!(
-            decode_ahead_mode_value(None, DecodeAheadMode::Disabled),
-            DecodeAheadMode::Disabled
-        );
-    }
-
-    #[test]
-    fn decode_ahead_mode_treats_unknown_values_as_disabled() {
-        assert_eq!(
-            decode_ahead_mode_value(Some("unknown"), DecodeAheadMode::Adaptive),
-            DecodeAheadMode::Disabled
-        );
-    }
 
     #[test]
     fn adaptive_policy_activates_only_after_slow_webp_prepare() {

@@ -1,29 +1,30 @@
 pub mod artcnn;
+#[cfg(feature = "dev-bench")]
 pub mod cunny_probe;
+#[cfg(feature = "dev-bench")]
 pub mod cunny_stage_stats;
 pub mod deband;
 #[cfg(test)]
 mod deband_quality;
 pub mod decoder_backend;
-pub mod decoder_bench;
+#[cfg(feature = "dev-bench")]
 pub mod effect_bench;
 pub mod effects;
 pub mod formats;
-pub mod gpu_copy_bench;
 pub mod gpu_effect;
 pub mod i18n;
 pub mod image_info;
 pub mod monitor_color;
 pub mod natural;
-pub mod original_region_bench;
 pub mod package;
+#[cfg(feature = "dev-bench")]
 pub mod perf;
 pub mod perf_trace;
 pub mod plugin;
 pub mod profile;
+#[cfg(feature = "dev-bench")]
 pub mod quality;
 pub mod source;
-pub mod sr_lab;
 pub mod stall_trace;
 pub mod state;
 pub mod upscale_bench;

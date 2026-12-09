@@ -111,8 +111,7 @@ pub(super) fn run_worker(
                 let allowance = graph_allowance(current, &request).ok_or("memory_budget")?;
                 // A stacked graph's peak includes its full 2x input retained
                 // while the 4x model runs. Reject before allocating stage one.
-                if request.stack_passes == 2 && request.method != WgpuUpscaleMethod::WgslSrLabSpanX2
-                {
+                if request.stack_passes == 2 {
                     let next = [
                         request.source_size[0]
                             .checked_mul(2)

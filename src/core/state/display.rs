@@ -27,7 +27,6 @@ pub enum WgpuUpscaleMethod {
     WgslArtcnnC4F32,
     WgslArtcnnC4F32Dn,
     WgslArtcnnC4F32Ds,
-    WgslSrLabSpanX2,
     WgslAcnetF8B4Luma,
     WgslAcnetF8B4BoxLuma,
     WgslAcnetF8B4HdnLuma,
@@ -118,7 +117,6 @@ impl WgpuUpscaleMethod {
             | Self::WgslArtcnnC4F32
             | Self::WgslArtcnnC4F32Dn
             | Self::WgslArtcnnC4F32Ds => i18n.experimental_label(self.label()),
-            Self::WgslSrLabSpanX2 => i18n.slow_label(self.label()),
             _ => self.label_i18n(i18n),
         }
     }
@@ -237,16 +235,6 @@ impl WgpuUpscaleMethod {
                 "8",
                 "wgpu compute",
                 false,
-            ),
-            Self::WgslSrLabSpanX2 => upscaler_candidate!(
-                "SR Lab",
-                "SR Lab SPAN x2",
-                "SPAN converted manifest",
-                "Apache-2.0 model family / local weights",
-                "2x",
-                "multi-pass",
-                "wgpu compute + local manifest",
-                true,
             ),
             Self::WgslAcnetF8B4Luma => upscaler_candidate!(
                 "ACNetGLSL",
@@ -560,7 +548,6 @@ impl WgpuUpscaleMethod {
             Self::WgslArtcnnC4F32 => "artcnn_c4f32",
             Self::WgslArtcnnC4F32Dn => "artcnn_c4f32_dn",
             Self::WgslArtcnnC4F32Ds => "artcnn_c4f32_ds",
-            Self::WgslSrLabSpanX2 => "srlab_span_x2",
             Self::WgslAcnetF8B4Luma => "acnet_f8b4_luma",
             Self::WgslAcnetF8B4BoxLuma => "acnet_f8b4_box_luma",
             Self::WgslAcnetF8B4HdnLuma => "acnet_f8b4_hdn_luma",
@@ -662,7 +649,6 @@ impl WgpuUpscaleMethod {
             | Self::WgslArtcnnC4F32
             | Self::WgslArtcnnC4F32Dn
             | Self::WgslArtcnnC4F32Ds
-            | Self::WgslSrLabSpanX2
             | Self::WgslAcnetF8B4Luma
             | Self::WgslAcnetF8B4BoxLuma
             | Self::WgslAcnetF8B4HdnLuma

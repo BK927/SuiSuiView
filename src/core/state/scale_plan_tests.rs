@@ -150,7 +150,6 @@ fn wgpu_scale_plan_keeps_upscalers_out_of_downscale_and_native_paths() {
         WgpuUpscaleMethod::WgslNisStyle,
         WgpuUpscaleMethod::WgslArtcnnC4F16,
         WgpuUpscaleMethod::WgslArtcnnC4F32Ds,
-        WgpuUpscaleMethod::WgslSrLabSpanX2,
     ] {
         assert_eq!(
             WgpuScalePlan::resolve(
@@ -214,7 +213,6 @@ fn product_wgpu_upscale_methods_keep_experiments_separate() {
     assert!(!WgpuUpscaleMethod::ALL.contains(&WgpuUpscaleMethod::WgslNisStyle));
     assert!(!WgpuUpscaleMethod::ALL.contains(&WgpuUpscaleMethod::WgslArtcnnC4F16));
     assert!(!WgpuUpscaleMethod::ALL.contains(&WgpuUpscaleMethod::WgslArtcnnC4F32Ds));
-    assert!(WgpuUpscaleMethod::ALL.contains(&WgpuUpscaleMethod::WgslSrLabSpanX2));
     assert!(WgpuUpscaleMethod::SETTINGS_CHOICES.contains(&WgpuUpscaleMethod::WgslFsr1Style));
     assert!(WgpuUpscaleMethod::SETTINGS_CHOICES.contains(&WgpuUpscaleMethod::WgslNisStyle));
     assert!(WgpuUpscaleMethod::SETTINGS_CHOICES.contains(&WgpuUpscaleMethod::WgslArtcnnC4F16));
@@ -223,7 +221,6 @@ fn product_wgpu_upscale_methods_keep_experiments_separate() {
     assert!(WgpuUpscaleMethod::SETTINGS_CHOICES.contains(&WgpuUpscaleMethod::WgslArtcnnC4F32));
     assert!(WgpuUpscaleMethod::SETTINGS_CHOICES.contains(&WgpuUpscaleMethod::WgslArtcnnC4F32Dn));
     assert!(WgpuUpscaleMethod::SETTINGS_CHOICES.contains(&WgpuUpscaleMethod::WgslArtcnnC4F32Ds));
-    assert!(WgpuUpscaleMethod::SETTINGS_CHOICES.contains(&WgpuUpscaleMethod::WgslSrLabSpanX2));
     assert!(!WgpuUpscaleMethod::SETTINGS_CHOICES.contains(&WgpuUpscaleMethod::NvidiaNis));
     assert!(WgpuUpscaleMethod::WgslFsr1Style.candidate().product_visible);
     assert!(!WgpuUpscaleMethod::WgslNisStyle.candidate().product_visible);
@@ -237,25 +234,17 @@ fn product_wgpu_upscale_methods_keep_experiments_separate() {
             .candidate()
             .product_visible
     );
-    assert!(
-        WgpuUpscaleMethod::WgslSrLabSpanX2
-            .candidate()
-            .product_visible
-    );
     assert!(WgpuUpscaleMethod::WgslFsr1Style.product_selectable());
     assert!(!WgpuUpscaleMethod::WgslNisStyle.product_selectable());
     assert!(!WgpuUpscaleMethod::WgslArtcnnC4F16.product_selectable());
-    assert!(WgpuUpscaleMethod::WgslSrLabSpanX2.product_selectable());
     assert!(!WgpuUpscaleMethod::WgslFsr1Style.experimental_selectable());
     assert!(WgpuUpscaleMethod::WgslNisStyle.experimental_selectable());
     assert!(WgpuUpscaleMethod::WgslArtcnnC4F16.experimental_selectable());
     assert!(WgpuUpscaleMethod::WgslArtcnnC4F32Ds.experimental_selectable());
-    assert!(!WgpuUpscaleMethod::WgslSrLabSpanX2.experimental_selectable());
     assert!(WgpuUpscaleMethod::WgslFsr1Style.user_selectable());
     assert!(WgpuUpscaleMethod::WgslNisStyle.user_selectable());
     assert!(WgpuUpscaleMethod::WgslArtcnnC4F16.user_selectable());
     assert!(WgpuUpscaleMethod::WgslArtcnnC4F32Ds.user_selectable());
-    assert!(WgpuUpscaleMethod::WgslSrLabSpanX2.user_selectable());
     assert!(!WgpuUpscaleMethod::NvidiaNis.user_selectable());
     assert_eq!(
         WgpuUpscaleMethod::WgslFsr1Style
@@ -266,16 +255,6 @@ fn product_wgpu_upscale_methods_keep_experiments_separate() {
         WgpuUpscaleMethod::WgslArtcnnC4F16
             .settings_label_i18n(I18n::resolved(ResolvedLanguage::KoKr)),
         "ArtCNN C4F16 (실험)"
-    );
-    assert_eq!(
-        WgpuUpscaleMethod::WgslSrLabSpanX2
-            .settings_label_i18n(I18n::resolved(ResolvedLanguage::KoKr)),
-        "SR Lab SPAN x2 (느림)"
-    );
-    assert_eq!(
-        WgpuUpscaleMethod::WgslSrLabSpanX2
-            .settings_label_i18n(I18n::resolved(ResolvedLanguage::EnUs)),
-        "SR Lab SPAN x2 (Slow)"
     );
     assert_eq!(
         WgpuUpscaleMethod::WgslFsr1EasuRcas
@@ -303,8 +282,6 @@ fn product_wgpu_upscale_methods_keep_experiments_separate() {
         DecoderPreference::Default.label_i18n(I18n::resolved(ResolvedLanguage::EnUs)),
         "Default"
     );
-    assert!(!WgpuUpscaleMethod::WgslSrLabSpanX2.is_benchmark_only());
-    assert!(WgpuUpscaleMethod::GPU_METHODS.contains(&WgpuUpscaleMethod::WgslSrLabSpanX2));
     assert!(WgpuUpscaleMethod::GPU_METHODS.contains(&WgpuUpscaleMethod::WgslArtcnnC4F16));
     assert!(WgpuUpscaleMethod::WgslArtcnnC4F16.is_benchmark_only());
     assert!(WgpuUpscaleMethod::WgslArtcnnC4F32Ds.is_benchmark_only());

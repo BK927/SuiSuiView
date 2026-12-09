@@ -101,16 +101,6 @@ impl SuiSuiViewApp {
         if method == WgpuUpscaleMethod::NvidiaNis {
             return Some(i18n.text("compare.vendor_unavailable"));
         }
-        if method == WgpuUpscaleMethod::WgslSrLabSpanX2
-            && ![
-                "SUISUIVIEW_EXPERIMENT_SPAN_MANIFEST",
-                "SUISUIVIEW_SR_LAB_SPAN_MANIFEST",
-            ]
-            .into_iter()
-            .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
-        {
-            return Some(i18n.text("compare.span_unavailable"));
-        }
         None
     }
 }

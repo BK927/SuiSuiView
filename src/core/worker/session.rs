@@ -8,7 +8,7 @@ use super::decode_ahead::{self, DecodeAhead};
 use super::decode_policy::DecodeAheadPolicy;
 use super::read_ahead::{self, ReadAhead};
 use super::scheduler::PageJob;
-use super::source_bytes::{SourceBytesCache, SourcePageBytes};
+use super::source_bytes::SourcePageBytes;
 use super::{
     DecodeOptions, NavigationDirection, PreparedPage, WorkerCommand, WorkerOptions,
     DEFAULT_TARGET_LONG_EDGE,
@@ -42,7 +42,6 @@ pub(super) struct WorkerSession {
     pub cache: LruCache<String, Arc<PreparedPage>>,
     pub cache_bytes: usize,
     pub published_app_cache_hints: PublishedAppCacheHints,
-    pub source_bytes_cache: Option<SourceBytesCache>,
     pub read_ahead: Option<ReadAhead>,
     pub decode_ahead: Option<DecodeAhead>,
     pub decode_ahead_policy: DecodeAheadPolicy,
@@ -63,7 +62,6 @@ impl Default for WorkerSession {
             cache: LruCache::new(NonZeroUsize::new(12).unwrap()),
             cache_bytes: 0,
             published_app_cache_hints: PublishedAppCacheHints::new(),
-            source_bytes_cache: SourceBytesCache::from_env(),
             read_ahead: None,
             decode_ahead: None,
             decode_ahead_policy: DecodeAheadPolicy::from_env(),
@@ -149,11 +147,6 @@ impl WorkerSession {
         let source_changed = previous_book_id.as_deref()
             != self.source.as_ref().map(|s| s.book_id())
             || previous_cache_id != self.source.as_ref().map(|s| s.source_cache_id());
-        if source_changed {
-            if let Some(cache) = &mut self.source_bytes_cache {
-                cache.clear();
-            }
-        }
         if source_changed
             || previous_decode != self.options.decode
             || previous_target != self.target_long_edge

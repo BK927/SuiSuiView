@@ -141,49 +141,13 @@ fn manual_and_original_modes_disable_display_upscalers() {
 }
 
 #[test]
-fn experimental_wgpu_upscale_method_parses_hidden_artcnn() {
+fn settings_upscaler_rejects_benchmark_only_methods() {
     assert_eq!(
-        parse_experimental_wgpu_upscale_method(Some(" artcnn_c4f16 "), false, false),
-        Some(WgpuUpscaleMethod::WgslArtcnnC4F16)
-    );
-    assert_eq!(
-        parse_experimental_wgpu_upscale_method(Some("artcnn_c4f32_ds"), false, false),
-        Some(WgpuUpscaleMethod::WgslArtcnnC4F32Ds)
-    );
-}
-
-#[test]
-fn experimental_wgpu_upscale_method_keeps_span_manifest_gated() {
-    assert_eq!(
-        parse_experimental_wgpu_upscale_method(Some("srlab_span_x2"), false, false),
-        None
-    );
-    assert_eq!(
-        parse_experimental_wgpu_upscale_method(Some("srlab_span_x2"), false, true),
-        Some(WgpuUpscaleMethod::WgslSrLabSpanX2)
-    );
-    assert_eq!(
-        parse_experimental_wgpu_upscale_method(None, true, true),
-        Some(WgpuUpscaleMethod::WgslSrLabSpanX2)
-    );
-}
-
-#[test]
-fn settings_span_upscaler_requires_manifest_for_render() {
-    assert_eq!(
-        wgpu_upscale_method_from_settings(WgpuUpscaleMethod::WgslSrLabSpanX2, false),
-        WgpuUpscaleMethod::Auto
-    );
-    assert_eq!(
-        wgpu_upscale_method_from_settings(WgpuUpscaleMethod::WgslSrLabSpanX2, true),
-        WgpuUpscaleMethod::WgslSrLabSpanX2
-    );
-    assert_eq!(
-        wgpu_upscale_method_from_settings(WgpuUpscaleMethod::WgslArtcnnC4F16, false),
+        wgpu_upscale_method_from_settings(WgpuUpscaleMethod::WgslArtcnnC4F16),
         WgpuUpscaleMethod::WgslArtcnnC4F16
     );
     assert_eq!(
-        wgpu_upscale_method_from_settings(WgpuUpscaleMethod::NvidiaNis, true),
+        wgpu_upscale_method_from_settings(WgpuUpscaleMethod::NvidiaNis),
         WgpuUpscaleMethod::Auto
     );
 }
@@ -195,9 +159,6 @@ fn hidden_realtime_sr_methods_defer_the_first_frame() {
     ));
     assert!(defer_initial_realtime_sr_frame(
         WgpuUpscaleMethod::WgslArtcnnC4F32Ds
-    ));
-    assert!(defer_initial_realtime_sr_frame(
-        WgpuUpscaleMethod::WgslSrLabSpanX2
     ));
     assert!(!defer_initial_realtime_sr_frame(
         WgpuUpscaleMethod::WgslAnime4kV32CnnX2S

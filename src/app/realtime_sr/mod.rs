@@ -9,15 +9,11 @@ use wgpu::util::DeviceExt;
 mod acnet;
 mod anime4k;
 mod artcnn;
-mod span;
-mod span_bridge;
-mod span_display;
 pub(super) mod background;
 
 use acnet::AcnetRenderer;
 use anime4k::{Anime4kMRenderer, Anime4kSRenderer};
 use artcnn::ArtcnnRenderer;
-use span::SpanRenderer;
 
 pub(super) const TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const CUNNY_INPUT_SLOTS: usize = 8;
@@ -42,11 +38,7 @@ pub(super) struct RealtimeSrResources {
     anime4k_s: Option<Anime4kSRenderer>,
     anime4k_m: Option<Anime4kMRenderer>,
     artcnn: Option<ArtcnnRenderer>,
-    span: Option<SpanRenderer>,
     acnet: Option<AcnetRenderer>,
-    active_pass: Option<u64>,
-    finished_pass: Option<u64>,
-    active_span_requests: Vec<u64>,
 }
 
 pub(super) struct RealtimeSrOutput {
@@ -63,11 +55,7 @@ impl RealtimeSrResources {
             anime4k_s: None,
             anime4k_m: None,
             artcnn: None,
-            span: None,
             acnet: None,
-            active_pass: None,
-            finished_pass: None,
-            active_span_requests: Vec::new(),
         }
     }
 
@@ -106,7 +94,6 @@ impl RealtimeSrResources {
                 | WgpuUpscaleMethod::WgslArtcnnC4F32
                 | WgpuUpscaleMethod::WgslArtcnnC4F32Dn
                 | WgpuUpscaleMethod::WgslArtcnnC4F32Ds
-                | WgpuUpscaleMethod::WgslSrLabSpanX2
                 | WgpuUpscaleMethod::WgslAcnetF8B4Luma
                 | WgpuUpscaleMethod::WgslAcnetF8B4BoxLuma
                 | WgpuUpscaleMethod::WgslAcnetF8B4HdnLuma
@@ -128,16 +115,12 @@ impl RealtimeSrResources {
     pub(super) fn render(
         &mut self,
         method: WgpuUpscaleMethod,
-        request_key: u64,
+        _request_key: u64,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         source_view: &wgpu::TextureView,
         source_size: [usize; 2],
     ) -> Option<RealtimeSrOutput> {
-        if method == WgpuUpscaleMethod::WgslSrLabSpanX2
-            && !self.active_span_requests.contains(&request_key) {
-            self.active_span_requests.push(request_key);
-        }
         match method {
             WgpuUpscaleMethod::CunnyVeryfastNvl
             | WgpuUpscaleMethod::CunnyVeryfastSoft
@@ -181,10 +164,6 @@ impl RealtimeSrResources {
                 .artcnn
                 .get_or_insert_with(ArtcnnRenderer::new)
                 .render(method, device, encoder, source_view, source_size),
-            WgpuUpscaleMethod::WgslSrLabSpanX2 => self
-                .span
-                .get_or_insert_with(SpanRenderer::new)
-                .render(request_key, device, encoder, source_view, source_size),
             WgpuUpscaleMethod::WgslAcnetF8B4Luma
             | WgpuUpscaleMethod::WgslAcnetF8B4BoxLuma
             | WgpuUpscaleMethod::WgslAcnetF8B4HdnLuma
@@ -213,42 +192,15 @@ impl RealtimeSrResources {
             method if method.is_artcnn() => {
                 self.artcnn.as_ref().is_some_and(ArtcnnRenderer::is_loading)
             }
-            WgpuUpscaleMethod::WgslSrLabSpanX2 => self
-                .span
-                .as_ref()
-                .is_some_and(SpanRenderer::has_pending_work),
             _ => false,
         }
     }
 
-    pub(super) fn begin_active_frame(&mut self, pass: u64) {
-        if self.active_pass != Some(pass) {
-            self.active_pass = Some(pass);
-            self.active_span_requests.clear();
-        }
-    }
-
-    /// Called once after every callback has prepared its actual SR stages.
-    /// Return None for the default path, which has never created a SPAN loader.
-    pub(super) fn finish_active_frame(&mut self, pass: u64) -> Option<bool> {
-        if self.span.is_none() || self.finished_pass == Some(pass) { return None; }
-        self.begin_active_frame(pass);
-        self.finished_pass = Some(pass);
-        self.span.as_mut().unwrap().retain_pending_requests(&self.active_span_requests);
-        Some(!self.active_span_requests.is_empty())
-    }
-
     pub(super) fn warm_up_async(&mut self, method: WgpuUpscaleMethod, device: &wgpu::Device) {
-        match method {
-            method if method.is_artcnn() => self
-                .artcnn
+        if method.is_artcnn() {
+            self.artcnn
                 .get_or_insert_with(ArtcnnRenderer::new)
-                .warm_up(method, device),
-            WgpuUpscaleMethod::WgslSrLabSpanX2 => self
-                .span
-                .get_or_insert_with(SpanRenderer::new)
-                .warm_up(device),
-            _ => {}
+                .warm_up(method, device);
         }
     }
 }
