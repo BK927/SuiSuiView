@@ -872,6 +872,45 @@ impl DownscaleSmokeFixture {
 }
 
 #[test]
+#[ignore = "requires a local WGPU adapter; renders a translucent page through the pyramid"]
+fn wgpu_translucent_pixels_keep_their_color_through_intermediate_passes() {
+    pollster::block_on(async {
+        let Some((device, queue)) = smoke_device().await else {
+            eprintln!("Skipping translucency test: no adapter available");
+            return;
+        };
+        // Half-transparent white, shrunk 4:1 so the pyramid writes one fp16
+        // intermediate. Intermediates must keep straight alpha; only the final
+        // composite blends. Over the cleared transparent target the colour then
+        // lands near 255 * 0.5, while blending inside the intermediate as well
+        // multiplies by alpha twice and lands near 64.
+        let source_size = [2048, 2048];
+        let target_size = [512u32, 512u32];
+        let rgba = [255u8, 255, 255, 128].repeat(source_size[0] * source_size[1]);
+        let mut fixture = DownscaleSmokeFixture::with_rgba(&device, &queue, source_size, rgba);
+        let pixels = capture_gpu_frame(
+            &device,
+            &queue,
+            &mut fixture,
+            source_size,
+            target_size,
+            WgpuUpscaleMethod::None,
+            WgpuDownscaleMethod::PyramidLanczos3,
+        );
+        let width = target_size[0] as usize;
+        let center = ((target_size[1] as usize / 2) * width + width / 2) * 4;
+        let pixel = &pixels[center..center + 4];
+        assert!(
+            pixel[..3]
+                .iter()
+                .all(|&channel| (i32::from(channel) - 128).abs() <= 4)
+                && (i32::from(pixel[3]) - 128).abs() <= 4,
+            "translucent white must not darken through intermediate passes: {pixel:?}"
+        );
+    });
+}
+
+#[test]
 #[ignore = "requires a local WGPU adapter; renders the fp16 chain + output dither"]
 fn wgpu_output_dither_mixes_levels_and_tracks_ramp() {
     pollster::block_on(async {

@@ -1129,16 +1129,43 @@ fn next_pyramid_stage_dimension(current: usize, target: u32) -> u32 {
     }
 }
 
+/// How an effect pass writes its target. The shaders return straight alpha.
+/// Only the final composite blends onto what is already there; a pass that
+/// writes an intermediate replaces it, so the next pass reads straight alpha
+/// instead of colour already multiplied by alpha.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EffectOutput {
+    Composite,
+    Intermediate,
+}
+
+impl EffectOutput {
+    fn blend(self) -> Option<wgpu::BlendState> {
+        match self {
+            Self::Composite => Some(wgpu::BlendState::ALPHA_BLENDING),
+            Self::Intermediate => None,
+        }
+    }
+}
+
 pub(super) fn create_effect_pipeline_timed(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     pipeline_layout: &wgpu::PipelineLayout,
     target_format: wgpu::TextureFormat,
+    output: EffectOutput,
     label: &'static str,
 ) -> wgpu::RenderPipeline {
     #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
     let started = Instant::now();
-    let pipeline = create_effect_pipeline(device, shader, pipeline_layout, target_format, label);
+    let pipeline = create_effect_pipeline(
+        device,
+        shader,
+        pipeline_layout,
+        target_format,
+        output,
+        label,
+    );
     #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
     perf_trace::record_duration(
         "gpu_effect_pipeline_create",
@@ -1159,6 +1186,7 @@ fn create_effect_pipeline(
     shader: &wgpu::ShaderModule,
     pipeline_layout: &wgpu::PipelineLayout,
     target_format: wgpu::TextureFormat,
+    output: EffectOutput,
     label: &'static str,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1175,7 +1203,7 @@ fn create_effect_pipeline(
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
                 format: target_format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                blend: output.blend(),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
             compilation_options: Default::default(),

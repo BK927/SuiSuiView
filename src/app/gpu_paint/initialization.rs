@@ -1,4 +1,5 @@
 //! Creation and attachment-format changes for the shared paint resources.
+use super::passes::EffectOutput;
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use super::pools::texture_format_label;
 use super::pools::INTERMEDIATE_TEXTURE_FORMAT;
@@ -72,6 +73,7 @@ impl GpuPaintResources {
             &shader,
             &pipeline_layout,
             target_format,
+            EffectOutput::Composite,
             "suisuiview-gpu-effect-pipeline",
         );
         let intermediate_pipeline = super::passes::create_effect_pipeline_timed(
@@ -79,6 +81,7 @@ impl GpuPaintResources {
             &shader,
             &pipeline_layout,
             INTERMEDIATE_TEXTURE_FORMAT,
+            EffectOutput::Intermediate,
             "suisuiview-gpu-effect-intermediate-pipeline",
         );
 
@@ -105,6 +108,7 @@ impl GpuPaintResources {
             request_inspection: None,
             inspection_pipeline: None,
             display_pipeline_backup: None,
+            composite_intermediate_pipeline: None,
             display_scale_capture: Default::default(),
             refine: super::refine::RefineCoordinator::default(),
             source_textures: LruCache::unbounded(),
@@ -148,7 +152,16 @@ impl GpuPaintResources {
             self.display_pipeline_backup = Some((self.target_format, self.pipeline.clone()));
         }
         self.pipeline = if format == INTERMEDIATE_TEXTURE_FORMAT {
-            self.intermediate_pipeline.clone()
+            // The ICC scene is still a composite target: the page blends over
+            // the scene like it would over the window, unlike the replacing
+            // intermediate pipeline that shares this format.
+            if self.composite_intermediate_pipeline.is_none() {
+                let pipeline = self.create_display_pipeline(device, format);
+                self.composite_intermediate_pipeline = Some(pipeline);
+            }
+            self.composite_intermediate_pipeline
+                .clone()
+                .expect("composite intermediate pipeline was just created")
         } else if let Some((_, pipeline)) = self
             .display_pipeline_backup
             .as_ref()
@@ -156,28 +169,37 @@ impl GpuPaintResources {
         {
             pipeline.clone()
         } else {
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("suisuiview-display-format-shader"),
-                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!(
-                    "../../core/gpu_effect.wgsl"
-                ))),
-            });
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("suisuiview-display-format-layout"),
-                bind_group_layouts: &[
-                    &self.texture_bind_group_layout,
-                    &self.params_bind_group_layout,
-                ],
-                push_constant_ranges: &[],
-            });
-            super::passes::create_effect_pipeline_timed(
-                device,
-                &shader,
-                &layout,
-                format,
-                "suisuiview-display-format-pipeline",
-            )
+            self.create_display_pipeline(device, format)
         };
         self.target_format = format;
+    }
+
+    fn create_display_pipeline(
+        &self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("suisuiview-display-format-shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!(
+                "../../core/gpu_effect.wgsl"
+            ))),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("suisuiview-display-format-layout"),
+            bind_group_layouts: &[
+                &self.texture_bind_group_layout,
+                &self.params_bind_group_layout,
+            ],
+            push_constant_ranges: &[],
+        });
+        super::passes::create_effect_pipeline_timed(
+            device,
+            &shader,
+            &layout,
+            format,
+            EffectOutput::Composite,
+            "suisuiview-display-format-pipeline",
+        )
     }
 }

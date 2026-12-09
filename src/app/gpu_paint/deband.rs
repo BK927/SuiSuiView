@@ -76,6 +76,7 @@ pub(super) fn create_deband_pipeline(
         &shader,
         pipeline_layout,
         super::pools::INTERMEDIATE_TEXTURE_FORMAT,
+        super::passes::EffectOutput::Intermediate,
         "suisuiview-deband-pipeline",
     )
 }

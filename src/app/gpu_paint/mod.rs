@@ -372,6 +372,9 @@ struct GpuPaintResources {
     request_inspection: Option<(GpuInspection, GpuDisplayRect, u64)>,
     inspection_pipeline: Option<wgpu::RenderPipeline>,
     display_pipeline_backup: Option<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+    /// Blending display pipeline at the intermediate format, for ICC scene
+    /// routing; created on first use.
+    composite_intermediate_pipeline: Option<wgpu::RenderPipeline>,
     display_scale_capture: display_status::DisplayScaleCapture,
     refine: refine::RefineCoordinator,
     source_textures: LruCache<GpuPaintSourceKey, GpuSourceTexture>,
