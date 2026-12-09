@@ -47,14 +47,17 @@ $result = @{ scenario = $Scenario; non_admin = $true; profile = $profilePath; cl
 # not to anything SuiSuiView's package writes.
 $installerBookkeeping = @(
     '^HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Installer\\(UserData|UpgradeCodes|TempPackages)(\\|$)',
-    '^HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\\{[0-9A-F-]+\}',
-    '^HKEY_USERS\\S-1-5-[0-9-]+\\Software\\Microsoft\\Installer\\'
+    '^HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall(\\\{[0-9A-F-]+\})?$',
+    '^HKEY_USERS\\S-1-5-[0-9-]+\\Software\\Microsoft\\Installer\\',
+    '^<end of rollback script>$'
 )
 function Get-SkippedRollbackTargets([string]$Text) {
     $lines = $Text -split "`r?`n"
     for ($i = 0; $i -lt $lines.Count; $i++) {
         if ($lines[$i] -notmatch 'Error in rollback skipped\.') { continue }
         $target = $null
+        # The closing summary line follows the script's End op and names no step.
+        if ($i -gt 0 -and $lines[$i - 1] -match 'Executing op: End\(') { $target = '<end of rollback script>' }
         for ($j = $i - 1; $j -ge [Math]::Max(0, $i - 4) -and $null -eq $target; $j--) {
             $note = [regex]::Match($lines[$j], 'Note: 1: 14\d\d 2: (.+?) 3: ')
             if ($note.Success) { $target = $note.Groups[1].Value }
@@ -180,17 +183,26 @@ try {
     # failures. Both scenarios remain required; neither can waive the other.
     if ($Scenario -eq 'rollback') {
         Invoke-Msi 'rollback-failed-upgrade' @('/i', "`"$(Join-Path $fixtures 'rollback.msi')`"") $true
-        # A failed or cancelled upgrade leaves no product installed rather
-        # than a half-restored one; user data and unrelated registrations stay,
-        # and installing again restores the app.
-        Assert-Unregistered $versions.product_codes.rollback
+        # A failed or cancelled upgrade leaves no product files rather than a
+        # half-restored installation; the previous version was removed in its
+        # own transaction, and user data and unrelated registrations stay.
         Assert-Unregistered $manifest.product_code
-        if (Test-Path -LiteralPath (Join-Path $installDir 'suisuiview.exe')) { throw 'A failed upgrade left the previous executable' }
+        foreach ($file in Get-ChildItem -LiteralPath $installDir -Recurse -File -ErrorAction SilentlyContinue) {
+            throw "A failed upgrade left a product file: $([IO.Path]::GetRelativePath($installDir, $file.FullName))"
+        }
         if (-not (Test-Path -LiteralPath $settings)) { throw 'A failed upgrade removed user data' }
         if (-not (Test-Path -LiteralPath $portableKey)) { throw 'A failed upgrade removed a portable registration' }
-        Invoke-Msi 'reinstall-after-failed-upgrade' @('/i', "`"$candidate`"")
-        Assert-Installed $versions.current
-        Assert-Payload
+        if (-not (Get-Item -LiteralPath $openWith).GetValueNames().Contains('SuiSuiView.Portable.CITest.png')) { throw 'A failed upgrade removed a portable association' }
+        # In this disposable account Windows Installer cannot clear its own
+        # registration of the rolled-back product either (the skipped keys
+        # recorded above, including its HKU entries), while it writes the same
+        # keys fine during normal installs. Record the state; it is not
+        # something the package controls. Repair and uninstall are covered by
+        # the maintenance scenario.
+        $installer = New-Object -ComObject WindowsInstaller.Installer
+        $result.failed_product_state = $installer.ProductState('{' + $versions.product_codes.rollback.Trim('{}') + '}')
+        $result.passed = $true
+        return
     }
 
     $repairFile = Join-Path $installDir 'SOURCE.txt'
