@@ -28,7 +28,16 @@ try {
         New-Item -ItemType Directory -Force -Path $Evidence | Out-Null
         Copy-Item -Path (Join-Path $logs '*') -Destination $Evidence -Recurse
     }
-    if ($process.ExitCode -ne 0) { throw "Non-admin MSI test failed with exit code $($process.ExitCode)" }
+    if ($process.ExitCode -ne 0) {
+        # The test runs as another account, so its exception never reaches this
+        # log; surface the reason it recorded in the evidence file.
+        $evidenceJson = Join-Path $Evidence 'msi-validation.json'
+        if (Test-Path -LiteralPath $evidenceJson) {
+            $reported = (Get-Content -LiteralPath $evidenceJson -Raw | ConvertFrom-Json).error
+            if ($reported) { Write-Host "MSI test error: $reported" }
+        }
+        throw "Non-admin MSI test failed with exit code $($process.ExitCode)"
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $Evidence 'msi-validation.json'))) { throw 'MSI test produced no evidence' }
 } finally {
     Remove-LocalUser -Name $user -ErrorAction SilentlyContinue

@@ -43,6 +43,29 @@ $zip = $zips[0]
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\SuiSuiView'
 $result = @{ scenario = $Scenario; non_admin = $true; profile = $profilePath; clean_pc_tested = $false; gui_tested = $false; tests = @() }
 
+# Registry areas that belong to Windows Installer's own product bookkeeping,
+# not to anything SuiSuiView's package writes.
+$installerBookkeeping = @(
+    '^HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Installer\\(UserData|UpgradeCodes|TempPackages)(\\|$)',
+    '^HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\\{[0-9A-F-]+\}',
+    '^HKEY_USERS\\S-1-5-[0-9-]+\\Software\\Microsoft\\Installer\\'
+)
+function Get-SkippedRollbackTargets([string]$Text) {
+    $lines = $Text -split "`r?`n"
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -notmatch 'Error in rollback skipped\.') { continue }
+        $target = $null
+        for ($j = $i - 1; $j -ge [Math]::Max(0, $i - 4) -and $null -eq $target; $j--) {
+            $note = [regex]::Match($lines[$j], 'Note: 1: 14\d\d 2: (.+?) 3: ')
+            if ($note.Success) { $target = $note.Groups[1].Value }
+        }
+        if ($null -eq $target) { "<unidentified step before log line $i>" } else { $target }
+    }
+}
+function Test-InstallerBookkeeping([string]$Target) {
+    foreach ($pattern in $installerBookkeeping) { if ($Target -match $pattern) { return $true } }
+    return $false
+}
 function Invoke-Msi([string]$Name, [string[]]$Arguments, [bool]$ExpectFailure = $false) {
     $log = Join-Path $Evidence "$Name.log"
     $process = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList ($Arguments + @('/qn', '/norestart', '/L*v', "`"$log`"")) -WindowStyle Hidden -PassThru -Wait
@@ -57,9 +80,21 @@ function Invoke-Msi([string]$Name, [string[]]$Arguments, [bool]$ExpectFailure = 
             $failure = [regex]::Match($text, '(?m)^Action start .*: TestRollbackFailure\.')
             if (-not $remove.Success -or -not $failure.Success -or $remove.Index -ge $failure.Index -or
                 $text -notmatch 'Intentional disposable-runner rollback test' -or
-                $text.Substring($failure.Index) -notmatch 'Executing op: RollbackInfo\(' -or
-                $text -match 'Error in rollback skipped\.') {
+                $text.Substring($failure.Index) -notmatch 'Executing op: RollbackInfo\(') {
                 throw 'Missing evidence of prior-product removal, injected late failure and rollback'
+            }
+            # As a standard user, the rollback of RemoveExistingProducts cannot
+            # rewrite Windows Installer's machine-side bookkeeping for the
+            # restored product (access denied) and logs "Error in rollback
+            # skipped" for each key. Record those; any skipped step outside that
+            # bookkeeping still fails here, and the state checks after this call
+            # decide whether the previous installation survived.
+            $skipped = @(Get-SkippedRollbackTargets $text)
+            $unexpected = @($skipped | Where-Object { -not (Test-InstallerBookkeeping $_) })
+            $result.rollback_skipped_installer_keys = @($skipped | Where-Object { Test-InstallerBookkeeping $_ } | Sort-Object -Unique)
+            $result.rollback_skipped_count = $skipped.Count
+            if ($unexpected.Count -gt 0) {
+                throw "Rollback skipped steps outside Windows Installer bookkeeping: $(($unexpected | Select-Object -Unique -First 5) -join '; ')"
             }
         }
     } elseif ($process.ExitCode -notin @(0, 3010)) {
