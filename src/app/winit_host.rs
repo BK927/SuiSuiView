@@ -52,7 +52,7 @@ pub(crate) fn enabled_for_settings(settings: &AppSettings) -> bool {
 #[allow(clippy::result_large_err)]
 pub(crate) fn run(options: WinitHostOptions, wgpu_direct: bool) -> Result<(), HostFailure> {
     let event_loop = winit::event_loop::EventLoop::<()>::new()
-        .map_err(|error| HostFailure::new(HostFailureStage::Unknown, error.to_string()))?;
+        .map_err(|error| HostFailure::new(HostFailureStage::EventLoop, error.to_string()))?;
     let wake_proxy = event_loop.create_proxy();
     let mut app = WinitHostApp::new(options, wgpu_direct, wake_proxy);
     let result = event_loop.run_app(&mut app);
@@ -61,7 +61,7 @@ pub(crate) fn run(options: WinitHostOptions, wgpu_direct: bool) -> Result<(), Ho
     }
     result.map_err(|error| {
         HostFailure::with_metrics(
-            HostFailureStage::Unknown,
+            HostFailureStage::EventLoop,
             format!("failed to run app handoff preview: {error}"),
             app.metrics.clone(),
         )
@@ -111,6 +111,7 @@ impl HostStartFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) enum HostFailureStage {
     WindowCreate,
+    EventLoop,
     GlCreate,
     GlSwap,
     WgpuPrewarm,
@@ -123,6 +124,7 @@ impl HostFailureStage {
     pub(crate) fn key(self) -> &'static str {
         match self {
             Self::WindowCreate => "window_create",
+            Self::EventLoop => "event_loop",
             Self::GlCreate => "gl_create",
             Self::GlSwap => "gl_swap",
             Self::WgpuPrewarm => "wgpu_prewarm",
@@ -132,10 +134,11 @@ impl HostFailureStage {
         }
     }
 
-    /// Window-system failures unrelated to the GPU driver should not
-    /// permanently switch the user's renderer preference to LowMemoryGlow.
+    /// Window-system and event-loop failures unrelated to the GPU driver
+    /// should not permanently switch the user's renderer preference to
+    /// LowMemoryGlow.
     pub(crate) fn should_demote_gpu(self) -> bool {
-        !matches!(self, Self::WindowCreate)
+        !matches!(self, Self::WindowCreate | Self::EventLoop)
     }
 }
 
@@ -571,5 +574,31 @@ fn window_live_state(_window: &winit::window::Window) -> dpi_guard::WindowLiveSt
     dpi_guard::WindowLiveState {
         visible: true,
         maximized: false,
+    }
+}
+
+#[cfg(test)]
+mod stage_tests {
+    use super::HostFailureStage;
+
+    #[test]
+    fn only_gpu_stages_demote_the_renderer() {
+        for stage in [HostFailureStage::WindowCreate, HostFailureStage::EventLoop] {
+            assert!(
+                !stage.should_demote_gpu(),
+                "{} must not demote",
+                stage.key()
+            );
+        }
+        for stage in [
+            HostFailureStage::GlCreate,
+            HostFailureStage::GlSwap,
+            HostFailureStage::WgpuPrewarm,
+            HostFailureStage::WgpuSurfaceAttach,
+            HostFailureStage::WgpuRenderState,
+            HostFailureStage::Unknown,
+        ] {
+            assert!(stage.should_demote_gpu(), "{} must demote", stage.key());
+        }
     }
 }
