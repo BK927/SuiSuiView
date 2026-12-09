@@ -535,8 +535,8 @@ impl SuiSuiViewApp {
         };
         let record = UpscaleProbeRecord {
             winner: winner.token().to_owned(),
-            ssim_anime4k: mean_neural as f32,
-            ssim_fsr: mean_fsr as f32,
+            neural_score: mean_neural as f32,
+            fsr_score: mean_fsr as f32,
             pages: self.probe_page_results.len().min(u8::MAX as usize) as u8,
             version: UPSCALE_PROBE_VERSION,
         };

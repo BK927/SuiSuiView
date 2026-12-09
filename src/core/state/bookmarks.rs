@@ -33,22 +33,33 @@ pub struct BookRecord {
     pub path_positions: BTreeMap<String, ReadingPosition>,
     #[serde(default)]
     pub page_bookmarks: Vec<PageBookmark>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_optional_upscale_probe")]
     pub upscale_probe: Option<UpscaleProbeRecord>,
     pub updated_at: u64,
 }
 
 /// Persisted outcome of the per-book AUTO upscaler round-trip probe. `winner` stores a
 /// [`WgpuUpscaleMethod::token`]; `version` guards against reusing a decision made by an
-/// older probe algorithm. `ssim_anime4k` keeps its v1 JSON field name while storing the
-/// current AUTO neural SR candidate's composite score for schema compatibility.
+/// older probe algorithm.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UpscaleProbeRecord {
     pub winner: String,
-    pub ssim_anime4k: f32,
-    pub ssim_fsr: f32,
+    pub neural_score: f32,
+    pub fsr_score: f32,
     pub pages: u8,
     pub version: u32,
+}
+
+/// Probe metadata is a regenerable cache; an incompatible payload must never
+/// reject the surrounding `BookRecord` (bookmarks and reading position).
+fn deserialize_optional_upscale_probe<'de, D>(
+    deserializer: D,
+) -> Result<Option<UpscaleProbeRecord>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|raw| serde_json::from_value::<UpscaleProbeRecord>(raw).ok()))
 }
 
 pub const UPSCALE_PROBE_VERSION: u32 = 2;

@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 
-mod legacy;
 mod registry;
 use registry::{Registry, Value, WindowsRegistry};
 
@@ -200,10 +199,6 @@ fn write_registration(
         }
     }
     apply(registry, &changes)?;
-    // Separate and best effort: an older build's entry must not block or undo
-    // the user's registration; a failed cleanup rolls back only itself.
-    let legacy = legacy::cleanup(registry, known);
-    let _ = apply(registry, &legacy);
     Ok(())
 }
 

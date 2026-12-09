@@ -294,8 +294,8 @@ fn ui_finalize_keeps_new_ui_resume_and_fresh_manual_metadata() {
         .unwrap();
     let probe = UpscaleProbeRecord {
         winner: "wgsl_fsr1_easu_rcas".into(),
-        ssim_anime4k: 0.9,
-        ssim_fsr: 0.95,
+        neural_score: 0.9,
+        fsr_score: 0.95,
         pages: 2,
         version: UPSCALE_PROBE_VERSION,
     };

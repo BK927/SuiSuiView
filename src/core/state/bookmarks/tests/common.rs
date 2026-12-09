@@ -8,15 +8,15 @@ fn upscale_probe_round_trips_and_defaults_when_absent() {
     let without: BookRecord = serde_json::from_str(&(base.to_owned() + "}")).unwrap();
     assert!(without.upscale_probe.is_none());
 
-    // A legacy v1 probe record still deserializes cleanly so old state files load without error.
-    let legacy_v1 = base.to_owned()
-        + r#","upscale_probe":{"winner":"anime4k_v32_cnn_x2_m","ssim_anime4k":0.91,"ssim_fsr":0.89,"pages":3,"version":1}}"#;
-    let legacy_record: BookRecord = serde_json::from_str(&legacy_v1).unwrap();
-    assert_eq!(legacy_record.upscale_probe.as_ref().map(|p| p.version), Some(1));
+    // An incompatible probe payload is ignored without failing BookRecord load.
+    let incompatible = base.to_owned()
+        + r#","upscale_probe":{"winner":"old","unknown_score":0.91,"pages":3,"version":1}}"#;
+    let recovered: BookRecord = serde_json::from_str(&incompatible).unwrap();
+    assert!(recovered.upscale_probe.is_none());
 
     // A current probe survives a serialize/deserialize round-trip.
     let with_probe = format!(
-        r#"{base},"upscale_probe":{{"winner":"wgsl_fsr1_easu_rcas","ssim_anime4k":0.91,"ssim_fsr":0.93,"pages":3,"version":{UPSCALE_PROBE_VERSION}}}}}"#
+        r#"{base},"upscale_probe":{{"winner":"wgsl_fsr1_easu_rcas","neural_score":0.91,"fsr_score":0.93,"pages":3,"version":{UPSCALE_PROBE_VERSION}}}}}"#
     );
     let record: BookRecord = serde_json::from_str(&with_probe).unwrap();
     let reloaded: BookRecord =
@@ -25,8 +25,8 @@ fn upscale_probe_round_trips_and_defaults_when_absent() {
         reloaded.upscale_probe,
         Some(UpscaleProbeRecord {
             winner: "wgsl_fsr1_easu_rcas".to_owned(),
-            ssim_anime4k: 0.91,
-            ssim_fsr: 0.93,
+            neural_score: 0.91,
+            fsr_score: 0.93,
             pages: 3,
             version: UPSCALE_PROBE_VERSION,
         })
