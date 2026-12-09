@@ -247,27 +247,53 @@ pub fn is_image_page_name(name: &str) -> bool {
         .is_some_and(|descriptor| descriptor.is_image_page())
 }
 
-pub fn unsupported_message_for_extension(extension: &str) -> Option<String> {
+/// Why a recognized format cannot be opened in this build. The app layer
+/// turns it into a localized message; core errors use
+/// `unsupported_message_for_extension`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsupportedFormat {
+    SystemCodecOnly,
+    RestrictedReadOnly,
+    Blocked,
+    NoValidatedDecoder,
+}
+
+pub fn unsupported_format_for_extension(
+    extension: &str,
+) -> Option<(&'static FormatDescriptor, UnsupportedFormat)> {
     let descriptor = descriptor_for_extension(extension)?;
-    match descriptor.policy {
-        FormatPolicy::SystemCodecOnly => Some(format!(
+    let reason = match descriptor.policy {
+        FormatPolicy::SystemCodecOnly => UnsupportedFormat::SystemCodecOnly,
+        FormatPolicy::RestrictedReadOnly => UnsupportedFormat::RestrictedReadOnly,
+        FormatPolicy::Blocked => UnsupportedFormat::Blocked,
+        FormatPolicy::ExperimentalBuiltIn if !descriptor.current_decode => {
+            UnsupportedFormat::NoValidatedDecoder
+        }
+        FormatPolicy::BuiltIn | FormatPolicy::ExperimentalBuiltIn => return None,
+    };
+    Some((descriptor, reason))
+}
+
+pub fn unsupported_message_for_extension(extension: &str) -> Option<String> {
+    let (descriptor, reason) = unsupported_format_for_extension(extension)?;
+    Some(match reason {
+        UnsupportedFormat::SystemCodecOnly => format!(
             "{} requires an installed system codec; SuiSuiView does not bundle this decoder.",
             descriptor.name
-        )),
-        FormatPolicy::RestrictedReadOnly => Some(format!(
+        ),
+        UnsupportedFormat::RestrictedReadOnly => format!(
             "{} is restricted to read-only support and needs a licensed archive backend before it can be opened.",
             descriptor.name
-        )),
-        FormatPolicy::Blocked => Some(format!(
+        ),
+        UnsupportedFormat::Blocked => format!(
             "{} is blocked for commercial distribution safety: {}.",
             descriptor.name, descriptor.note
-        )),
-        FormatPolicy::ExperimentalBuiltIn if !descriptor.current_decode => Some(format!(
+        ),
+        UnsupportedFormat::NoValidatedDecoder => format!(
             "{} is an experimental candidate, but no validated decoder is enabled in this build.",
             descriptor.name
-        )),
-        FormatPolicy::BuiltIn | FormatPolicy::ExperimentalBuiltIn => None,
-    }
+        ),
+    })
 }
 
 pub fn unsupported_message_for_bytes(bytes: &[u8]) -> Option<&'static str> {

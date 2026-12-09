@@ -589,9 +589,7 @@ impl SuiSuiViewApp {
     }
 
     fn notify_state_save_failed(&mut self, error: &std::io::Error) {
-        let message = self
-            .i18n()
-            .with_vars("status.state_save_failed", &[("error", error.to_string())]);
+        let message = state_save_failure_text(self.i18n(), error);
         self.notify(message);
     }
 
@@ -1051,6 +1049,25 @@ fn strip_persist_target(
         (true, Some(index), Some(offset)) => (index, Some(offset)),
         _ => (current_page, None),
     }
+}
+
+/// The state store reports another instance holding or changing the data as
+/// `WouldBlock` and an unreadable file as `InvalidData`. Its raw error texts
+/// are English and may carry JSON positions, so they are not shown.
+fn state_save_failure_text(i18n: crate::core::i18n::I18n, error: &std::io::Error) -> String {
+    let reason = match error.kind() {
+        std::io::ErrorKind::WouldBlock => i18n.text("status.state_save_error.busy"),
+        std::io::ErrorKind::InvalidData => i18n.text("status.state_save_error.damaged"),
+        // Windows errors such as a full disk or a denied write carry the
+        // system's own message in the Windows display language; SuiSuiView's
+        // own error strings are English details and stay hidden.
+        _ if error.raw_os_error().is_some() => i18n.with_vars(
+            "status.state_save_error.windows",
+            &[("error", error.to_string())],
+        ),
+        _ => i18n.text("status.state_save_error.other"),
+    };
+    i18n.with_vars("status.state_save_failed", &[("error", reason)])
 }
 
 fn reading_position_page_name_for_open<'a>(
@@ -2200,6 +2217,42 @@ mod tests {
         assert_eq!(adjacent.len(), 2);
         assert_eq!(adjacent[0], (dir.join("book-10"), -1, "previous"));
         assert_eq!(adjacent[1], (dir.join("book-2"), 1, "next"));
+    }
+
+    #[test]
+    fn state_save_failures_show_localized_reasons_without_raw_errors() {
+        use crate::core::i18n::{I18n, ResolvedLanguage};
+        use std::io::{Error, ErrorKind};
+        let ko = I18n::resolved(ResolvedLanguage::KoKr);
+        let en = I18n::resolved(ResolvedLanguage::EnUs);
+        let busy = Error::new(
+            ErrorKind::WouldBlock,
+            "state file is busy in another app instance",
+        );
+        let damaged = Error::new(
+            ErrorKind::InvalidData,
+            "invalid book record JSON: EOF while parsing at line 1 column 0",
+        );
+        let other = Error::new(ErrorKind::PermissionDenied, "access denied");
+        let disk_full = Error::from_raw_os_error(112);
+        let windows_text = disk_full.to_string();
+        assert_eq!(
+            super::state_save_failure_text(en, &disk_full),
+            format!("Could not save changes: Windows reported: {windows_text}")
+        );
+        assert_eq!(
+            super::state_save_failure_text(ko, &busy),
+            "변경 사항을 저장하지 못했습니다: \
+             다른 SuiSuiView 창에서 저장 데이터를 사용 중이거나 변경했습니다."
+        );
+        assert_eq!(
+            super::state_save_failure_text(en, &damaged),
+            "Could not save changes: A saved data file is damaged or unreadable."
+        );
+        assert_eq!(
+            super::state_save_failure_text(en, &other),
+            "Could not save changes: An error occurred while writing the saved data."
+        );
     }
 
     #[test]

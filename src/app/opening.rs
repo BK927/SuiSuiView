@@ -4,7 +4,6 @@ use super::{
     viewer::{StripAnchor, ViewMode, ViewTargetSettle, SPREAD_GAP_POINTS},
     PendingBookmarkJump, SeededPreparedPage, SuiSuiViewApp,
 };
-use crate::core::formats::unsupported_message_for_extension;
 use crate::core::source::{
     classify_path, open_source_from_path, BookSource, SharedSource, SourceKind,
 };

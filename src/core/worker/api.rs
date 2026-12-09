@@ -256,7 +256,22 @@ pub struct PreparedPage {
     pub byte_size: usize,
     pub target_long_edge: u32,
     pub decode_backend: DecodeBackend,
-    pub notice: Option<String>,
+    pub notice: Option<PageNotice>,
+}
+
+/// A non-fatal problem met while preparing a page. The app layer shows it in
+/// the UI language; the error texts are the decoders' own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageNotice {
+    /// The embedded ICC profile could not be read; the page is treated as sRGB.
+    IccProfileUnreadable { error: String },
+    /// The embedded ICC profile could not be applied; the page is treated as sRGB.
+    IccProfileNotApplied { error: String },
+    /// The selected decoder failed and the image crate prepared the page.
+    DecoderFallback {
+        backend: DecodeBackend,
+        reason: String,
+    },
 }
 
 impl PreparedPage {

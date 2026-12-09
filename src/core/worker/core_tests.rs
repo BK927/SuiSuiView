@@ -190,9 +190,13 @@ fn unavailable_selected_backend_falls_back_with_notice() {
     .unwrap();
 
     assert_eq!(page.decode_backend, DecodeBackend::ImageCrate);
-    let notice = page.notice.as_deref().unwrap_or_default();
-    assert!(notice.contains("libwebp"));
-    assert!(notice.contains("used image fallback"));
+    assert_eq!(
+        page.notice,
+        Some(super::PageNotice::DecoderFallback {
+            backend: DecodeBackend::LibWebp,
+            reason: "backend not enabled".to_owned(),
+        })
+    );
 }
 
 #[test]

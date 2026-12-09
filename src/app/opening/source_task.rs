@@ -1,7 +1,33 @@
 use super::*;
 use crate::app::sibling_books::{invalidate_sibling_book_cache, same_path, sibling_book_path};
+use crate::core::formats::{unsupported_format_for_extension, UnsupportedFormat};
+use crate::core::i18n::I18n;
 
 const SIBLING_OPEN_RETRY_LIMIT: usize = 16;
+
+/// The open-failure text for a path whose kind has no open origin.
+fn unsupported_open_message(i18n: I18n, kind: SourceKind, path: &Path) -> String {
+    if kind == SourceKind::UnsupportedRar {
+        return i18n.text("status.unsupported.rar");
+    }
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    let Some((descriptor, reason)) = unsupported_format_for_extension(extension) else {
+        return i18n.with_vars(
+            "status.unsupported.file_type",
+            &[("path", path.display().to_string())],
+        );
+    };
+    let key = match reason {
+        UnsupportedFormat::SystemCodecOnly => "status.unsupported.system_codec",
+        UnsupportedFormat::RestrictedReadOnly => "status.unsupported.restricted",
+        UnsupportedFormat::Blocked => "status.unsupported.blocked",
+        UnsupportedFormat::NoValidatedDecoder => "status.unsupported.no_decoder",
+    };
+    i18n.with_vars(key, &[("format", descriptor.name.to_owned())])
+}
 
 pub(in crate::app) struct SourceTaskOutput {
     generation: u64,
@@ -76,13 +102,7 @@ impl SuiSuiViewApp {
                     let kind = classify_path(&path);
                     if cancellation.cancelled() { return Ok(None); }
                     let Some(origin) = open_origin_for_source_kind(kind) else {
-                        let message = if kind == SourceKind::UnsupportedRar {
-                            "CBR/RAR requires the restricted read-only archive backend before it can be opened.".to_owned()
-                        } else {
-                            unsupported_message_for_extension(path.extension().and_then(|value| value.to_str()).unwrap_or_default())
-                                .unwrap_or_else(|| format!("Unsupported file type: {}", path.display()))
-                        };
-                        return Err(message);
+                        return Err(unsupported_open_message(i18n, kind, &path));
                     };
                     let started = Instant::now();
                     let source_result = open_source_from_path(&path);

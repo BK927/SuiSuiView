@@ -2,7 +2,9 @@ use super::image_info::ImageInfoStatus;
 use super::ui::{dialog, icons, theme};
 use super::{SuiSuiViewApp, ViewMode};
 use crate::core::i18n::I18n;
-use crate::core::image_info::{ColorProfileInfo, ExifInfo, ImageExifTag, ImageInfo};
+use crate::core::image_info::{
+    ColorProfileInfo, ExifInfo, IccProfileIssue, ImageAnimation, ImageExifTag, ImageInfo,
+};
 use egui::{self, RichText};
 use std::path::Path;
 
@@ -241,10 +243,14 @@ fn show_summary_card(ui: &mut egui::Ui, info: &ImageInfo, i18n: I18n) {
                 ),
                 (
                     &i18n.text("about.image.summary.animation"),
-                    info.summary
-                        .animation
-                        .clone()
-                        .unwrap_or_else(|| i18n.text("state.none")),
+                    match info.summary.animation {
+                        Some(ImageAnimation::Gif) => i18n.text("about.image.animation.gif"),
+                        Some(ImageAnimation::Apng { frames }) => i18n.with_vars(
+                            "about.image.animation.apng",
+                            &[("frames", frames.to_string())],
+                        ),
+                        None => i18n.text("state.none"),
+                    },
                 ),
             ],
         );
@@ -309,7 +315,10 @@ fn show_color_card(ui: &mut egui::Ui, color: &ColorProfileInfo, app: &SuiSuiView
         None => i18n.text("state.none"),
     };
     let icc_read_state = match (color.icc_profile_bytes, color.icc_profile_error.as_ref()) {
-        (Some(_), Some(error)) => error.clone(),
+        (Some(_), Some(IccProfileIssue::ReadFailed(error))) => error.clone(),
+        (Some(_), Some(IccProfileIssue::NameUnreadable)) => {
+            i18n.text("about.image.color.icc_name_unreadable")
+        }
         (Some(_), None) => i18n.text("about.image.color.ok"),
         (None, _) => "-".to_owned(),
     };

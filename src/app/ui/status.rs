@@ -22,17 +22,29 @@ impl SuiSuiViewApp {
                 ui.label(&self.status);
                 if self.source.is_some() {
                     ui.separator();
-                    ui.label(format!(
-                        "CPU cache: {:.1}/{:.0} MB",
-                        self.decoded_bytes as f32 / (1024.0 * 1024.0),
-                        self.cpu_cache_budget_bytes() as f32 / (1024.0 * 1024.0)
+                    let i18n = self.i18n();
+                    ui.label(i18n.with_vars(
+                        "status.bar.cpu_cache",
+                        &[
+                            (
+                                "used",
+                                format!("{:.1}", self.decoded_bytes as f32 / (1024.0 * 1024.0)),
+                            ),
+                            (
+                                "budget",
+                                format!(
+                                    "{:.0}",
+                                    self.cpu_cache_budget_bytes() as f32 / (1024.0 * 1024.0)
+                                ),
+                            ),
+                        ],
                     ));
                     ui.separator();
-                    ui.label(if self.gpu_effects_available {
-                        "GPU effects: available"
+                    ui.label(i18n.text(if self.gpu_effects_available {
+                        "status.bar.gpu_effects_available"
                     } else {
-                        "GPU effects: CPU fallback"
-                    });
+                        "status.bar.gpu_effects_cpu_fallback"
+                    }));
                 }
             });
         });

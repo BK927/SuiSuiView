@@ -2,7 +2,7 @@ use super::metadata::apply_embedded_icc_to_rgba;
 use super::{
     clamp_target_long_edge, display_dimensions_with_upscale, image_filter_type, image_reader,
     prepared_page_from_luma, prepared_page_from_rgba, reject_oversized_original, resize_luma,
-    resize_rgba, DecodeBackend, DecodeOptions, PreparedPage,
+    resize_rgba, DecodeBackend, DecodeOptions, PageNotice, PreparedPage,
 };
 use image::DynamicImage;
 
@@ -81,9 +81,7 @@ pub(super) fn prepare_image_with_image_crate_and_icc(
     let mut notice = None;
     if let Some(profile) = icc_profile {
         if let Err(error) = apply_embedded_icc_to_rgba(&mut raw, profile) {
-            notice = Some(format!(
-                "ICC profile could not be applied; assuming sRGB: {error}"
-            ));
+            notice = Some(PageNotice::IccProfileNotApplied { error });
         }
     }
 

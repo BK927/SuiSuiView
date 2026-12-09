@@ -594,7 +594,7 @@ impl SuiSuiViewApp {
                     self.paint_placeholder(
                         painter,
                         page_rect,
-                        "GPU effect fallback pending",
+                        &self.i18n().text("viewer.gpu_fallback_pending"),
                         Color32::from_gray(120),
                         tint,
                     );
@@ -619,7 +619,9 @@ impl SuiSuiViewApp {
                 self.paint_placeholder(
                     painter,
                     page_rect,
-                    &format!("Loading page {}", index + 1),
+                    &self
+                        .i18n()
+                        .with_vars("viewer.page_loading", &[("page", (index + 1).to_string())]),
                     Color32::from_gray(120),
                     tint,
                 );
@@ -630,7 +632,10 @@ impl SuiSuiViewApp {
                 self.paint_placeholder(
                     painter,
                     page_rect,
-                    &format!("Page {} failed\n{}", index + 1, message),
+                    &self.i18n().with_vars(
+                        "viewer.page_failed",
+                        &[("page", (index + 1).to_string()), ("error", message)],
+                    ),
                     Color32::from_rgb(180, 80, 80),
                     tint,
                 );

@@ -149,25 +149,31 @@ impl SuiSuiViewApp {
                     ui.collapsing(i18n.text("adjust.downscale"), |ui| {
                         ui.add_enabled_ui(self.gpu_effects_available, |ui| {
                             egui::ComboBox::from_id_salt("gpu-downscale")
-                                .selected_text(format!("GPU · {:?}", settings.expert_downscale.gpu))
+                                .selected_text(format!(
+                                    "GPU · {}",
+                                    settings.expert_downscale.gpu.method().base_filter().label()
+                                ))
                                 .show_ui(ui, |ui| {
                                     for value in GpuDownscaleChoice::ALL {
                                         ui.selectable_value(
                                             &mut settings.expert_downscale.gpu,
                                             value,
-                                            format!("Pyramid {value:?}"),
+                                            value.method().label(),
                                         );
                                     }
                                 });
                         });
                         egui::ComboBox::from_id_salt("cpu-downscale")
-                            .selected_text(format!("CPU · {:?}", settings.expert_downscale.cpu))
+                            .selected_text(format!(
+                                "CPU · {}",
+                                settings.expert_downscale.cpu.filter().label()
+                            ))
                             .show_ui(ui, |ui| {
                                 for value in CpuDownscaleChoice::ALL {
                                     ui.selectable_value(
                                         &mut settings.expert_downscale.cpu,
                                         value,
-                                        format!("{value:?}"),
+                                        value.filter().label(),
                                     );
                                 }
                             });

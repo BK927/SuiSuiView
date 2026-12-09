@@ -28,19 +28,14 @@ pub(crate) enum MonitorColorStatus {
 
 impl MonitorColorStatus {
     pub(crate) fn label(&self, i18n: crate::core::i18n::I18n) -> String {
-        let korean = i18n.language() == crate::core::i18n::ResolvedLanguage::KoKr;
-        let text = |ko: &str, en: &str| if korean { ko.to_owned() } else { en.to_owned() };
         match self {
-            Self::Off => text("모니터 색 관리 꺼짐", "Monitor color management off"),
-            Self::Loading => text("모니터 프로필 준비 중", "Preparing monitor profile"),
+            Self::Off => i18n.text("adjust.monitor.off"),
+            Self::Loading => i18n.text("adjust.monitor.loading"),
             Self::Managed { profile } => {
-                format!("{}: {profile}", text("적용 프로필", "Display profile"))
+                i18n.with_vars("adjust.monitor.managed", &[("profile", profile.clone())])
             }
-            Self::SystemSrgb => text("Windows 기본 sRGB 출력", "Windows default sRGB output"),
-            Self::Fallback { .. } => text(
-                "프로필 적용 불가 · sRGB 출력",
-                "Profile unavailable · sRGB output",
-            ),
+            Self::SystemSrgb => i18n.text("adjust.monitor.system_srgb"),
+            Self::Fallback { .. } => i18n.text("adjust.monitor.fallback"),
         }
     }
 

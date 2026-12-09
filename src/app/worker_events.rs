@@ -2,10 +2,11 @@ use super::{
     refresh, should_allow_cpu_display_upscale, OpenOrigin, PageCacheKey, PageMetrics,
     SuiSuiViewApp, ViewMode, TEXTURE_PRESENT_REPAINT_DELAY,
 };
+use crate::core::i18n::I18n;
 use crate::core::source::{BookSource, PageId};
 use crate::core::state::{AppSettings, DecodeMode, DecoderPreferences, FitMode, WgpuUpscaleMethod};
 use crate::core::worker::{
-    DecodeOptions, DecodeStrategy, WorkerEvent, WorkerOptions, PREVIEW_TARGET_LONG_EDGE,
+    DecodeOptions, DecodeStrategy, PageNotice, WorkerEvent, WorkerOptions, PREVIEW_TARGET_LONG_EDGE,
 };
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,26 @@ pub(super) enum WorkerEventRoute {
     DropStale,
     PaintCritical,
     Background,
+}
+
+pub(in crate::app) fn page_notice_text(notice: &PageNotice, i18n: I18n) -> String {
+    match notice {
+        PageNotice::IccProfileUnreadable { error } => i18n.with_vars(
+            "status.page_notice.icc_unreadable",
+            &[("error", error.clone())],
+        ),
+        PageNotice::IccProfileNotApplied { error } => i18n.with_vars(
+            "status.page_notice.icc_not_applied",
+            &[("error", error.clone())],
+        ),
+        PageNotice::DecoderFallback { backend, reason } => i18n.with_vars(
+            "status.page_notice.decoder_fallback",
+            &[
+                ("backend", backend.as_str().to_owned()),
+                ("reason", reason.clone()),
+            ],
+        ),
+    }
 }
 
 pub(super) fn worker_event_receive_allowed(received: usize, elapsed: Duration) -> bool {
@@ -215,7 +236,7 @@ impl SuiSuiViewApp {
                 };
                 self.page_errors.remove(&key);
                 if let Some(notice) = page.notice.as_ref() {
-                    self.set_status(notice.clone());
+                    self.set_status(page_notice_text(notice, self.i18n()));
                 }
                 self.page_metrics
                     .insert(page_id, PageMetrics::from_page(&page));

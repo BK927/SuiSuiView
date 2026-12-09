@@ -14,8 +14,6 @@ use std::path::PathBuf;
 
 const DEFAULT_WINDOW_SIZE: [f32; 2] = [1280.0, 820.0];
 const MIN_WINDOW_SIZE: [f32; 2] = [860.0, 560.0];
-const GUI_CLI_REDIRECT_MESSAGE: &str =
-    "CLI 명령은 suisuiview-cli를 사용하세요.\n예: suisuiview-cli --perf-scan <path>";
 const RESTART_BYPASS_SINGLE_INSTANCE_ENV: &str = "SUISUIVIEW_RESTART_BYPASS_SINGLE_INSTANCE";
 const GPU_DEMOTION_GLOW_RESTART_ENV: &str = "SUISUIVIEW_GPU_DEMOTION_GLOW_RESTART";
 
@@ -187,13 +185,16 @@ fn run_host(
 }
 
 fn show_cli_redirect_message() {
-    eprintln!("{GUI_CLI_REDIRECT_MESSAGE}");
+    // This runs before the state is loaded, so it follows the system language.
+    let message =
+        I18n::from_language(crate::core::i18n::Language::Auto).text("startup.cli_redirect");
+    eprintln!("{message}");
 
     #[cfg(target_os = "windows")]
     {
         let _ = rfd::MessageDialog::new()
             .set_title("SuiSuiView CLI")
-            .set_description(GUI_CLI_REDIRECT_MESSAGE)
+            .set_description(message)
             .set_level(rfd::MessageLevel::Info)
             .set_buttons(rfd::MessageButtons::Ok)
             .show();

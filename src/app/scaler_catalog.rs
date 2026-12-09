@@ -1,6 +1,6 @@
 //! Settings-only browsing of the existing upscalers. Selection and Auto policy
 //! continue to belong to the existing display state and renderer.
-use crate::core::i18n::{I18n, ResolvedLanguage};
+use crate::core::i18n::I18n;
 use crate::core::state::WgpuUpscaleMethod;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -17,23 +17,22 @@ pub(super) fn show(ui: &mut egui::Ui, selected: &mut WgpuUpscaleMethod, i18n: I1
         .ctx()
         .data(|data| data.get_temp::<CatalogView>(id).unwrap_or_default());
     ui.horizontal(|ui| {
-        for (candidate, ko, en) in [
-            (CatalogView::Recommended, "추천", "Recommended"),
-            (CatalogView::All, "전체", "All"),
-            (CatalogView::Experimental, "실험", "Experimental"),
+        for (candidate, key) in [
+            (
+                CatalogView::Recommended,
+                "settings.rendering.upscaler_catalog.recommended",
+            ),
+            (CatalogView::All, "settings.rendering.upscaler_catalog.all"),
+            (
+                CatalogView::Experimental,
+                "settings.rendering.upscaler_catalog.experimental",
+            ),
         ] {
-            ui.selectable_value(&mut view, candidate, text(i18n, ko, en));
+            ui.selectable_value(&mut view, candidate, i18n.text(key));
         }
     });
     ui.ctx().data_mut(|data| data.insert_temp(id, view));
-    ui.label(
-        egui::RichText::new(text(
-            i18n,
-            "추천은 자주 쓰는 방식입니다. 전체에서 모든 계열을 비교해 보세요.",
-            "Start with the common choices, or browse All to compare every family.",
-        ))
-        .small(),
-    );
+    ui.label(egui::RichText::new(i18n.text("settings.rendering.upscaler_catalog.intro")).small());
     ui.separator();
     let mut changed = false;
     for family in ["Basic", "Anime4K", "ACNet", "CuNNy", "ArtCNN"] {
@@ -52,9 +51,9 @@ pub(super) fn show(ui: &mut egui::Ui, selected: &mut WgpuUpscaleMethod, i18n: I1
         }
         ui.label(
             egui::RichText::new(if family == "Basic" {
-                text(i18n, "기본", "Basic")
+                i18n.text("settings.rendering.upscaler_catalog.basic")
             } else {
-                family
+                family.to_owned()
             })
             .strong(),
         );
@@ -65,12 +64,12 @@ pub(super) fn show(ui: &mut egui::Ui, selected: &mut WgpuUpscaleMethod, i18n: I1
             if method.experimental_selectable() {
                 response.on_hover_text(i18n.text("settings.rendering.experimental_upscaler.help"));
             } else {
-                response.on_hover_text(match family {
-                    "Anime4K" => text(i18n, "선화용 2배 보정. S는 작은 모델, M은 더 큰 모델입니다.", "2× line-art enhancement. S is the smaller model; M is larger."),
-                    "ACNet" => text(i18n, "휘도 중심 2배 보정. Box와 HDN 변형은 질감과 잡티 처리에 차이가 있습니다.", "Luma-focused 2× enhancement. Box and HDN variants differ in texture and artifact treatment."),
-                    "CuNNy" => text(i18n, "선화용 2배 보정. 모델 크기와 변형에 따라 속도, 선명도, 질감이 달라집니다.", "2× line-art enhancement. Model sizes and variants trade processing cost against edges and texture."),
-                    _ => text(i18n, "선택한 처리 방식을 사용합니다. 자동의 기존 판단 기준은 바뀌지 않습니다.", "Uses the selected processing method. Auto keeps its existing decision rules."),
-                });
+                response.on_hover_text(i18n.text(match family {
+                    "Anime4K" => "settings.rendering.upscaler_catalog.anime4k.help",
+                    "ACNet" => "settings.rendering.upscaler_catalog.acnet.help",
+                    "CuNNy" => "settings.rendering.upscaler_catalog.cunny.help",
+                    _ => "settings.rendering.upscaler_catalog.other.help",
+                }));
             }
         }
         ui.add_space(4.0);
@@ -100,13 +99,5 @@ fn family_of(method: WgpuUpscaleMethod) -> &'static str {
         _ if method.token().contains("cunny") => "CuNNy",
         _ if method.token().contains("artcnn") => "ArtCNN",
         _ => "Basic",
-    }
-}
-
-fn text<'a>(i18n: I18n, korean: &'a str, english: &'a str) -> &'a str {
-    if i18n.language() == ResolvedLanguage::KoKr {
-        korean
-    } else {
-        english
     }
 }

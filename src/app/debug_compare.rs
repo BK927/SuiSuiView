@@ -132,7 +132,10 @@ impl SuiSuiViewApp {
             match event.result {
                 Ok(page) => {
                     if let Some(notice) = page.notice.as_ref() {
-                        self.set_status(notice.clone());
+                        self.set_status(super::worker_events::page_notice_text(
+                            notice,
+                            self.i18n(),
+                        ));
                     }
                     self.page_errors.remove(&key);
                     self.insert_prepared_page(key, page);

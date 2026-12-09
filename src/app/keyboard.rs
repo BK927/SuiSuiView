@@ -144,7 +144,7 @@ impl SuiSuiViewApp {
             AppCommand::OpenFile => self.open_file_dialog(),
             AppCommand::OpenFolder => self.open_folder_dialog(),
             AppCommand::CloseBook => {
-                self.close_book("Closed current book.");
+                self.close_book(self.i18n().text("status.book_closed"));
             }
             AppCommand::Quit => {
                 self.close_requested = true;

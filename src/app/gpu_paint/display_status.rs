@@ -1,7 +1,7 @@
 //! On-demand observations of the branches that actually prepared a display.
 //! No timers, allocations or publication run while the scale tooltip is closed.
 use super::{GpuDisplayRect, GpuPaintSourceKey};
-use crate::core::i18n::{I18n, ResolvedLanguage};
+use crate::core::i18n::I18n;
 use crate::core::state::{
     WgpuDownscaleMethod, WgpuScaleDirection, WgpuScalePlan, WgpuUpscaleMethod,
 };
@@ -22,6 +22,23 @@ pub(in crate::app) enum DisplayScaleReason {
     Upscale,
     BackgroundFallback,
     SrPendingFallback,
+}
+
+impl DisplayScaleReason {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Downscale => "topbar.scale.reason.downscale",
+            Self::SrPostDownscale => "topbar.scale.reason.sr_post_downscale",
+            Self::SrPresentation => "topbar.scale.reason.sr_presentation",
+            Self::ZoomMipmap => "topbar.scale.reason.zoom_mipmap",
+            Self::NearNative => "topbar.scale.reason.near_native",
+            Self::Native => "topbar.scale.reason.native",
+            Self::MixedAxes => "topbar.scale.reason.mixed_axes",
+            Self::Upscale => "topbar.scale.reason.upscale",
+            Self::BackgroundFallback => "topbar.scale.reason.background_fallback",
+            Self::SrPendingFallback => "topbar.scale.reason.sr_pending_fallback",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,33 +64,7 @@ impl DisplayScaleEntry {
 
 impl ActualDisplayScale {
     pub(in crate::app) fn label(self, i18n: I18n) -> String {
-        let ko = i18n.language() == ResolvedLanguage::KoKr;
-        let reason = match (self.reason, ko) {
-            (DisplayScaleReason::Downscale, true) => "화면 축소",
-            (DisplayScaleReason::Downscale, false) => "display downscale",
-            (DisplayScaleReason::SrPostDownscale, true) => "SR 처리 후 화면 크기로 재축소",
-            (DisplayScaleReason::SrPostDownscale, false) => "downscale after SR",
-            (DisplayScaleReason::SrPresentation, true) => "SR 결과 표시 · 추가 축소 없음",
-            (DisplayScaleReason::SrPresentation, false) => "SR presentation; no further downscale",
-            (DisplayScaleReason::ZoomMipmap, true) => "확대·축소 조작 중 임시 밉맵",
-            (DisplayScaleReason::ZoomMipmap, false) => "temporary mipmap during zoom",
-            (DisplayScaleReason::NearNative, true) => "원본에 가까운 크기 · 고급 축소 생략",
-            (DisplayScaleReason::NearNative, false) => "near native; quality downscale bypassed",
-            (DisplayScaleReason::Native, true) => "원본 크기 · 축소 없음",
-            (DisplayScaleReason::Native, false) => "native size; no downscale",
-            (DisplayScaleReason::MixedAxes, true) => "축마다 확대·축소가 달라 기본 보간 사용",
-            (DisplayScaleReason::MixedAxes, false) => "mixed axis scaling; basic interpolation",
-            (DisplayScaleReason::Upscale, true) => "화면 확대 · 축소 없음",
-            (DisplayScaleReason::Upscale, false) => "display upscale; no downscale",
-            (DisplayScaleReason::BackgroundFallback, true) => "배경 보정 대기 중 빠른 표시",
-            (DisplayScaleReason::BackgroundFallback, false) => {
-                "fast display while background refinement is pending"
-            }
-            (DisplayScaleReason::SrPendingFallback, true) => "SR 준비 중 기본 보간 표시",
-            (DisplayScaleReason::SrPendingFallback, false) => {
-                "basic interpolation while SR is pending"
-            }
-        };
+        let reason = i18n.text(self.reason.key());
         let mut path = Vec::with_capacity(2);
         if self.upscaler != WgpuUpscaleMethod::None {
             path.push(self.upscaler.label());
@@ -82,7 +73,7 @@ impl ActualDisplayScale {
             path.push(downscale.label());
         }
         if path.is_empty() {
-            reason.to_owned()
+            reason
         } else {
             format!("{} · {reason}", path.join(" → "))
         }

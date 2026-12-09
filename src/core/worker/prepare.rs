@@ -3,8 +3,9 @@ use super::metadata::{apply_exif_orientation_to_page, read_image_metadata, Image
 use super::scheduler::PageJob;
 use super::selection;
 use super::{
-    DecodeBackend, DecodeOptions, DecodeStrategy, PagePixels, PreparedPage, MAX_DECODED_PAGE_BYTES,
-    MAX_IMAGE_DIMENSION, MAX_ORIGINAL_TARGET_LONG_EDGE, MAX_TARGET_LONG_EDGE, MIN_TARGET_LONG_EDGE,
+    DecodeBackend, DecodeOptions, DecodeStrategy, PageNotice, PagePixels, PreparedPage,
+    MAX_DECODED_PAGE_BYTES, MAX_IMAGE_DIMENSION, MAX_ORIGINAL_TARGET_LONG_EDGE,
+    MAX_TARGET_LONG_EDGE, MIN_TARGET_LONG_EDGE,
 };
 use crate::core::decoder_backend::{self, DecoderFormat};
 use crate::core::formats::unsupported_message_for_bytes;
@@ -165,9 +166,7 @@ pub fn prepare_image_with_options(
     };
 
     if let Err(error) = metadata.icc_profile {
-        page.notice = Some(format!(
-            "ICC profile could not be read; assuming sRGB: {error}"
-        ));
+        page.notice = Some(PageNotice::IccProfileUnreadable { error });
     }
 
     if let Some(orientation) = metadata.orientation {

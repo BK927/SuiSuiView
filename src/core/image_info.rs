@@ -23,7 +23,17 @@ pub struct ImageSummary {
     pub bits_per_pixel: u16,
     pub bit_depth: Option<u16>,
     pub has_alpha: bool,
-    pub animation: Option<String>,
+    pub animation: Option<ImageAnimation>,
+}
+
+/// Animation capability of the format; the app layer localizes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageAnimation {
+    /// GIF can hold frames, but they are not counted.
+    Gif,
+    Apng {
+        frames: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -41,11 +51,19 @@ pub struct ExifInfo {
     pub flash: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IccProfileIssue {
+    /// The decoder could not read the profile; holds the decoder's error text.
+    ReadFailed(String),
+    /// The profile was read, but its description could not be.
+    NameUnreadable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ColorProfileInfo {
     pub icc_profile_bytes: Option<usize>,
     pub icc_profile_name: Option<String>,
-    pub icc_profile_error: Option<String>,
+    pub icc_profile_error: Option<IccProfileIssue>,
     pub png_color_type: Option<String>,
     pub png_bit_depth: Option<u8>,
     pub png_srgb: Option<String>,
@@ -76,7 +94,7 @@ pub fn analyze_image_info(bytes: &[u8]) -> Result<ImageInfo, String> {
         .filter(|orientation| *orientation != Orientation::NoTransforms);
     let (icc_profile, icc_profile_error) = match decoder.icc_profile() {
         Ok(profile) => (profile, None),
-        Err(error) => (None, Some(error.to_string())),
+        Err(error) => (None, Some(IccProfileIssue::ReadFailed(error.to_string()))),
     };
 
     let exif_bundle = read_exif_info(bytes, orientation);
@@ -100,7 +118,7 @@ pub fn analyze_image_info(bytes: &[u8]) -> Result<ImageInfo, String> {
         && color.icc_profile_name.is_none()
         && color.icc_profile_error.is_none()
     {
-        color.icc_profile_error = Some("프로파일 이름을 읽을 수 없습니다.".to_owned());
+        color.icc_profile_error = Some(IccProfileIssue::NameUnreadable);
     }
 
     Ok(ImageInfo {
@@ -314,12 +332,15 @@ fn has_alpha(color: ExtendedColorType) -> bool {
     )
 }
 
-fn animation_label(format: Option<ImageFormat>, color: &ColorProfileInfo) -> Option<String> {
+fn animation_label(
+    format: Option<ImageFormat>,
+    color: &ColorProfileInfo,
+) -> Option<ImageAnimation> {
     match format {
-        Some(ImageFormat::Gif) => Some("GIF 애니메이션 가능".to_owned()),
+        Some(ImageFormat::Gif) => Some(ImageAnimation::Gif),
         Some(ImageFormat::Png) => color
             .png_animation_frames
-            .map(|frames| format!("APNG {frames} frames")),
+            .map(|frames| ImageAnimation::Apng { frames }),
         _ => None,
     }
 }

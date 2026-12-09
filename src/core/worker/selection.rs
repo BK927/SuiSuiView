@@ -1,7 +1,7 @@
 use super::{
     bmp, clamp_target_long_edge, display_dimensions_with_upscale, gif, jpeg, png,
     prepare_image_with_image_crate, prepared_page_from_rgba, reject_oversized_original,
-    resize_rgba, DecodeBackend, DecodeOptions, PreparedPage,
+    resize_rgba, DecodeBackend, DecodeOptions, PageNotice, PreparedPage,
 };
 use crate::core::decoder_backend::{self, DecodedRgba, DecoderFormat};
 use crate::core::state::DecoderPreference;
@@ -490,10 +490,10 @@ pub(super) fn prepare_unavailable_or_image_fallback(
 ) -> Result<PreparedPage, String> {
     match prepare_image_with_image_crate(bytes, target_long_edge, options) {
         Ok(mut page) => {
-            page.notice = Some(format!(
-                "{} failed; used image fallback: {reason}",
-                backend.as_str()
-            ));
+            page.notice = Some(PageNotice::DecoderFallback {
+                backend,
+                reason: reason.to_owned(),
+            });
             Ok(page)
         }
         Err(fallback_error) => Err(format!(
