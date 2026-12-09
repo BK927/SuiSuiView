@@ -225,6 +225,11 @@ def build(payload: Path, associations: dict, version: str, output: Path, cleanup
     sql(output, 'INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES '
         "('AddOwnedAssociationCleanup', 'REMOVE~=\"ALL\" AND NOT UPGRADINGPRODUCTCODE', 2500)")
     if fail:
+        # Run the install script first, so the new files and registry values
+        # are really written before the failure and the rollback has to undo
+        # them. Without it the script would only run at InstallFinalize.
+        sql(output, 'INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES '
+            "('InstallExecute', 'NOT Installed', 6498)")
         sql(output, 'INSERT INTO `CustomAction` (`Action`, `Type`, `Target`) VALUES '
             "('TestRollbackFailure', 19, 'Intentional disposable-runner rollback test')")
         sql(output, 'INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES '
