@@ -11,6 +11,7 @@ pub mod decoder_backend;
 pub mod effect_bench;
 pub mod effects;
 pub mod formats;
+pub mod generation_info;
 pub mod gpu_effect;
 pub mod i18n;
 pub mod image_info;

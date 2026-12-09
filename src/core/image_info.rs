@@ -1,3 +1,6 @@
+use crate::core::generation_info::{
+    generation_info_from_user_comment, read_png_generation_info, GenerationInfo,
+};
 use image::metadata::Orientation;
 use image::{ExtendedColorType, ImageDecoder, ImageFormat, ImageReader};
 use lcms2::{InfoType, Locale, Profile};
@@ -10,6 +13,8 @@ pub struct ImageInfo {
     pub color: ColorProfileInfo,
     pub exif_tags: Vec<ImageExifTag>,
     pub gps_tags: Vec<ImageExifTag>,
+    /// Prompt and settings embedded by AI image generators, when present.
+    pub generation: Option<GenerationInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +126,15 @@ pub fn analyze_image_info(bytes: &[u8]) -> Result<ImageInfo, String> {
         color.icc_profile_error = Some(IccProfileIssue::NameUnreadable);
     }
 
+    let generation = if format == Some(ImageFormat::Png) {
+        read_png_generation_info(bytes)
+    } else {
+        exif_bundle
+            .user_comment
+            .as_deref()
+            .and_then(generation_info_from_user_comment)
+    };
+
     Ok(ImageInfo {
         summary: ImageSummary {
             format: format.map(format_label),
@@ -138,6 +152,7 @@ pub fn analyze_image_info(bytes: &[u8]) -> Result<ImageInfo, String> {
         color,
         exif_tags: exif_bundle.tags,
         gps_tags: exif_bundle.gps_tags,
+        generation,
     })
 }
 
@@ -151,6 +166,7 @@ fn read_exif_info(bytes: &[u8], orientation: Option<Orientation>) -> ExifBundle 
             },
             tags: Vec::new(),
             gps_tags: Vec::new(),
+            user_comment: None,
         };
     };
 
@@ -186,6 +202,12 @@ fn read_exif_info(bytes: &[u8], orientation: Option<Orientation>) -> ExifBundle 
         },
         tags,
         gps_tags,
+        user_comment: exif
+            .get_field(exif::Tag::UserComment, exif::In::PRIMARY)
+            .and_then(|field| match &field.value {
+                exif::Value::Undefined(bytes, _) => Some(bytes.clone()),
+                _ => None,
+            }),
     }
 }
 
@@ -193,6 +215,7 @@ struct ExifBundle {
     info: ExifInfo,
     tags: Vec<ImageExifTag>,
     gps_tags: Vec<ImageExifTag>,
+    user_comment: Option<Vec<u8>>,
 }
 
 fn exif_text(exif: &exif::Exif, tag: exif::Tag) -> Option<String> {
@@ -374,6 +397,31 @@ mod tests {
     use super::analyze_image_info;
     use image::{codecs::jpeg::JpegEncoder, ExtendedColorType};
     use png::{BitDepth, ColorType, Encoder};
+
+    #[test]
+    fn png_generation_parameters_reach_the_image_info() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = Encoder::new(&mut bytes, 1, 1);
+            encoder.set_color(ColorType::Rgb);
+            encoder.set_depth(BitDepth::Eight);
+            encoder
+                .add_text_chunk(
+                    "parameters".into(),
+                    "a quiet library\nNegative prompt: blur\nSteps: 20, Seed: 7".into(),
+                )
+                .unwrap();
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[10, 20, 30]).unwrap();
+        }
+        let generation = analyze_image_info(&bytes).unwrap().generation.unwrap();
+        assert_eq!(generation.prompt.as_deref(), Some("a quiet library"));
+        assert_eq!(generation.negative_prompt.as_deref(), Some("blur"));
+        assert_eq!(generation.settings.as_deref(), Some("Steps: 20, Seed: 7"));
+
+        let plain = png_bytes(ColorType::Rgb, &[10, 20, 30]);
+        assert_eq!(analyze_image_info(&plain).unwrap().generation, None);
+    }
 
     #[test]
     fn png_rgb_metadata_tracks_color_channels_and_depth() {

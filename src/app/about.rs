@@ -1,6 +1,7 @@
 use super::image_info::ImageInfoStatus;
 use super::ui::{dialog, icons, theme};
 use super::{SuiSuiViewApp, ViewMode};
+use crate::core::generation_info::{GenerationInfo, GenerationTool};
 use crate::core::i18n::I18n;
 use crate::core::image_info::{
     ColorProfileInfo, ExifInfo, IccProfileIssue, ImageAnimation, ImageExifTag, ImageInfo,
@@ -193,6 +194,9 @@ fn show_image_info(app: &mut SuiSuiViewApp, ctx: &egui::Context, ui: &mut egui::
 
 fn show_image_info_ready(app: &SuiSuiViewApp, ui: &mut egui::Ui, info: &ImageInfo, i18n: I18n) {
     show_summary_card(ui, info, i18n);
+    if let Some(generation) = &info.generation {
+        show_generation_card(ui, generation, i18n);
+    }
     show_exif_card(ui, &info.exif, i18n);
     show_color_card(ui, &info.color, app, i18n);
     show_detail_tags_card(ui, &info.exif_tags, &info.gps_tags, i18n);
@@ -562,6 +566,41 @@ fn show_notices(ui: &mut egui::Ui, i18n: I18n) {
                         .selectable(true),
                 );
             });
+    });
+}
+
+fn show_generation_card(ui: &mut egui::Ui, generation: &GenerationInfo, i18n: I18n) {
+    let tool = match generation.tool {
+        GenerationTool::StableDiffusionWebUi => i18n.text("about.image.generation.tool.webui"),
+        GenerationTool::ComfyUi => "ComfyUI".to_owned(),
+        GenerationTool::NovelAi => "NovelAI".to_owned(),
+    };
+    let tool_label = i18n.text("about.image.generation.tool");
+    let prompt_label = i18n.text("about.image.generation.prompt");
+    let negative_label = i18n.text("about.image.generation.negative_prompt");
+    let settings_label = i18n.text("about.image.generation.settings");
+    let workflow_label = i18n.text("about.image.generation.workflow");
+    let mut rows: Vec<(&str, String)> = vec![(&tool_label, tool)];
+    if let Some(prompt) = &generation.prompt {
+        rows.push((&prompt_label, prompt.clone()));
+    }
+    if let Some(negative) = &generation.negative_prompt {
+        rows.push((&negative_label, negative.clone()));
+    }
+    if let Some(settings) = &generation.settings {
+        rows.push((&settings_label, settings.clone()));
+    }
+    if let Some(bytes) = generation.workflow_bytes {
+        rows.push((
+            &workflow_label,
+            i18n.with_vars(
+                "about.image.generation.workflow_embedded",
+                &[("size", bytes_label(bytes))],
+            ),
+        ));
+    }
+    info_card(ui, &i18n.text("about.image.generation.title"), |ui| {
+        info_grid(ui, "image_generation_grid", &rows);
     });
 }
 
