@@ -262,7 +262,10 @@ impl GpuUpscaleBench {
                 required_features: wgpu::Features::empty(),
                 // Compute SR candidates use storage textures; WebGL2-style limits report none.
                 required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
-                memory_hints: wgpu::MemoryHints::Performance,
+                // The per-book Auto probe keeps this second device alive while
+                // reading; `Performance` cost about 120 MB of working set over
+                // `MemoryUsage` with the same probe result and page-turn latency.
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
                 trace: wgpu::Trace::Off,
             })
             .await
