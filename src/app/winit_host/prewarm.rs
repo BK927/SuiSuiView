@@ -81,7 +81,10 @@ async fn run_wgpu_prewarm_async(started_at: Instant) -> PrewarmReport {
                 max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d.max(8192),
                 ..wgpu::Limits::default()
             },
-            memory_hints: wgpu::MemoryHints::default(),
+            // The default `Performance` hint reserves large allocator blocks:
+            // on Vulkan it cost about 100 MB of private working set over
+            // `MemoryUsage`, with no measurable page-turn latency difference.
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             trace: wgpu::Trace::Off,
         })
         .await;
