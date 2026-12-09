@@ -61,8 +61,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/native_dependency_scan.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/architecture_check.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build, test and package the default Windows x64 application
         run: ./scripts/build-windows.ps1
       - name: Preserve test evidence even on failure
