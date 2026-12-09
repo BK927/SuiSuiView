@@ -76,19 +76,23 @@ function Invoke-Msi([string]$Name, [string[]]$Arguments, [bool]$ExpectFailure = 
             throw 'Downgrade failed for a different reason'
         }
         if ($Name -eq 'rollback-failed-upgrade') {
-            $remove = [regex]::Match($text, '(?m)^Action start .*: RemoveExistingProducts\.')
+            $removes = @([regex]::Matches($text, '(?m)^Action start .*: RemoveExistingProducts\.'))
             $failure = [regex]::Match($text, '(?m)^Action start .*: TestRollbackFailure\.')
-            if (-not $remove.Success -or -not $failure.Success -or $remove.Index -ge $failure.Index -or
+            $lastRemove = if ($removes.Count) { $removes[-1].Index } else { -1 }
+            $transactionStart = if ($lastRemove -ge 0) {
+                [regex]::Match($text.Substring($lastRemove), '(?m)^Action start .*: InstallInitialize\.')
+            }
+            if ($lastRemove -lt 0 -or -not $failure.Success -or -not $transactionStart.Success -or
+                $lastRemove + $transactionStart.Index -ge $failure.Index -or
                 $text -notmatch 'Intentional disposable-runner rollback test' -or
                 $text.Substring($failure.Index) -notmatch 'Executing op: RollbackInfo\(') {
-                throw 'Missing evidence of prior-product removal, injected late failure and rollback'
+                throw 'Missing evidence of prior-product removal before the transaction, injected late failure and rollback'
             }
-            # As a standard user, the rollback of RemoveExistingProducts cannot
-            # rewrite Windows Installer's machine-side bookkeeping for the
-            # restored product (access denied) and logs "Error in rollback
-            # skipped" for each key. Record those; any skipped step outside that
-            # bookkeeping still fails here, and the state checks after this call
-            # decide whether the previous installation survived.
+            # The previous product is removed in its own transaction, so this
+            # rollback only undoes the new product. Rolling back a removal as a
+            # standard user cannot rewrite Windows Installer's machine-side
+            # bookkeeping and logs "Error in rollback skipped" for each key;
+            # record any such keys, and fail on a skipped step outside them.
             $skipped = @(Get-SkippedRollbackTargets $text)
             $unexpected = @($skipped | Where-Object { -not (Test-InstallerBookkeeping $_) })
             $result.rollback_skipped_installer_keys = @($skipped | Where-Object { Test-InstallerBookkeeping $_ } | Sort-Object -Unique)
@@ -176,10 +180,17 @@ try {
     # failures. Both scenarios remain required; neither can waive the other.
     if ($Scenario -eq 'rollback') {
         Invoke-Msi 'rollback-failed-upgrade' @('/i', "`"$(Join-Path $fixtures 'rollback.msi')`"") $true
-        Assert-Installed $versions.current
+        # A failed or cancelled upgrade leaves no product installed rather
+        # than a half-restored one; user data and unrelated registrations stay,
+        # and installing again restores the app.
         Assert-Unregistered $versions.product_codes.rollback
+        Assert-Unregistered $manifest.product_code
+        if (Test-Path -LiteralPath (Join-Path $installDir 'suisuiview.exe')) { throw 'A failed upgrade left the previous executable' }
+        if (-not (Test-Path -LiteralPath $settings)) { throw 'A failed upgrade removed user data' }
+        if (-not (Test-Path -LiteralPath $portableKey)) { throw 'A failed upgrade removed a portable registration' }
+        Invoke-Msi 'reinstall-after-failed-upgrade' @('/i', "`"$candidate`"")
+        Assert-Installed $versions.current
         Assert-Payload
-        if (-not (Get-Item -LiteralPath $zipOpenWith).GetValueNames().Contains('SuiSuiView.Installed.zip')) { throw 'Rollback lost optional ZIP registration' }
     }
 
     $repairFile = Join-Path $installDir 'SOURCE.txt'

@@ -194,9 +194,14 @@ def build(payload: Path, associations: dict, version: str, output: Path, cleanup
         for name in ('Common', 'CancelDlg'):
             (ext / f'{name}.wxs').write_text('<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"><Fragment /></Wix>')
         subprocess.run(['wixl', '--ext', 'ui', '--extdir', temp, '-a', 'x64', '-o', str(output), str(xml)], check=True)
-    # wixl schedules removal before the transaction by default. Move it after
-    # InstallInitialize so a failed upgrade can roll back the prior product.
-    sql(output, 'UPDATE `InstallExecuteSequence` SET `Sequence` = 1501 WHERE `Action` = \'RemoveExistingProducts\'')
+    # Remove the previous version in its own transaction, right after
+    # InstallValidate and before this install's transaction starts (WiX's
+    # default). Rolling back a removal inside the transaction cannot restore
+    # Windows Installer's own records for a per-user product installed by a
+    # standard user, so a failed upgrade used to keep the files but lose the
+    # registration. A failed or cancelled upgrade now leaves no installation;
+    # user data stays and installing again restores the app.
+    sql(output, 'UPDATE `InstallExecuteSequence` SET `Sequence` = 1401 WHERE `Action` = \'RemoveExistingProducts\'')
     # Every version uses the same fixed per-user location and owned namespace.
     # Preserve app-selected optional associations while replacing the product;
     # final uninstall still removes all entries owned by the installed edition.
