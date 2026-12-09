@@ -184,14 +184,14 @@ afterwards.
 Installer builds use GNOME msitools/wixl 0.106, verified against its published
 SHA-256. The build tools are separate prerequisites and are not installed on
 users' PCs. Only first-party installer dialogs are included. CI tests MSI
-installation, upgrade rollback, repair, and uninstall in a disposable standard
-user account; this is not clean Windows 10/11 consumer-PC acceptance. Maintenance
-and failed-upgrade rollback run independently.
+installation, upgrade, a failed upgrade, repair, and uninstall in a disposable
+standard user account; this is not clean Windows 10/11 consumer-PC acceptance.
+Maintenance and the failed upgrade run independently.
 
-**Known MSI limitation:** failed-upgrade testing restores payload files but not
-Windows Installer's product registration. The first public MSI (1.0.0) has no
-earlier SuiSuiView installer to upgrade from, so this cannot occur yet; it must
-be fixed before an MSI that upgrades 1.0.0 is published.
+An MSI upgrade removes the previous version first and then installs the new
+one. If the new version fails or you cancel it, SuiSuiView is left
+uninstalled; your settings, reading positions and bookmarks stay, and running
+the installer again restores the app.
 
 Press `F2` / `Ctrl+O` to open an image or archive, or `F` to open a folder.
 To try GPU upscaling, select an upscaler and a fit mode. GPU acceleration is on
@@ -470,8 +470,9 @@ standalone files.
   and broader RAW preview support.
 - [ ] Clip Studio Paint (`.clip`) flattened preview, reusing the same
   embedded-preview path as PSD.
-- [ ] Show AI generation metadata (Stable Diffusion prompt / `parameters`)
-  in the current-page info panel when present.
+- [x] Show AI generation metadata in the current-page info panel when present:
+  Stable Diffusion web UI `parameters` (PNG, or EXIF UserComment in JPEG/WebP),
+  ComfyUI prompts and NovelAI prompts and settings.
 - [x] WGPU comparison loupe: magnify the processed region under the cursor
   without changing the overall fit or zoom.
 - [x] Global brightness and contrast adjustment for dark or aged
