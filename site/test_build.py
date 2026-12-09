@@ -80,7 +80,8 @@ class PublicSiteTests(unittest.TestCase):
             build.validate(self.output)
 
     def test_missing_screenshot_description_is_rejected(self):
-        self.edit_page('alt="SuiSuiView showing a colour spread from Give My Regards to Black Jack, read right to left"', 'alt=""')
+        alt = build.load_locales()["en"]["screens"]["reading-spread"][0]
+        self.edit_page(f'alt="{build.escape(alt)}"', 'alt=""')
         with self.assertRaisesRegex(ValueError, "image text"):
             build.validate(self.output)
 
