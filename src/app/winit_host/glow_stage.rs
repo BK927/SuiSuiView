@@ -66,7 +66,10 @@ impl WinitHostApp {
         }
         // Cleared before the frame so the app's repaint requests during
         // `update_frame` (via the callback) set a fresh deadline for the loop.
-        *self.redraw_deadline.lock().unwrap() = None;
+        *self
+            .redraw_deadline
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         egui_glow.run(gl_window.window(), |ctx| app.update_frame(ctx));
         if app.close_requested {
             self.print_summary();

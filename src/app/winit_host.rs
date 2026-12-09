@@ -262,7 +262,9 @@ impl WinitHostApp {
         egui_ctx.set_request_repaint_callback(move |info| {
             let at = Instant::now() + info.delay;
             {
-                let mut slot = deadline.lock().unwrap();
+                let mut slot = deadline
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 *slot = Some(slot.map_or(at, |current| current.min(at)));
             }
             // Wake the event loop so it re-evaluates the deadline; needed when
@@ -503,7 +505,10 @@ impl winit::application::ApplicationHandler<()> for WinitHostApp {
         // Reactive steady state (both the Glow-only host and the WGPU-direct
         // stage): sleep until egui's next requested repaint or an input event
         // instead of rendering every loop iteration.
-        let deadline = *self.redraw_deadline.lock().unwrap();
+        let deadline = *self
+            .redraw_deadline
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match deadline {
             Some(at) if at <= Instant::now() => {
                 match self.stage.as_ref() {

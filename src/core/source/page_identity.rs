@@ -31,7 +31,10 @@ impl PageIdInterner {
 
     /// Same name -> same id (append-only); unseen name -> next monotonic id.
     pub fn intern(&self, name: &str) -> PageId {
-        let mut inner = self.inner.lock().expect("page id interner poisoned");
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(&id) = inner.by_name.get(name) {
             return id;
         }

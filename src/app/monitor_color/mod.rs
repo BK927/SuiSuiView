@@ -248,7 +248,12 @@ impl MonitorColor {
         let state = painter.render_state().unwrap();
         let scene = self.scene.as_ref().unwrap();
         let size = scene.size;
-        let mut composition = ready.renderer.as_ref().unwrap().lock().unwrap();
+        let mut composition = ready
+            .renderer
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: size,
             pixels_per_point,

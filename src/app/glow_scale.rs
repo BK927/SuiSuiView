@@ -140,7 +140,12 @@ impl SuiSuiViewApp {
         if !self.glow_is_active_backend() {
             return None;
         }
-        if self.glow_scale.lock().unwrap().failed {
+        if self
+            .glow_scale
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .failed
+        {
             return None;
         }
         let fit_ok = self.view_mode == ViewMode::VerticalStrip
@@ -248,7 +253,9 @@ impl SuiSuiViewApp {
             rect: page_rect,
             callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
                 let gl = painter.gl();
-                let mut state = state.lock().unwrap();
+                let mut state = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if state.failed {
                     return;
                 }
