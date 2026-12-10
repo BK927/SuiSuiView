@@ -555,6 +555,45 @@ fn archive_page_name_cleanup_covers_7z_books_and_keeps_folders() {
 }
 
 #[test]
+fn archive_page_name_cleanup_covers_rar_books() {
+    let base = unique_base("archive-name-cleanup-rar");
+    let mut store = store_at(&base);
+    for (book_id, path) in [
+        ("comic-rar", "C:/books/comic.CBR"),
+        ("generic-rar", "C:/books/pages.rar"),
+    ] {
+        store
+            .upsert_book_record(BookRecordInput {
+                book_id,
+                title: book_id,
+                last_page: 1,
+                last_page_name: Some("002.jpg"),
+                total_pages: 3,
+                path: Path::new(path),
+                reading_direction: ReadingDirection::RightToLeft,
+                fit_mode: FitMode::FitPage,
+                manual_zoom: None,
+                view_mode: None,
+                strip_offset_frac: None,
+                smart_spread_phase: 0,
+            })
+            .unwrap();
+    }
+
+    // The record's name and its path position's name, for each RAR book.
+    assert_eq!(store.clear_archive_page_names().unwrap(), 4);
+    for book_id in ["comic-rar", "generic-rar"] {
+        let record = store.book_record(book_id).unwrap();
+        assert_eq!(record.last_page, 1);
+        assert!(record.last_page_name.is_none());
+        assert!(record
+            .path_positions
+            .values()
+            .all(|position| position.last_page_name.is_none()));
+    }
+}
+
+#[test]
 fn smoke_real_folder_book_resume_round_trip() {
     use suisuiview_source::source::open_source_from_path;
 
