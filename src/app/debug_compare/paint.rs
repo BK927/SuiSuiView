@@ -123,6 +123,16 @@ impl SuiSuiViewApp {
         if !self.debug_compare.enabled {
             return;
         }
+        // When nothing can be compared (Glow, GPU effects off), the page shows
+        // the plain view: a split line and A/B labels would promise a
+        // comparison that is not there.
+        if let Some(reason) = self.compare_blocked_reason() {
+            // The expanded compare panel already states it.
+            if !self.debug_compare.reason_in_panel {
+                label_at(painter, viewport.center(), &reason);
+            }
+            return;
+        }
         let panes = comparison_panes(
             viewport,
             self.debug_compare.wipe,
@@ -149,13 +159,6 @@ impl SuiSuiViewApp {
                 panes[index].left_top() + egui::vec2(8.0, 8.0),
                 &label,
             );
-        }
-        if let Some(reason) = self.compare_blocked_reason() {
-            // The expanded compare panel already states it.
-            if !self.debug_compare.reason_in_panel {
-                label_at(painter, viewport.center(), &reason);
-            }
-            return;
         }
         let Some(page) = self.debug_compare.loupe_page.take() else {
             return;
