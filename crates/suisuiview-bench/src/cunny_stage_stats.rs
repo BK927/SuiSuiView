@@ -12,12 +12,12 @@
 //! size class — the two differ only in trained weights, so their *shape* should
 //! track even though their values do not.
 
-use crate::core::state::WgpuUpscaleMethod;
-use crate::core::upscale_bench::gpu::{CunnyStageSample, GpuUpscaleBench, FINAL_OUTPUT_SLOT};
-use crate::core::worker::{prepare_image_with_options, DecodeOptions};
 use egui::ColorImage;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use suisuiview_render::upscale_bench::gpu::{CunnyStageSample, GpuUpscaleBench, FINAL_OUTPUT_SLOT};
+use suisuiview_render::worker::{prepare_image_with_options, DecodeOptions};
+use suisuiview_state::state::WgpuUpscaleMethod;
 
 /// Longest edge the probe image is reduced to before the chain runs. Every pass
 /// dispatches one thread per source pixel and reads back afterwards, so a full
@@ -185,7 +185,7 @@ pub fn default_cunny_stage_report_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::upscale_bench::gpu::ByteStats;
+    use suisuiview_render::upscale_bench::gpu::ByteStats;
 
     fn sample(pass: usize, slot: usize, stats: ByteStats) -> CunnyStageSample {
         CunnyStageSample { pass, slot, stats }

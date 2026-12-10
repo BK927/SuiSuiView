@@ -3333,6 +3333,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "suisuiview-bench",
  "suisuiview-foundation",
  "suisuiview-render",
  "suisuiview-source",
@@ -3344,6 +3345,20 @@ dependencies = [
  "windows-sys 0.60.2",
  "winresource",
  "zip",
+]
+
+[[package]]
+name = "suisuiview-bench"
+version = "0.0.0"
+dependencies = [
+ "egui",
+ "image",
+ "serde",
+ "serde_json",
+ "suisuiview-foundation",
+ "suisuiview-render",
+ "suisuiview-source",
+ "suisuiview-state",
 ]
 
 [[package]]

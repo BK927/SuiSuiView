@@ -1,10 +1,12 @@
-use crate::core::source::open_source_from_path;
-use crate::core::worker::{clamp_target_long_edge, prepare_image_with_strategy, DecodeStrategy};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use suisuiview_render::worker::{
+    clamp_target_long_edge, prepare_image_with_strategy, DecodeStrategy,
+};
+use suisuiview_source::source::open_source_from_path;
 
 #[derive(Debug, Serialize)]
 pub struct PerfReport {

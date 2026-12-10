@@ -1,0 +1,17 @@
+[package]
+name = "suisuiview-bench"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+egui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+suisuiview-foundation.workspace = true
+suisuiview-render.workspace = true
+suisuiview-source.workspace = true
+suisuiview-state.workspace = true
+
+[dev-dependencies]
+image.workspace = true

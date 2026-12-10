@@ -12,7 +12,7 @@ default-run = "suisuiview"
 # feature below is forwarded to the crates that test it.
 [features]
 default = ["native-webp"]
-dev-bench = []
+dev-bench = ["dep:suisuiview-bench"]
 native-webp = ["dep:webp", "suisuiview-foundation/native-webp", "suisuiview-render/native-webp"]
 native-avif = ["suisuiview-foundation/native-avif", "suisuiview-render/native-avif"]
 native-ai = ["suisuiview-foundation/native-ai", "suisuiview-source/native-ai", "suisuiview-render/native-ai"]
@@ -51,6 +51,7 @@ suisuiview-foundation.workspace = true
 suisuiview-source.workspace = true
 suisuiview-state.workspace = true
 suisuiview-render.workspace = true
+suisuiview-bench = { workspace = true, optional = true }
 
 [build-dependencies]
 winresource = "0.1"
@@ -75,6 +76,7 @@ suisuiview-foundation = { path = "crates/suisuiview-foundation" }
 suisuiview-source = { path = "crates/suisuiview-source" }
 suisuiview-state = { path = "crates/suisuiview-state" }
 suisuiview-render = { path = "crates/suisuiview-render" }
+suisuiview-bench = { path = "crates/suisuiview-bench" }
 blake3 = "1.5"
 bytemuck = { version = "1.24", features = ["derive"] }
 crossbeam-channel = "0.5"
