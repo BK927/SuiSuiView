@@ -17,6 +17,14 @@ pub const ARCHIVE_OK: c_int = 0;
 pub const ARCHIVE_WARN: c_int = -20;
 pub const ARCHIVE_FATAL: c_int = -30;
 
+/// `archive_read_callback`: points at the next block of input and returns
+/// its length, 0 at the end or -1 after an error.
+pub type ReadCallback =
+    unsafe extern "C" fn(*mut Archive, *mut c_void, *mut *const c_void) -> isize;
+/// `archive_skip_callback`: bytes skipped forward, 0 to have libarchive read
+/// and discard instead, or -1 after an error.
+pub type SkipCallback = unsafe extern "C" fn(*mut Archive, *mut c_void, i64) -> i64;
+
 /// `AE_IF*` file types (`__LA_MODE_T` is `unsigned short` on Windows).
 pub const AE_IFMT: u16 = 0o170000;
 pub const AE_IFDIR: u16 = 0o040000;
@@ -57,11 +65,10 @@ extern "C" {
     pub fn archive_read_new() -> *mut Archive;
     pub fn archive_read_support_format_rar(archive: *mut Archive) -> c_int;
     pub fn archive_read_support_format_rar5(archive: *mut Archive) -> c_int;
-    pub fn archive_read_open_filename_w(
-        archive: *mut Archive,
-        filename: *const u16,
-        block_size: usize,
-    ) -> c_int;
+    pub fn archive_read_set_read_callback(archive: *mut Archive, read: ReadCallback) -> c_int;
+    pub fn archive_read_set_skip_callback(archive: *mut Archive, skip: SkipCallback) -> c_int;
+    pub fn archive_read_set_callback_data(archive: *mut Archive, data: *mut c_void) -> c_int;
+    pub fn archive_read_open1(archive: *mut Archive) -> c_int;
     pub fn archive_read_next_header(archive: *mut Archive, entry: *mut *mut ArchiveEntry) -> c_int;
     pub fn archive_read_data_block(
         archive: *mut Archive,
@@ -72,6 +79,7 @@ extern "C" {
     pub fn archive_read_data_skip(archive: *mut Archive) -> c_int;
     pub fn archive_read_free(archive: *mut Archive) -> c_int;
     pub fn archive_error_string(archive: *mut Archive) -> *const c_char;
+    pub fn archive_set_error(archive: *mut Archive, error: c_int, format: *const c_char, ...);
 
     pub fn archive_entry_pathname_w(entry: *mut ArchiveEntry) -> *const u16;
     pub fn archive_entry_pathname_utf8(entry: *mut ArchiveEntry) -> *const c_char;

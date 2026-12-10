@@ -18,7 +18,6 @@ const SOURCES: &[&str] = &[
     "archive_ppmd7.c",
     "archive_random.c",
     "archive_read.c",
-    "archive_read_open_filename.c",
     "archive_read_support_format_rar.c",
     "archive_read_support_format_rar5.c",
     "archive_string.c",

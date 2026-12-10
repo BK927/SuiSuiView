@@ -297,6 +297,62 @@ fn a_damaged_header_stops_the_listing() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// The worker opens archives sharing delete access, as the viewer's own
+/// readers do, so an open book can still be renamed or deleted. Reads on
+/// the handle already open go on; a read that has to reopen the archive
+/// fails for that entry alone and the worker keeps serving.
+#[test]
+fn an_open_archive_can_be_renamed_and_deleted() {
+    for name in [
+        "test_read_format_rar5_multiple_files.rar",
+        "test_read_format_rar5_solid.rar",
+        "test_read_format_rar.rar",
+    ] {
+        let path = temp_copy(name, "deleted", |_| {});
+        let mut worker = Worker::spawn();
+        let (_, entries) = worker.open(&path).unwrap();
+        let files: Vec<_> = entries
+            .iter()
+            .filter(|entry| !entry.dir && !entry.link)
+            .collect();
+        let (first, second) = (files[0].index, files[1].index);
+        let expected = {
+            let mut reference = Worker::spawn();
+            reference.open(&fixture(name)).unwrap();
+            bytes(reference.read_one(second))
+        };
+        // The reader now holds the archive open, positioned after `first`.
+        bytes(worker.read_one(first));
+
+        let renamed = path.with_extension("renamed");
+        std::fs::rename(&path, &renamed).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(bytes(worker.read_one(second)), expected, "{name}");
+        std::fs::remove_file(&renamed).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(!renamed.exists());
+
+        // Going back reopens the archive, which is gone.
+        assert!(
+            matches!(
+                worker.read_one(first),
+                EntryResult::Failed(ErrorCode::Io, _)
+            ),
+            "{name}"
+        );
+        assert!(matches!(
+            worker.read_one(second),
+            EntryResult::Failed(ErrorCode::Io, _)
+        ));
+        let (_, entries) = worker
+            .open(&fixture("test_read_format_rar5_stored.rar"))
+            .unwrap();
+        assert_eq!(
+            entries[0].crc32,
+            Some(crc32(&bytes(worker.read_one(0)))),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn reads_stop_at_the_cap() {
     let mut worker = Worker::spawn();
