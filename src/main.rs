@@ -56,17 +56,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let restart_bypasses_single_instance =
         std::env::var_os(RESTART_BYPASS_SINGLE_INSTANCE_ENV).is_some();
     let ipc_listener = if store.settings().single_instance {
-        let pipe_name = single_instance::pipe_name_for_key(&store.path().display().to_string());
+        let ipc_key = store.path().display().to_string();
         // A self-restart (GPU toggle, WGPU demotion) must not hand its path back to
         // the instance it is replacing — but it still has to listen, or the setting
         // silently stops working for the rest of the session and every later open
         // from Explorer spawns another window.
-        if !restart_bypasses_single_instance
-            && single_instance::send_open_request(&pipe_name, startup_open_path.as_deref())
-        {
-            return Ok(());
-        }
-        Some(single_instance::start_listener(pipe_name))
+        let claim = if restart_bypasses_single_instance {
+            single_instance::InstanceClaim::hold(&ipc_key)
+        } else {
+            match single_instance::forward_or_claim(&ipc_key, startup_open_path.as_deref()) {
+                single_instance::Launch::Forwarded => return Ok(()),
+                single_instance::Launch::Primary(claim) => claim,
+            }
+        };
+        Some(single_instance::start_listener(&ipc_key, claim))
     } else {
         None
     };

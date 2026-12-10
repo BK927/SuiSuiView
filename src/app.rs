@@ -982,9 +982,9 @@ impl SuiSuiViewApp {
             return;
         }
         if self.ipc_listener.is_none() {
-            let pipe_name =
-                crate::single_instance::pipe_name_for_key(&self.store.path().display().to_string());
-            let listener = crate::single_instance::start_listener(pipe_name);
+            let ipc_key = self.store.path().display().to_string();
+            let claim = crate::single_instance::InstanceClaim::hold(&ipc_key);
+            let listener = crate::single_instance::start_listener(&ipc_key, claim);
             install_ipc_wake_callback(&listener, &self.egui_ctx);
             self.ipc_listener = Some(listener);
         }
