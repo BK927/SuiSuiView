@@ -717,6 +717,20 @@ pub(super) fn capture_gpu_frame(
         ResolvedDeband::Off,
         &egui::Context::default(),
     );
+    render_draw_state(device, queue, encoder, resources, &draw_state, target_size)
+}
+
+/// Draw `draw_state` with the composite pipeline onto a cleared RGBA8 target,
+/// submit `encoder` (which may already hold the draw state's passes) and
+/// return the tightly packed pixels.
+fn render_draw_state(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    mut encoder: wgpu::CommandEncoder,
+    resources: &GpuPaintResources,
+    draw_state: &GpuDrawState,
+    target_size: [u32; 2],
+) -> Vec<u8> {
     let output_texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("suisuiview-gpu-downscale-smoke-output"),
         size: wgpu::Extent3d {
@@ -869,6 +883,87 @@ impl DownscaleSmokeFixture {
             source_size,
         }
     }
+}
+
+#[test]
+#[ignore = "requires a local WGPU adapter; drops egui's encoder like a skipped frame"]
+fn intermediates_survive_a_frame_whose_egui_encoder_is_dropped() {
+    use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
+    pollster::block_on(async {
+        let Some((device, queue)) = smoke_device().await else {
+            eprintln!("Skipping dropped-frame test: no adapter available");
+            return;
+        };
+        // 2048 -> 512 needs a pyramid intermediate, the texture that used to be
+        // marked rendered while its pass sat in egui's encoder.
+        let source_size = [2048usize, 2048];
+        let target_size = [512u32, 512u32];
+        let draw_id = 77;
+        let callback = GpuEffectCallback {
+            source_key: GpuPaintSourceKey {
+                book: 3,
+                page: PageCacheKey {
+                    page_id: PageId(2048),
+                    target_long_edge: 2048,
+                    decode: DecodeOptions::default(),
+                },
+            },
+            image_size: source_size,
+            pixels: PagePixels::Rgba(smoke_rgba(source_size).into()),
+            effects: ViewEffects::default(),
+            wgpu_upscale_method: WgpuUpscaleMethod::None,
+            wgpu_downscale_method: WgpuDownscaleMethod::PyramidLanczos3,
+            fixed_2x_sr_min_scale_pct: 110,
+            opacity: 1.0,
+            deband: ResolvedDeband::Off,
+            zoom_in_motion: false,
+            linear_downscale: false,
+            background_refine: false,
+            inspection: None,
+            pool_budgets: GpuPoolBudgets {
+                source_texture_bytes: 512 << 20,
+                intermediate_texture_bytes: 512 << 20,
+            },
+            rect: egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(512.0, 512.0)),
+            target_format: wgpu::TextureFormat::Rgba8Unorm,
+            draw_id,
+            ctx: egui::Context::default(),
+        };
+        let mut callback_resources = CallbackResources::default();
+        let screen = ScreenDescriptor {
+            size_in_pixels: target_size,
+            pixels_per_point: 1.0,
+        };
+        {
+            // A skipped frame: egui-wgpu drops its encoder without submitting.
+            let mut egui_encoder =
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let returned = callback.prepare(
+                &device,
+                &queue,
+                &screen,
+                &mut egui_encoder,
+                &mut callback_resources,
+            );
+            drop(returned);
+        }
+        let resources = callback_resources
+            .get::<GpuPaintResources>()
+            .expect("prepare inserts the paint resources");
+        let draw_state = resources
+            .draw_bind_groups
+            .peek(&draw_id)
+            .expect("prepare stores the draw state");
+        let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let pixels =
+            render_draw_state(&device, &queue, encoder, resources, draw_state, target_size);
+        assert!(
+            pixels
+                .chunks_exact(4)
+                .any(|pixel| pixel[3] != 0 && (pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0)),
+            "the page must survive a frame whose egui encoder was never submitted"
+        );
+    });
 }
 
 #[test]

@@ -191,9 +191,19 @@ impl CallbackTrait for GpuEffectCallback {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         screen_descriptor: &ScreenDescriptor,
-        egui_encoder: &mut wgpu::CommandEncoder,
+        _egui_encoder: &mut wgpu::CommandEncoder,
         callback_resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
+        // Intermediate passes are recorded into an encoder of our own and
+        // submitted before returning. egui-wgpu runs callbacks before it
+        // acquires the surface texture and drops its encoder (and any command
+        // buffers returned here) when the frame is skipped; intermediates are
+        // marked rendered as they are encoded, so a dropped frame would leave
+        // them marked but empty and the page blank until evicted.
+        let mut prepare_encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("suisuiview-gpu-effect-prepare"),
+        });
+        let encoder = &mut prepare_encoder;
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         let prepare_started = Instant::now();
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -273,7 +283,7 @@ impl CallbackTrait for GpuEffectCallback {
                 device,
                 queue,
                 source_slot,
-                egui_encoder,
+                encoder,
                 self.source_key,
                 source_bind_group,
                 self.image_size,
@@ -292,7 +302,7 @@ impl CallbackTrait for GpuEffectCallback {
                 resources.prepare_inspection_draw(
                     device,
                     queue,
-                    egui_encoder,
+                    encoder,
                     self.draw_id,
                     draw_state,
                     inspection,
@@ -335,6 +345,7 @@ impl CallbackTrait for GpuEffectCallback {
                 PerfField::Str("scale_direction", scale_plan.direction.token()),
             ],
         );
+        queue.submit(Some(prepare_encoder.finish()));
         Vec::new()
     }
 
