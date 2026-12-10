@@ -200,8 +200,14 @@ fn synthetic_indexed_bookmark_and_adoption_benchmark() {
     let cold_bm_ms = elapsed_ms(t_cold_bm);
     assert_eq!(cold_bm.len(), BOOKMARKED_BOOKS);
 
+    // A second background store, as the bookmark list makes each time.
     let t_warm_bm = Instant::now();
-    let warm_bm = black_box(store.try_all_page_bookmarks().unwrap());
+    let warm_bm = black_box(
+        store
+            .fork_for_background()
+            .try_all_page_bookmarks()
+            .unwrap(),
+    );
     let warm_mem_bm_ms = elapsed_ms(t_warm_bm);
     assert_eq!(warm_bm.len(), BOOKMARKED_BOOKS);
 

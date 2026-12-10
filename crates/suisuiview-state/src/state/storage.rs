@@ -3,8 +3,8 @@
 //! One file per profile (`suisuiview.db` in the profile's data folder) in WAL
 //! mode, so another app instance can read while one writes. Every change is
 //! one transaction that re-reads what it changes, the way the 1.0 JSON files
-//! were re-read under their lock files. Each store owns its own connection,
-//! opened on first use: `fork_for_background` and `clone` do no I/O, and a
+//! were re-read under their lock files. Each store uses its own connection,
+//! taken on first use: `fork_for_background` and `clone` do no I/O, and a
 //! background fork never shares a connection, or its lock, with the UI store.
 //!
 //! The 1.0 JSON files (`state.json`, `books\`) are read once, on the first
@@ -24,6 +24,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, Transaction, TransactionBehavio
 use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub(super) use startup::Layout;
@@ -35,17 +36,49 @@ pub(super) const UI_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
 /// Background stores (loader threads, bookmark lists) can afford to wait.
 pub(super) const BACKGROUND_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Idle connections kept for the next background store. A book open forks a
+/// few stores; opening and configuring a connection for each cost about a
+/// millisecond, reusing one (with its statement cache) almost nothing.
+const POOL_LIMIT: usize = 4;
+
+/// Idle connections shared by a store and everything forked or cloned from
+/// it. When the last of them is dropped the connections close, so SQLite
+/// checkpoints and removes the WAL when the app exits.
+#[derive(Default)]
+struct Pool(Mutex<Vec<Connection>>);
+
 /// A lazily opened connection. Cloning gives an unopened handle to the same
-/// database, which opens on its own first use.
+/// database, which takes its own connection on first use.
 pub(super) struct Db {
     path: PathBuf,
     busy_timeout: Duration,
     conn: RefCell<Option<Connection>>,
+    pool: Arc<Pool>,
 }
 
 impl Clone for Db {
     fn clone(&self) -> Self {
-        Self::lazy(self.path.clone(), self.busy_timeout)
+        self.fork(self.busy_timeout)
+    }
+}
+
+impl Drop for Db {
+    fn drop(&mut self) {
+        let Some(conn) = self.conn.get_mut().take() else {
+            return;
+        };
+        // A connection is only reused between transactions.
+        if !conn.is_autocommit() {
+            return;
+        }
+        let mut idle = self
+            .pool
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if idle.len() < POOL_LIMIT {
+            idle.push(conn);
+        }
     }
 }
 
@@ -65,6 +98,7 @@ impl Db {
             path,
             busy_timeout,
             conn: RefCell::new(None),
+            pool: Arc::default(),
         }
     }
 
@@ -74,18 +108,36 @@ impl Db {
             path,
             busy_timeout,
             conn: RefCell::new(Some(conn)),
+            pool: Arc::default(),
         }
     }
 
     /// A handle for another thread: same database, its own connection.
     pub(super) fn fork(&self, busy_timeout: Duration) -> Self {
-        Self::lazy(self.path.clone(), busy_timeout)
+        Self {
+            path: self.path.clone(),
+            busy_timeout,
+            conn: RefCell::new(None),
+            pool: Arc::clone(&self.pool),
+        }
     }
 
     fn connection(&self) -> io::Result<std::cell::RefMut<'_, Connection>> {
         let mut slot = self.conn.borrow_mut();
         if slot.is_none() {
-            *slot = Some(open_existing(&self.path, self.busy_timeout)?);
+            let idle = self
+                .pool
+                .0
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .pop();
+            *slot = Some(match idle {
+                Some(conn) => {
+                    conn.busy_timeout(self.busy_timeout).map_err(sql_error)?;
+                    conn
+                }
+                None => open_existing(&self.path, self.busy_timeout)?,
+            });
         }
         Ok(std::cell::RefMut::map(slot, |slot| {
             slot.as_mut().expect("connection opened above")

@@ -1032,3 +1032,25 @@ fn a_fork_opens_its_own_connection_without_io_until_used() {
     drop((store, fork, clone));
     remove_base(&base);
 }
+
+#[test]
+fn forks_reuse_connections_and_the_last_store_closes_them() {
+    let base = unique_base("pool");
+    let mut store = StateStore::open_in(&base);
+    store.update_top_bar_pinned(false).unwrap();
+    let first = store.fork_for_background();
+    assert_eq!(first.all_page_bookmark_count(), 0);
+    drop(first);
+    assert_eq!(store.db.pool.0.lock().unwrap().len(), 1);
+    let second = store.fork_for_background();
+    assert_eq!(second.all_page_bookmark_count(), 0);
+    assert!(store.db.pool.0.lock().unwrap().is_empty());
+    assert!(base.join("suisuiview.db-wal").exists());
+
+    drop((store, second));
+    // Every connection closed, so SQLite checkpointed and removed the WAL:
+    // the database file alone holds everything.
+    assert!(!base.join("suisuiview.db-wal").exists());
+    assert!(!StateStore::open_in(&base).settings().top_bar_pinned);
+    remove_base(&base);
+}

@@ -456,7 +456,9 @@ pub(in crate::state) fn recent_book_ids(
     Ok(rows)
 }
 
-const ACTIVE_BOOKMARKS: &str = "FROM page_bookmarks AS mark JOIN books AS book USING (book_id)
+/// Bookmarks the catalog lists: with a source path, on an active identity.
+/// The foreign key guarantees each one's book row exists.
+const LISTED_BOOKMARKS: &str = "FROM page_bookmarks AS mark
      WHERE mark.source_path <> ''
        AND mark.book_id NOT IN (SELECT old_book_id FROM book_redirects)";
 
@@ -464,12 +466,16 @@ const ACTIVE_BOOKMARKS: &str = "FROM page_bookmarks AS mark JOIN books AS book U
 pub(in crate::state) fn all_bookmark_entries(
     conn: &Connection,
 ) -> rusqlite::Result<Vec<PageBookmarkEntry>> {
-    let mut statement = conn.prepare_cached(&format!(
+    let mut statement = conn.prepare_cached(
         "SELECT book.book_id, book.title, mark.page, mark.source_path, mark.title,
              mark.page_name, mark.pinned, mark.created_at, mark.updated_at
-         {ACTIVE_BOOKMARKS}
-         ORDER BY book.book_id, mark.ordinal"
-    ))?;
+         FROM page_bookmarks AS mark JOIN books AS book USING (book_id)
+         WHERE mark.source_path <> ''
+           AND mark.book_id NOT IN (SELECT old_book_id FROM book_redirects)
+         -- By the bookmark key, so the scan runs over bookmarks and looks
+         -- each book up, not over every book.
+         ORDER BY mark.book_id, mark.ordinal",
+    )?;
     let entries = statement
         .query_map([], |row| {
             let bookmark = bookmark_from_row(row, 2)?;
@@ -486,7 +492,7 @@ pub(in crate::state) fn all_bookmark_entries(
 
 pub(in crate::state) fn bookmark_count(conn: &Connection) -> rusqlite::Result<usize> {
     let count: i64 = conn
-        .prepare_cached(&format!("SELECT COUNT(*) {ACTIVE_BOOKMARKS}"))?
+        .prepare_cached(&format!("SELECT COUNT(*) {LISTED_BOOKMARKS}"))?
         .query_row([], |row| row.get(0))?;
     Ok(from_sql_usize(count))
 }

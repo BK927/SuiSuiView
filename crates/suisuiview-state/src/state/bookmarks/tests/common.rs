@@ -609,11 +609,21 @@ fn bookmark_background_read_reports_io_error_and_retries() {
     let store = test_store("bookmark-read-error");
     let database = store.path.clone();
     let base = database.parent().unwrap().to_path_buf();
-    let background = store.fork_for_background();
     drop(store);
     // An unreadable library must not look like "no bookmarks left".
     let moved = base.join("moved.db");
     fs::rename(&database, &moved).unwrap();
+    let background = StateStore {
+        path: database.clone(),
+        db: super::super::storage::Db::lazy(
+            database.clone(),
+            super::super::storage::BACKGROUND_BUSY_TIMEOUT,
+        ),
+        state: Default::default(),
+        pending_books: Default::default(),
+        state_dirty: false,
+        books: Default::default(),
+    };
     assert!(background.try_all_page_bookmarks().is_err());
     fs::rename(&moved, &database).unwrap();
     assert!(background.try_all_page_bookmarks().unwrap().is_empty());
