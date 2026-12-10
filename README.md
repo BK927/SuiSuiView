@@ -327,11 +327,12 @@ To make SuiSuiView the default app:
    Windows Settings opens SuiSuiView's own page under Apps > Default apps (a
    portable copy that is not registered yet gets the general Default apps
    page).
-2. If that page has a Set default button at the top, select it to use
-   SuiSuiView for all of its file types. Otherwise select a file type such as
-   `.jpg`, choose SuiSuiView, and select Set default.
-3. Repeat step 2 for each type you want. Types you leave alone keep their
-   current app.
+2. Under a file type such as `.jpg`, select the box that shows its current
+   app (or Choose a default), pick SuiSuiView, and select Set default. Repeat
+   for each type you want; the others keep their current app.
+3. A type that page does not list, such as `.cbz` on a PC without another
+   comic reader, is set from File Explorer: right-click a file, select Open
+   with > Choose another app, pick SuiSuiView, and select Always.
 
 The same section lists the registered types that still open with another app;
 Check again refreshes it after you change defaults in Windows. SuiSuiView reads
