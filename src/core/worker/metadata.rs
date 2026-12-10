@@ -1,10 +1,18 @@
+use super::prepare::decode_limits;
 use super::{image_reader, jpeg, retained_page_byte_size, PagePixels, PreparedPage};
 #[cfg(test)]
 use egui::ColorImage;
-use image::{metadata::Orientation, ImageDecoder};
+use image::error::{
+    DecodingError, LimitError, LimitErrorKind, UnsupportedError, UnsupportedErrorKind,
+};
+use image::{metadata::Orientation, ImageDecoder, ImageError, ImageFormat};
 use lcms2::{Intent, PixelFormat as LcmsPixelFormat, Profile, Transform};
-use std::io::{BufReader, Cursor};
+use std::io::BufRead;
 use std::sync::Arc;
+use zune_core::bytestream::ZCursor;
+use zune_core::options::DecoderOptions;
+use zune_jpeg::errors::DecodeErrors;
+use zune_jpeg::JpegDecoder as ZuneJpegDecoder;
 
 pub(super) struct ImageMetadata {
     pub(super) icc_profile: Result<Option<Vec<u8>>, String>,
@@ -29,6 +37,9 @@ pub(super) fn read_image_metadata(
     if !need_icc && !need_orientation {
         return metadata;
     }
+    if jpeg::is_jpeg(bytes) {
+        return read_jpeg_metadata(bytes, need_icc, need_orientation);
+    }
 
     match image_reader(bytes)
         .and_then(|reader| reader.into_decoder().map_err(|error| error.to_string()))
@@ -51,20 +62,124 @@ pub(super) fn read_image_metadata(
         }
     }
 
-    if need_orientation && metadata.orientation.is_none() && jpeg::is_jpeg(bytes) {
-        metadata.orientation = exif_orientation_from_container(bytes)
+    metadata
+}
+
+/// JPEG metadata without `image`'s `JpegDecoder`, whose constructor copies the whole file
+/// (`read_to_end`) before parsing a byte. This runs the header parse that decoder runs (zune-jpeg,
+/// same options, same dimension limit, same error text) over the borrowed bytes, so the ICC
+/// profile, orientation and error match the decoder-based read for every input.
+fn read_jpeg_metadata(bytes: &[u8], need_icc: bool, need_orientation: bool) -> ImageMetadata {
+    let mut metadata = ImageMetadata::default();
+    let mut decoder =
+        ZuneJpegDecoder::new_with_options(ZCursor::new(bytes), image_crate_jpeg_options());
+    match decode_jpeg_headers(&mut decoder) {
+        Ok(()) => {
+            if need_icc {
+                metadata.icc_profile = Ok(decoder.icc_profile());
+            }
+            if need_orientation {
+                metadata.orientation = decoder
+                    .exif()
+                    .and_then(|exif| Orientation::from_exif_chunk(exif))
+                    .filter(|orientation| *orientation != Orientation::NoTransforms);
+            }
+        }
+        Err(error) => {
+            if need_icc {
+                metadata.icc_profile = Err(error);
+            }
+        }
+    }
+
+    // `image` takes only a SHORT Orientation from the last Exif segment before the first scan;
+    // kamadak-exif reads the first Exif segment before EOI and any integer type.
+    if need_orientation && metadata.orientation.is_none() {
+        metadata.orientation = jpeg_exif_orientation(bytes)
             .filter(|orientation| *orientation != Orientation::NoTransforms);
     }
 
     metadata
 }
 
-fn exif_orientation_from_container(bytes: &[u8]) -> Option<Orientation> {
-    let mut reader = BufReader::new(Cursor::new(bytes));
-    let exif = exif::Reader::new().read_from_container(&mut reader).ok()?;
+/// The options `image`'s `JpegDecoder` gives zune-jpeg for each header parse.
+fn image_crate_jpeg_options() -> DecoderOptions {
+    DecoderOptions::default()
+        .set_strict_mode(false)
+        .set_max_width(usize::MAX)
+        .set_max_height(usize::MAX)
+}
+
+/// What `image_reader(bytes)?.into_decoder()` checks for a JPEG: the header parse, then the
+/// dimension limit from `decode_limits`.
+fn decode_jpeg_headers(decoder: &mut ZuneJpegDecoder<ZCursor<&[u8]>>) -> Result<(), String> {
+    decoder
+        .decode_headers()
+        .map_err(|error| image_error_from_jpeg(error).to_string())?;
+    let Some((width, height)) = decoder.dimensions() else {
+        return Ok(());
+    };
+    // JPEG dimensions are 16-bit, so the casts are lossless.
+    decode_limits()
+        .check_dimensions(width as u32, height as u32)
+        .map_err(|error| error.to_string())
+}
+
+/// `image`'s private `ImageError::from_jpeg`, so a failed parse reports the same text as before.
+fn image_error_from_jpeg(error: DecodeErrors) -> ImageError {
+    match error {
+        DecodeErrors::Unsupported(scheme) => {
+            ImageError::Unsupported(UnsupportedError::from_format_and_kind(
+                ImageFormat::Jpeg.into(),
+                UnsupportedErrorKind::GenericFeature(format!("{scheme:?}")),
+            ))
+        }
+        DecodeErrors::LargeDimensions(_) => {
+            ImageError::Limits(LimitError::from_kind(LimitErrorKind::DimensionError))
+        }
+        error => ImageError::Decoding(DecodingError::new(ImageFormat::Jpeg.into(), error)),
+    }
+}
+
+/// The orientation kamadak-exif's `read_from_container` finds in a JPEG, without its `BufReader`
+/// walk, which copies every byte of the scan data into short-lived buffers.
+fn jpeg_exif_orientation(bytes: &[u8]) -> Option<Orientation> {
+    let exif = exif::Reader::new()
+        .read_raw(jpeg_exif_payload(bytes)?.to_vec())
+        .ok()?;
     let field = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)?;
     let value = field.value.get_uint(0)?;
     Orientation::from_exif(u8::try_from(value).ok()?)
+}
+
+/// The payload of the first APP1 `Exif\0\0` segment, searched the way kamadak-exif's JPEG reader
+/// searches: marker by marker up to EOI, stepping over scan data, byte stuffing and restart
+/// markers instead of stopping at the first SOS. A truncated segment ends the search.
+fn jpeg_exif_payload(bytes: &[u8]) -> Option<&[u8]> {
+    let mut rest = bytes.strip_prefix(&[0xFF, 0xD8])?;
+    loop {
+        // Step past the next 0xFF, or to the end. `skip_until` on a slice searches with std's
+        // word-at-a-time memchr and copies nothing.
+        rest.skip_until(0xFF).ok()?;
+        let code_at = rest.iter().position(|&byte| byte != 0xFF)?;
+        let code = rest[code_at];
+        rest = &rest[code_at + 1..];
+        match code {
+            // Stuffed zero, TEM and RSTn have no segment; SOI or EOI ends the search.
+            0x00 | 0x01 | 0xD0..=0xD7 => continue,
+            0xD8 | 0xD9 => return None,
+            _ => {}
+        }
+        let (length, tail) = rest.split_first_chunk::<2>()?;
+        let length = usize::from(u16::from_be_bytes(*length)).checked_sub(2)?;
+        let (segment, tail) = tail.split_at_checked(length)?;
+        rest = tail;
+        if code == 0xE1 {
+            if let Some(payload) = segment.strip_prefix(b"Exif\0\0") {
+                return Some(payload);
+            }
+        }
+    }
 }
 
 pub(super) fn apply_embedded_icc_to_rgba(raw: &mut [u8], profile: &[u8]) -> Result<(), String> {
@@ -459,6 +574,10 @@ fn orientation_swaps_dimensions(orientation: Orientation) -> bool {
             | Orientation::Rotate270FlipH
     )
 }
+
+#[cfg(test)]
+#[path = "metadata_tests.rs"]
+mod metadata_tests;
 
 #[cfg(test)]
 mod tests {

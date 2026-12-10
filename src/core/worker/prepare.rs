@@ -332,7 +332,7 @@ pub(in crate::core::worker) fn image_reader(
     Ok(reader)
 }
 
-fn decode_limits() -> Limits {
+pub(in crate::core::worker) fn decode_limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
     limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
