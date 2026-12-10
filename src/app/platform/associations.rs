@@ -1,6 +1,7 @@
 //! Per-user registration. Each installation owns a distinct namespace; UserChoice
 //! and extension defaults are deliberately outside the write set.
 use std::collections::BTreeSet;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
@@ -368,6 +369,72 @@ pub(in crate::app) fn extensions_not_defaulted(extensions: &[String]) -> Vec<Str
         .filter(|extension| !identity.owns(&association_owner(extension)))
         .cloned()
         .collect()
+}
+
+/// Opens `path` with the app Windows opens its type with. When that app is
+/// this copy of SuiSuiView, Windows' Open with dialog asks instead, so the
+/// page does not come straight back here; the dialog never offers to change
+/// the default. Call from a worker thread: the shell may block, and it needs
+/// COM on the calling thread.
+pub(in crate::app) fn open_with_default_app(path: &Path) -> Result<(), String> {
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        SHOpenWithDialog, ShellExecuteExW, OAIF_EXEC, OAIF_HIDE_REGISTRATION, OPENASINFO,
+        SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    /// HRESULT_FROM_WIN32(ERROR_CANCELLED): the user closed the dialog.
+    const CANCELLED: i32 = 0x8007_04C7_u32 as i32;
+
+    let opens_here = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            OwnIdentity::current().owns(&association_owner(&format!(".{extension}")))
+        });
+    let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: COM is initialized for this thread only and balanced below.
+    let com = unsafe {
+        CoInitializeEx(
+            std::ptr::null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        )
+    };
+    let result = if opens_here {
+        let info = OPENASINFO {
+            pcszFile: file.as_ptr(),
+            pcszClass: std::ptr::null(),
+            oaifInFlags: OAIF_EXEC | OAIF_HIDE_REGISTRATION,
+        };
+        // SAFETY: `info` and the NUL-terminated path outlive the call.
+        let hr = unsafe { SHOpenWithDialog(std::ptr::null_mut(), &info) };
+        if hr >= 0 || hr == CANCELLED {
+            Ok(())
+        } else {
+            Err(format!("HRESULT 0x{:08X}", hr as u32))
+        }
+    } else {
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC,
+            lpFile: file.as_ptr(),
+            nShow: SW_SHOWNORMAL,
+            ..Default::default()
+        };
+        // SAFETY: `info` is initialized and the path outlives the call.
+        if unsafe { ShellExecuteExW(&mut info) } != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error().to_string())
+        }
+    };
+    if com >= 0 {
+        // SAFETY: balances the successful CoInitializeEx above.
+        unsafe { CoUninitialize() };
+    }
+    result
 }
 
 fn association_owner(extension: &str) -> AssociationOwner {

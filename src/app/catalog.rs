@@ -198,6 +198,10 @@ impl SuiSuiViewApp {
         runtime::current().is_some_and(|runtime| !runtime.catalogs().is_empty())
     }
 
+    pub(in crate::app) fn catalog_open(&self) -> bool {
+        self.catalog.open
+    }
+
     pub(in crate::app) fn show_catalog_window(&mut self, ctx: &egui::Context) {
         if !self.catalog.open {
             return;

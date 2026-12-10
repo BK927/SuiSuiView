@@ -1,0 +1,273 @@
+//! Slideshow: turns pages on a timer, the same way a page-turn key does.
+//!
+//! Each page gets the full interval from the moment it is on screen: the
+//! clock waits while a turn is still decoding or animating and while a
+//! dialog, popover, menu or the overview is open, and starts over when the
+//! page changes for any reason. It ends at the last page, unless the book's
+//! page-edge setting moves on to the next book, in which case the slideshow
+//! continues there. It is app state, so it carries on into the next book.
+
+use super::commands::AppCommand;
+use super::{KeyboardLayer, SuiSuiViewApp, ViewMode};
+use crate::core::state::{
+    EdgePageAction, SLIDESHOW_INTERVAL_SECS_MAX, SLIDESHOW_INTERVAL_SECS_MIN,
+};
+use crate::core::worker::NavigationDirection;
+use std::time::{Duration, Instant};
+
+/// What the reader is showing, as the clock sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ShownPage {
+    book_id: String,
+    page: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::app) struct SlideshowClock {
+    interval: Duration,
+    due: Instant,
+    shown: Option<ShownPage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlideshowTick {
+    /// Turn the page now.
+    Advance,
+    /// Check again after this long.
+    Wait(Duration),
+    /// Paused; the next input or event repaints anyway.
+    Hold,
+}
+
+impl SlideshowClock {
+    fn new(interval: Duration, now: Instant) -> Self {
+        Self {
+            interval,
+            due: now + interval,
+            shown: None,
+        }
+    }
+
+    /// `held` is true while a dialog is open or a turn is still in flight:
+    /// the page on screen then gets a fresh interval once it is free again.
+    fn poll(&mut self, now: Instant, shown: Option<ShownPage>, held: bool) -> SlideshowTick {
+        if held || shown != self.shown {
+            self.shown = shown;
+            self.due = now + self.interval;
+            return if held {
+                SlideshowTick::Hold
+            } else {
+                SlideshowTick::Wait(self.interval)
+            };
+        }
+        if now >= self.due {
+            self.due = now + self.interval;
+            SlideshowTick::Advance
+        } else {
+            SlideshowTick::Wait(self.due - now)
+        }
+    }
+}
+
+pub(in crate::app) fn slideshow_interval(secs: u32) -> Duration {
+    Duration::from_secs(u64::from(
+        secs.clamp(SLIDESHOW_INTERVAL_SECS_MIN, SLIDESHOW_INTERVAL_SECS_MAX),
+    ))
+}
+
+impl SuiSuiViewApp {
+    pub(in crate::app) fn toggle_slideshow(&mut self) {
+        if self.slideshow.is_some() {
+            self.stop_slideshow(self.i18n().text("status.slideshow.stopped"));
+            return;
+        }
+        if self.session.source.is_none() {
+            self.notify(self.i18n().text("status.no_current_book"));
+            return;
+        }
+        let secs = self.settings.slideshow_interval_secs;
+        self.slideshow = Some(SlideshowClock::new(
+            slideshow_interval(secs),
+            Instant::now(),
+        ));
+        self.notify(self.i18n().with_vars(
+            "status.slideshow.started",
+            &[("seconds", slideshow_interval(secs).as_secs().to_string())],
+        ));
+        self.egui_ctx.request_repaint();
+    }
+
+    pub(in crate::app) fn slideshow_running(&self) -> bool {
+        self.slideshow.is_some()
+    }
+
+    pub(in crate::app) fn stop_slideshow(&mut self, status: String) {
+        if self.slideshow.take().is_some() {
+            self.notify(status);
+        }
+    }
+
+    /// A dialog, popover, menu or the overview owns the screen.
+    fn slideshow_paused(&self, ctx: &egui::Context) -> bool {
+        self.keyboard_layer() != KeyboardLayer::Viewer
+            || self.catalog_open()
+            || egui::Popup::is_any_open(ctx)
+    }
+
+    /// A turn is still being prepared or animated.
+    fn slideshow_turn_in_flight(&self) -> bool {
+        self.loader_pending
+            || self.session.pending_page_turn.is_some()
+            || self.session.queued_page_turns.is_some()
+            || self.session.page_turn_paint_hold
+            || self.session.transition.is_some()
+            || self.sibling_book_turn_reserved()
+            || self.sibling_book_visual_pending
+    }
+
+    pub(in crate::app) fn drive_slideshow(&mut self, ctx: &egui::Context) {
+        if self.slideshow.is_none() {
+            return;
+        }
+        let Some(book_id) = self.session.book_id.clone() else {
+            if !self.loader_pending {
+                self.stop_slideshow(self.i18n().text("status.slideshow.stopped"));
+            }
+            return;
+        };
+        let shown = ShownPage {
+            book_id,
+            page: self.session.current_page,
+        };
+        let held = self.slideshow_paused(ctx) || self.slideshow_turn_in_flight();
+        let interval = slideshow_interval(self.settings.slideshow_interval_secs);
+        let Some(clock) = self.slideshow.as_mut() else {
+            return;
+        };
+        if clock.interval != interval {
+            *clock = SlideshowClock::new(interval, Instant::now());
+        }
+        match clock.poll(Instant::now(), Some(shown), held) {
+            SlideshowTick::Advance => self.advance_slideshow(ctx),
+            SlideshowTick::Wait(wait) => ctx.request_repaint_after(wait),
+            SlideshowTick::Hold => {}
+        }
+    }
+
+    fn advance_slideshow(&mut self, ctx: &egui::Context) {
+        let Some(page_count) = self.session.source.as_ref().map(|s| s.page_count()) else {
+            return;
+        };
+        let current = self.session.current_page;
+        if self.view_mode == ViewMode::VerticalStrip {
+            // The strip has no turn of its own; step page by page instead.
+            if current + 1 < page_count {
+                self.set_page(current + 1, NavigationDirection::Forward);
+                return;
+            }
+        } else if self
+            .page_turn_target_from(current, NavigationDirection::Forward)
+            .is_some()
+        {
+            self.apply_command(ctx, AppCommand::NextPage);
+            return;
+        }
+        // "Wrap" is for paging by hand; a slideshow ends with the book.
+        match self.edge_page_action_for_current_book() {
+            EdgePageAction::NextBook => self.open_sibling_book(1),
+            EdgePageAction::Stop | EdgePageAction::Ask | EdgePageAction::Wrap => {
+                self.stop_slideshow(self.i18n().text("status.slideshow.finished"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{slideshow_interval, ShownPage, SlideshowClock, SlideshowTick};
+    use std::time::{Duration, Instant};
+
+    fn page(page: usize) -> Option<ShownPage> {
+        Some(ShownPage {
+            book_id: "book".to_owned(),
+            page,
+        })
+    }
+
+    #[test]
+    fn a_page_advances_after_one_full_interval_on_screen() {
+        let start = Instant::now();
+        let second = Duration::from_secs(1);
+        let mut clock = SlideshowClock::new(5 * second, start);
+        // The first poll sees the page and starts its interval.
+        assert_eq!(
+            clock.poll(start, page(0), false),
+            SlideshowTick::Wait(5 * second)
+        );
+        assert_eq!(
+            clock.poll(start + 2 * second, page(0), false),
+            SlideshowTick::Wait(3 * second)
+        );
+        assert_eq!(
+            clock.poll(start + 5 * second, page(0), false),
+            SlideshowTick::Advance
+        );
+    }
+
+    #[test]
+    fn a_turn_in_flight_or_a_dialog_restarts_the_interval() {
+        let start = Instant::now();
+        let second = Duration::from_secs(1);
+        let mut clock = SlideshowClock::new(5 * second, start);
+        clock.poll(start, page(0), false);
+        assert_eq!(
+            clock.poll(start + 4 * second, page(0), true),
+            SlideshowTick::Hold
+        );
+        assert_eq!(
+            clock.poll(start + 20 * second, page(0), true),
+            SlideshowTick::Hold
+        );
+        // Free again at 20 s: the page gets a full five seconds from there.
+        assert_eq!(
+            clock.poll(start + 21 * second, page(0), false),
+            SlideshowTick::Wait(4 * second)
+        );
+        assert_eq!(
+            clock.poll(start + 25 * second, page(0), false),
+            SlideshowTick::Advance
+        );
+    }
+
+    #[test]
+    fn a_page_change_from_anywhere_starts_a_new_interval() {
+        let start = Instant::now();
+        let second = Duration::from_secs(1);
+        let mut clock = SlideshowClock::new(5 * second, start);
+        clock.poll(start, page(0), false);
+        // The reader turned a page by hand at 4 s.
+        assert_eq!(
+            clock.poll(start + 4 * second, page(1), false),
+            SlideshowTick::Wait(5 * second)
+        );
+        assert_eq!(
+            clock.poll(start + 8 * second, page(1), false),
+            SlideshowTick::Wait(second)
+        );
+        let other_book = Some(ShownPage {
+            book_id: "next".to_owned(),
+            page: 1,
+        });
+        assert_eq!(
+            clock.poll(start + 9 * second, other_book, false),
+            SlideshowTick::Wait(5 * second)
+        );
+    }
+
+    #[test]
+    fn the_interval_setting_is_clamped() {
+        assert_eq!(slideshow_interval(0), Duration::from_secs(1));
+        assert_eq!(slideshow_interval(7), Duration::from_secs(7));
+        assert_eq!(slideshow_interval(100_000), Duration::from_secs(600));
+    }
+}

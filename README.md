@@ -211,6 +211,7 @@ in Settings (`F5`) > Rendering and restart the app.
 - `7`: two-page left-to-right.
 - `6`: two-page right-to-left.
 - `T`: thumbnail overview (see below).
+- `P`: start or stop a slideshow (see below).
 - `F5`: settings.
 - `F1`: app information and third-party open-source notices.
 
@@ -229,6 +230,14 @@ in the order `[` and `]` use, with their covers; opening one works like `]`.
 Thumbnails are decoded in the background at a small size, only for the part
 of the grid on screen, and kept in memory only (up to about 64 MB per book);
 nothing is written to disk.
+
+`P` starts a slideshow that turns pages like the next-page key, every 5
+seconds by default (Settings > Reading > Slideshow, 1 to 600 seconds). Each
+page gets the full time from when it appears, and the slideshow waits while a
+dialog, menu, settings or the overview is open. It ends at the last page,
+unless the page edge setting for that kind of book moves to the next
+folder/file, in which case it continues with the next book. `P` or `Esc`
+stops it; while it runs, `Esc` stops the slideshow instead of quitting.
 
 ## Supported Files
 
@@ -266,16 +275,17 @@ default.
 per-book file.
 
 - General: UI language, in-app delete confirmation, ESC exit, always-on-top,
-  notifications, remembering recent locations, and single instance (off by
-  default; when on, files opened from Explorer go to the running window).
+  notifications, remembering recent locations, single instance (off by
+  default; when on, files opened from Explorer go to the running window), and
+  the external editor for `Ctrl+E`.
 - View: viewer chrome (status bar, file name overlay, page arrows, window
   border, pixel grid at high zoom), which top-bar groups are shown and whether
   the top bar stays pinned, and the top-bar scaler quick picks.
 - Reading: automatic resume, resume by file identity, remembering ZIP page names
   (with a button to clear them) and zoom per book; the transition effect,
   first/last-page behavior for images and archives (Ask prompts auto-dismiss
-  unless hovered), wheel mode and large-image anchor; and vertical scroll
-  amounts and panel snapping.
+  unless hovered), wheel mode and large-image anchor; the slideshow time per
+  page; and vertical scroll amounts and panel snapping.
 - Rendering: GPU acceleration (changing it restarts the app), GPU upscaler, CPU
   upscale filter, linear-light downscaling, debanding, fast sampled/scaled
   decode, EXIF orientation, and embedded ICC conversion.
@@ -448,6 +458,8 @@ On Windows, SuiSuiView keeps its data in these places:
   names or book titles.
 - `%LOCALAPPDATA%\SuiSuiView\cache\bookmark-thumbnails\`: thumbnails of
   bookmarked pages, removed when their bookmarks are.
+- `%LOCALAPPDATA%\SuiSuiView\cache\external-open\`: copies of archive pages
+  opened with `Ctrl+E`, removed after a day.
 - Per-user registry entries (`HKCU`) for file associations, written from
   Settings or by the installer.
 
@@ -484,6 +496,7 @@ Opening or closing a book resets only rotation and flips.
 - `Delete`: move the current file to the Recycle Bin.
 - `Shift+Delete`: permanently delete after confirmation.
 - `Ctrl+Enter`: reveal the current file.
+- `Ctrl+E`: open the current page in an external editor.
 - `Ctrl+C`: copy the current page image.
 - `Ctrl+Alt+C`: copy the visible spread image.
 - `Ctrl+Alt+Shift+C`: copy the page path.
@@ -495,6 +508,15 @@ the target is the current image file.
 For ZIP and CBZ books, copied page paths use a virtual form such as
 `book.cbz::chapter/page001.jpg` because archive-internal pages are not
 standalone files.
+
+`Ctrl+E` (Open in external editor) opens the current page in the program
+chosen in Settings > General > External editor, or with the Windows default
+app for its file type. When that default app is SuiSuiView itself, Windows'
+Open with dialog asks which app to use instead (without changing the
+default). A page inside an archive is first copied to `external-open` in the
+app's cache folder under a name made from the book, the page and the page's
+file name; copies older than a day are removed later, so save edits
+elsewhere.
 
 ## Roadmap
 

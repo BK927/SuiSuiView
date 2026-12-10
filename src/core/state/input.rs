@@ -29,6 +29,7 @@ pub enum CommandId {
     RandomBackward,
     NextBook,
     PreviousBook,
+    ToggleSlideshow,
     FitOriginal,
     FitPage,
     FitWidth,
@@ -58,6 +59,7 @@ pub enum CommandId {
     DeleteRecycle,
     DeletePermanent,
     OpenExplorer,
+    OpenInExternalEditor,
     CopyPageImage,
     CopyDisplayImage,
     CopyPath,
@@ -66,7 +68,7 @@ pub enum CommandId {
 }
 
 impl CommandId {
-    pub const ALL: [Self; 59] = [
+    pub const ALL: [Self; 61] = [
         Self::OpenFile,
         Self::OpenFolder,
         Self::CloseBook,
@@ -92,6 +94,7 @@ impl CommandId {
         Self::RandomBackward,
         Self::NextBook,
         Self::PreviousBook,
+        Self::ToggleSlideshow,
         Self::FitOriginal,
         Self::FitPage,
         Self::FitWidth,
@@ -121,6 +124,7 @@ impl CommandId {
         Self::DeleteRecycle,
         Self::DeletePermanent,
         Self::OpenExplorer,
+        Self::OpenInExternalEditor,
         Self::CopyPageImage,
         Self::CopyDisplayImage,
         Self::CopyPath,
@@ -155,6 +159,7 @@ impl CommandId {
             Self::RandomBackward => "임의 페이지 뒤로",
             Self::NextBook => "다음 책",
             Self::PreviousBook => "이전 책",
+            Self::ToggleSlideshow => "슬라이드쇼 시작/중지",
             Self::FitOriginal => "원본 크기",
             Self::FitPage => "화면 맞춤",
             Self::FitWidth => "너비 맞춤",
@@ -184,6 +189,7 @@ impl CommandId {
             Self::DeleteRecycle => "휴지통으로 삭제",
             Self::DeletePermanent => "완전 삭제",
             Self::OpenExplorer => "탐색기에서 보기",
+            Self::OpenInExternalEditor => "외부 편집기로 열기",
             Self::CopyPageImage => "현재 페이지 복사",
             Self::CopyDisplayImage => "현재 표시 복사",
             Self::CopyPath => "현재 경로 복사",
@@ -223,6 +229,7 @@ impl CommandId {
             Self::RandomBackward => "label.command.random_backward",
             Self::NextBook => "label.command.next_book",
             Self::PreviousBook => "label.command.previous_book",
+            Self::ToggleSlideshow => "label.command.slideshow",
             Self::FitOriginal => "label.command.fit_original",
             Self::FitPage => "label.command.fit_page",
             Self::FitWidth => "label.command.fit_width",
@@ -252,6 +259,7 @@ impl CommandId {
             Self::DeleteRecycle => "label.command.delete_recycle",
             Self::DeletePermanent => "label.command.delete_permanent",
             Self::OpenExplorer => "label.command.open_explorer",
+            Self::OpenInExternalEditor => "label.command.external_editor",
             Self::CopyPageImage => "label.command.copy_page",
             Self::CopyDisplayImage => "label.command.copy_display",
             Self::CopyPath => "label.command.copy_path",
@@ -270,6 +278,7 @@ impl CommandId {
             | Self::OpenSettings
             | Self::OpenAbout
             | Self::OpenExplorer
+            | Self::OpenInExternalEditor
             | Self::CopyPath => "파일 / 앱",
             Self::ToggleFullscreen
             | Self::ToggleMaximized
@@ -288,7 +297,8 @@ impl CommandId {
             | Self::RandomForward
             | Self::RandomBackward
             | Self::NextBook
-            | Self::PreviousBook => "이동",
+            | Self::PreviousBook
+            | Self::ToggleSlideshow => "이동",
             Self::FitOriginal
             | Self::FitPage
             | Self::FitWidth
@@ -334,6 +344,7 @@ impl CommandId {
             | Self::OpenSettings
             | Self::OpenAbout
             | Self::OpenExplorer
+            | Self::OpenInExternalEditor
             | Self::CopyPath => "label.command.group.file",
             Self::ToggleFullscreen
             | Self::ToggleMaximized
@@ -352,7 +363,8 @@ impl CommandId {
             | Self::RandomForward
             | Self::RandomBackward
             | Self::NextBook
-            | Self::PreviousBook => "label.command.group.navigation",
+            | Self::PreviousBook
+            | Self::ToggleSlideshow => "label.command.group.navigation",
             Self::FitOriginal
             | Self::FitPage
             | Self::FitWidth
@@ -753,6 +765,8 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         (C::ToggleCurrentPageBookmark, KeyShortcut::new(K::B)),
         (C::ToggleBookmarkPopover, KeyShortcut::ctrl(K::B)),
         (C::ToggleAlwaysOnTop, KeyShortcut::ctrl(K::A)),
+        (C::OpenInExternalEditor, KeyShortcut::ctrl(K::E)),
+        (C::ToggleSlideshow, KeyShortcut::new(K::P)),
         (C::ToggleOverview, KeyShortcut::new(K::T)),
     ];
     pairs

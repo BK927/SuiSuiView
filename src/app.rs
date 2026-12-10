@@ -26,6 +26,7 @@ mod debug_compare;
 mod delete_dialog;
 mod deletion;
 mod edge_prompt;
+mod external_open;
 pub(crate) mod fast_start;
 #[cfg(target_os = "windows")]
 mod file_associations;
@@ -53,6 +54,7 @@ mod settings_reading;
 mod settings_rendering;
 mod settings_view;
 mod sibling_books;
+mod slideshow;
 mod texture_prewarm;
 mod ui;
 mod update_loop;
@@ -252,6 +254,10 @@ pub struct SuiSuiViewApp {
     /// The thumbnail overview's decode thread, started on first use. The
     /// overview's grid and thumbnails are per book, in the session.
     overview_worker: Option<overview::OverviewWorker>,
+    /// A running slideshow. App state: it carries on into the next book.
+    slideshow: Option<slideshow::SlideshowClock>,
+    /// The result of an "Open in external editor" still in progress.
+    external_open: Option<Receiver<Result<(), String>>>,
     gpu_effects_available: bool,
     gpu_target_format: Option<wgpu::TextureFormat>,
     /// Lazily compiled Glow draw-time kernel-upscale program, shared with the
@@ -405,6 +411,8 @@ impl SuiSuiViewApp {
             strip_last_scroll_dir: NavigationDirection::Forward,
             bookmark_thumbnails: None,
             overview_worker: None,
+            slideshow: None,
+            external_open: None,
             // Both stages start on Glow; the WGPU stage patches these in
             // `begin_handoff` once its render state is available.
             gpu_effects_available: false,
@@ -465,6 +473,7 @@ impl SuiSuiViewApp {
         }
         #[cfg(target_os = "windows")]
         app.start_default_app_hint_check();
+        external_open::spawn_startup_cleanup();
         perf::record_app_new(app_started);
         app
     }

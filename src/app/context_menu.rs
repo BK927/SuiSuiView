@@ -87,6 +87,16 @@ impl SuiSuiViewApp {
                 AppCommand::ToggleOverview,
                 has_book,
             );
+            if has_book || self.slideshow_running() {
+                self.context_toggle(
+                    ui,
+                    ctx,
+                    &i18n.text("context.slideshow"),
+                    "P",
+                    self.slideshow_running(),
+                    AppCommand::ToggleSlideshow,
+                );
+            }
             ui.menu_button(i18n.text("context.image_move"), |ui| {
                 self.context_action(
                     ui,
@@ -361,6 +371,14 @@ impl SuiSuiViewApp {
                 &i18n.text("context.open_explorer"),
                 "Ctrl+Enter",
                 AppCommand::OpenExplorer,
+                has_book,
+            );
+            self.context_action(
+                ui,
+                ctx,
+                &i18n.text("context.external_editor"),
+                "Ctrl+E",
+                AppCommand::OpenInExternalEditor,
                 has_book,
             );
             self.context_action(

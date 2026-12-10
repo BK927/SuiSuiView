@@ -162,6 +162,10 @@ impl SuiSuiViewApp {
                 self.close_requested = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            // Esc ends a running slideshow before it can quit the app.
+            AppCommand::QuitFromEsc if self.slideshow_running() => {
+                self.stop_slideshow(self.i18n().text("status.slideshow.stopped"));
+            }
             AppCommand::QuitFromEsc => {
                 if self.settings.esc_to_quit {
                     self.close_requested = true;
@@ -199,6 +203,7 @@ impl SuiSuiViewApp {
             AppCommand::RandomBackward => self.random_page(NavigationDirection::Backward),
             AppCommand::NextBook => self.open_sibling_book(1),
             AppCommand::PreviousBook => self.open_sibling_book(-1),
+            AppCommand::ToggleSlideshow => self.toggle_slideshow(),
             AppCommand::SetFitMode(mode) => self.set_fit_mode(mode),
             AppCommand::SetDouble(direction) => self.set_double_mode(direction),
             AppCommand::ToggleDouble => self.toggle_double_mode(),
@@ -239,6 +244,7 @@ impl SuiSuiViewApp {
             }),
             AppCommand::Delete(mode) => self.delete_current_file(mode),
             AppCommand::OpenExplorer => self.open_current_in_file_manager(),
+            AppCommand::OpenInExternalEditor => self.open_current_page_externally(),
             AppCommand::CopyPageImage => self.copy_current_page_image(),
             AppCommand::CopyDisplayImage => self.copy_current_spread_image(),
             AppCommand::CopyPath => self.copy_current_path(),

@@ -57,6 +57,7 @@ impl SuiSuiViewApp {
             thumbnails.drain(ctx);
         }
         self.drain_overview_events(ctx);
+        self.poll_external_open();
         if self.loader_pending {
             ctx.request_repaint_after(Duration::from_millis(25));
         }
@@ -77,6 +78,7 @@ impl SuiSuiViewApp {
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("handle_keyboard");
         self.drive_queued_sibling_book_turn(ctx);
+        self.drive_slideshow(ctx);
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("drive_queued_sibling_book_before_viewer");
         self.maintain_native_window_state(ctx);
