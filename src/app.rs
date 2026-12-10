@@ -619,6 +619,26 @@ impl SuiSuiViewApp {
         source.source_path()
     }
 
+    /// The path that reopens the current book (a renderer restart relaunches
+    /// with it). A single image's book is opened by an image; if that file has
+    /// gone since, reopen its folder at the page now shown rather than fail on
+    /// the missing file. Only the relaunch changes: the record and bookmarks
+    /// stay keyed by the image the book was opened from.
+    fn reopen_path(&self) -> Option<PathBuf> {
+        let opened = self.session.opened_path.as_deref()?;
+        let current_page_file = self
+            .session
+            .source
+            .as_ref()
+            .and_then(|source| source.page_file_path(self.session.current_page));
+        Some(reopen_path_for(
+            self.session.open_origin,
+            opened,
+            current_page_file,
+            Path::exists,
+        ))
+    }
+
     /// Page-name identity for automatic resume. Manual page bookmarks keep
     /// their own `page_name` and are remapped separately when a source opens.
     fn current_reading_position_page_name<'a>(
@@ -1023,6 +1043,22 @@ fn state_save_failure_text(i18n: crate::core::i18n::I18n, error: &std::io::Error
     i18n.with_vars("status.state_save_failed", &[("error", reason)])
 }
 
+/// See `SuiSuiViewApp::reopen_path`. `exists` is checked only for a single
+/// image's book, whose opened image can be deleted while its folder stays.
+fn reopen_path_for(
+    origin: Option<OpenOrigin>,
+    opened: &Path,
+    current_page_file: Option<PathBuf>,
+    exists: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    if origin == Some(OpenOrigin::SingleImage) && !exists(opened) {
+        if let Some(current) = current_page_file {
+            return current;
+        }
+    }
+    opened.to_path_buf()
+}
+
 fn reading_position_page_name_for_open(
     origin: Option<OpenOrigin>,
     remember_archive_page_name: bool,
@@ -1104,6 +1140,40 @@ mod tests {
             (8, None)
         );
         assert_eq!(strip_persist_target(false, None, None, 8), (8, None));
+    }
+
+    #[test]
+    fn reopen_moves_off_a_vanished_opened_image_only() {
+        use super::{reopen_path_for, OpenOrigin};
+
+        let opened = Path::new("C:/books/folder/002.jpg");
+        let shown = Some(PathBuf::from("C:/books/folder/005.jpg"));
+        let gone = |_: &Path| false;
+        let kept = |_: &Path| true;
+
+        // The opened image is gone: reopen the folder at the page shown.
+        assert_eq!(
+            reopen_path_for(Some(OpenOrigin::SingleImage), opened, shown.clone(), gone),
+            PathBuf::from("C:/books/folder/005.jpg")
+        );
+        // Still there: reopen exactly what was opened.
+        assert_eq!(
+            reopen_path_for(Some(OpenOrigin::SingleImage), opened, shown.clone(), kept),
+            opened
+        );
+        // No page file to fall back to: keep the opened path.
+        assert_eq!(
+            reopen_path_for(Some(OpenOrigin::SingleImage), opened, None, gone),
+            opened
+        );
+        // Other books reopen their own path without a file check.
+        let folder = Path::new("C:/books/folder");
+        assert_eq!(
+            reopen_path_for(Some(OpenOrigin::Folder), folder, shown, |_| {
+                panic!("only a single image's book checks its file")
+            }),
+            folder
+        );
     }
 
     #[test]
