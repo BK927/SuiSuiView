@@ -195,8 +195,10 @@ impl SuiSuiViewApp {
             };
             match result {
                 Ok(new_source) => self.apply_refreshed_source(new_source),
+                // Close the book the way the Close command does: clearing only
+                // the session left its decoded pages in the page worker.
                 Err(SourceError::NoPages(_)) => {
-                    self.clear_local_book_state(self.i18n().text("status.folder_emptied"));
+                    self.close_book(self.i18n().text("status.folder_emptied"));
                 }
                 Err(other) => {
                     self.notify(
