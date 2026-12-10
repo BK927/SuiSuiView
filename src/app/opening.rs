@@ -436,8 +436,12 @@ impl SuiSuiViewApp {
         }
         // Manual page bookmarks are independent of automatic resume. Re-resolve
         // only their page indices from their remembered names after adoption
-        // (and, for an archive, after a moved-path rebase). Skip locking on
-        // books that have no bookmarks according to the fresh open transaction.
+        // (and, for an archive, after a moved-path rebase). A name the opened
+        // contents no longer have keeps its bookmark unchanged; the list marks
+        // it missing. Skip locking on books that have no bookmarks according
+        // to the fresh open transaction.
+        self.missing_bookmark_pages
+            .forget_found(&bookmark_path.to_string_lossy(), source.as_ref());
         if prepared_book_state.has_page_bookmarks && remap_page_bookmarks_on_open(origin) {
             match self
                 .store
@@ -714,19 +718,29 @@ pub(in crate::app) fn page_index_for_name(
 }
 
 /// Resolve an explicit manual-bookmark jump independently from automatic
-/// resume. If an edited archive has a new content id, a surviving page name is
-/// strong enough to follow; a legacy numeric-only bookmark is accepted only
-/// while the book id still matches.
+/// resume. A named bookmark goes to its own page, even in an edited archive
+/// with a new content id, and nowhere when that page is gone: its stored
+/// index then belongs to another page (the open thread reports the missing
+/// page before installing; see `bookmark_page_missing_on_open`). A legacy
+/// numeric-only bookmark is accepted only while the book id still matches.
 fn pending_bookmark_page(source: &dyn BookSource, pending: &PendingBookmarkJump) -> Option<usize> {
-    let named_page = pending
-        .page_name
-        .as_deref()
-        .and_then(|page_name| page_index_for_name(source, page_name));
-    if pending.book_id == source.book_id() {
-        named_page.or(Some(pending.page))
-    } else {
-        named_page
+    match pending.page_name.as_deref() {
+        Some(page_name) => page_index_for_name(source, page_name),
+        None => (pending.book_id == source.book_id()).then_some(pending.page),
     }
+}
+
+/// The page name of a bookmark jump to `path` whose page is not in `source`.
+fn bookmark_page_missing_on_open<'a>(
+    source: &dyn BookSource,
+    pending: Option<&'a PendingBookmarkJump>,
+    path: &Path,
+) -> Option<&'a str> {
+    let pending = pending.filter(|pending| pending.path == path)?;
+    let page_name = pending.page_name.as_deref()?;
+    page_index_for_name(source, page_name)
+        .is_none()
+        .then_some(page_name)
 }
 
 fn resolve_open_view(

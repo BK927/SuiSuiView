@@ -1,3 +1,4 @@
+mod bookmark_missing;
 mod bookmark_rows;
 mod bookmark_text;
 mod bookmark_thumbnail_cache;
@@ -14,6 +15,9 @@ mod top_bar_groups;
 mod top_bar_overflow;
 mod top_bar_scalers;
 
+pub(in crate::app) use bookmark_missing::{
+    page_missing_message, MissingBookmarkPages, SnapshotPageNames,
+};
 pub(in crate::app) use bookmark_rows::{BookmarkFilter, BookmarkRowsCache};
 pub(in crate::app) use bookmark_thumbnails::BookmarkThumbnails;
 pub(in crate::app) use theme::apply_app_theme;

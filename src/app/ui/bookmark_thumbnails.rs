@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 const THUMBNAIL_CACHE_LIMIT: usize = 64;
 const MAX_THUMBNAIL_UPLOADS_PER_FRAME: usize = 4;
 const MAX_THUMBNAIL_EVENTS_PER_FRAME: usize = 32;
-const THUMBNAIL_DISK_CACHE_VERSION: &str = "suisuiview:bookmark-thumbnail-v2";
+/// v3: a named bookmark whose page is gone no longer borrows the thumbnail
+/// of the page at its old index, so v2 files under such keys may be wrong.
+const THUMBNAIL_DISK_CACHE_VERSION: &str = "suisuiview:bookmark-thumbnail-v3";
 const FAILED_THUMBNAIL_RETRY_AFTER: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

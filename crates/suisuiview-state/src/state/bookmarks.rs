@@ -138,6 +138,30 @@ pub struct PageBookmark {
     pub updated_at: u64,
 }
 
+impl PageBookmark {
+    /// Whether this bookmark marks the page at `page` whose name is
+    /// `page_name`. A bookmark that remembers its page's name matches by that
+    /// name only: when its file is gone it keeps its old index, and the page
+    /// that slid into that index must not read as bookmarked (or be unmarked
+    /// by a toggle). Index matching is only for legacy bookmarks saved
+    /// without a name.
+    pub fn marks_page(&self, page: usize, page_name: Option<&str>) -> bool {
+        match self.page_name.as_deref() {
+            Some(name) => page_name == Some(name),
+            None => self.page == page,
+        }
+    }
+
+    /// Whether this is the bookmark a list row shows as `page`/`page_name`:
+    /// by name when the row has one, by index only among unnamed bookmarks.
+    fn is_listed_as(&self, page: usize, page_name: Option<&str>) -> bool {
+        match page_name {
+            Some(name) => self.page_name.as_deref() == Some(name),
+            None => self.page_name.is_none() && self.page == page,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageBookmarkEntry {
     pub book_id: String,
@@ -309,11 +333,14 @@ impl StateStore {
 
     /// Display-only snapshot of the current book, loaded by open preparation or
     /// updated by a local mutation. Does not check disk redirects every frame.
+    /// `page_name` is the page's name in the open snapshot; see
+    /// [`PageBookmark::marks_page`].
     pub fn cached_page_is_bookmarked(
         &self,
         book_id: &str,
         source_path: &Path,
         page: usize,
+        page_name: Option<&str>,
     ) -> bool {
         let source_path = path_key(source_path);
         let cache = self.books.borrow();
@@ -321,20 +348,24 @@ impl StateStore {
             .get(book_id)
             .or_else(|| cache.records.get(book_id))
             .is_some_and(|record| {
-                record
-                    .page_bookmarks
-                    .iter()
-                    .any(|bookmark| bookmark.source_path == source_path && bookmark.page == page)
+                record.page_bookmarks.iter().any(|bookmark| {
+                    bookmark.source_path == source_path && bookmark.marks_page(page, page_name)
+                })
             })
     }
 
-    pub fn has_page_bookmark(&self, book_id: &str, source_path: &Path, page: usize) -> bool {
+    pub fn has_page_bookmark(
+        &self,
+        book_id: &str,
+        source_path: &Path,
+        page: usize,
+        page_name: Option<&str>,
+    ) -> bool {
         let source_path = path_key(source_path);
         self.read_book_record(book_id).is_some_and(|record| {
-            record
-                .page_bookmarks
-                .iter()
-                .any(|bookmark| bookmark.source_path == source_path && bookmark.page == page)
+            record.page_bookmarks.iter().any(|bookmark| {
+                bookmark.source_path == source_path && bookmark.marks_page(page, page_name)
+            })
         })
     }
 
@@ -350,11 +381,10 @@ impl StateStore {
         let title = title.into();
         let source_path = path_key(source_path);
         let result = self.mutate_book_record(book_id, move |record| {
-            if let Some(existing) = record
-                .page_bookmarks
-                .iter_mut()
-                .find(|bookmark| bookmark.source_path == source_path && bookmark.page == page)
-            {
+            if let Some(existing) = record.page_bookmarks.iter_mut().find(|bookmark| {
+                bookmark.source_path == source_path
+                    && bookmark.marks_page(page, page_name.as_deref())
+            }) {
                 existing.title = title;
                 existing.page_name = page_name;
                 existing.updated_at = now;
@@ -387,28 +417,28 @@ impl StateStore {
         let now = now_unix_nanos();
         let title = title.into();
         let source_path = path_key(source_path);
-        let result =
-            self.mutate_book_record(book_id, move |record| {
-                if let Some(index) = record.page_bookmarks.iter().position(|bookmark| {
-                    bookmark.source_path == source_path && bookmark.page == page
-                }) {
-                    record.page_bookmarks.remove(index);
-                    record.updated_at = now;
-                    return (PageBookmarkChange::Removed, true);
-                }
-                record.page_bookmarks.push(PageBookmark {
-                    page,
-                    source_path,
-                    title,
-                    page_name,
-                    pinned: false,
-                    created_at: now,
-                    updated_at: now,
-                });
-                record.page_bookmarks.sort_by(page_bookmark_order);
+        let result = self.mutate_book_record(book_id, move |record| {
+            if let Some(index) = record.page_bookmarks.iter().position(|bookmark| {
+                bookmark.source_path == source_path
+                    && bookmark.marks_page(page, page_name.as_deref())
+            }) {
+                record.page_bookmarks.remove(index);
                 record.updated_at = now;
-                (PageBookmarkChange::Added, true)
-            })?;
+                return (PageBookmarkChange::Removed, true);
+            }
+            record.page_bookmarks.push(PageBookmark {
+                page,
+                source_path,
+                title,
+                page_name,
+                pinned: false,
+                created_at: now,
+                updated_at: now,
+            });
+            record.page_bookmarks.sort_by(page_bookmark_order);
+            record.updated_at = now;
+            (PageBookmarkChange::Added, true)
+        })?;
         result.ok_or_else(missing_book_record_error)
     }
 
@@ -481,16 +511,23 @@ impl StateStore {
     }
 
     /// Re-point this book's bookmarks at their pages after the page set changed
-    /// underneath them (a folder snapshot refresh). `resolve` maps a remembered
-    /// `page_name` to its index in the new snapshot; `None` drops the bookmark,
-    /// because the file it marked is gone. Bookmarks for other source paths, and
-    /// legacy bookmarks with no `page_name`, are left exactly as they are — there
-    /// is nothing to re-resolve them by.
+    /// underneath them (a folder snapshot refresh, or a folder or archive
+    /// opened with different contents). `resolve` maps a remembered
+    /// `page_name` to its index in the new snapshot. Bookmarks for other
+    /// source paths, and legacy bookmarks with no `page_name`, are left exactly
+    /// as they are — there is nothing to re-resolve them by.
+    ///
+    /// A bookmark whose name no longer resolves marks a file that is gone. It
+    /// stays exactly as it was (owner decision, 2026-12-11: when a file
+    /// disappears the app says so and never deletes the reader's bookmark),
+    /// and the list shows it as missing. Its old index is harmless because
+    /// every page match goes by name ([`PageBookmark::marks_page`]), so it
+    /// cannot star, or be toggled off from, the page that slid into that
+    /// index. If the file comes back, the next remap re-resolves it.
     ///
     /// Without this the current page is remapped by identity while the bookmarks
     /// keep pointing at stale indices: every bookmark past a deleted file lands
-    /// one image off, and toggling one there deletes a bookmark the reader never
-    /// made.
+    /// one image off.
     pub fn remap_page_bookmarks(
         &mut self,
         book_id: &str,
@@ -500,27 +537,20 @@ impl StateStore {
         let source_path = path_key(source_path);
         let result = self.mutate_book_record(book_id, move |record| {
             let mut changed = false;
-            record.page_bookmarks.retain_mut(|bookmark| {
+            for bookmark in &mut record.page_bookmarks {
                 if bookmark.source_path != source_path {
-                    return true;
+                    continue;
                 }
                 let Some(page_name) = bookmark.page_name.as_deref() else {
-                    return true;
+                    continue;
                 };
-                match resolve(page_name) {
-                    Some(page) => {
-                        if bookmark.page != page {
-                            bookmark.page = page;
-                            changed = true;
-                        }
-                        true
-                    }
-                    None => {
+                if let Some(page) = resolve(page_name) {
+                    if bookmark.page != page {
+                        bookmark.page = page;
                         changed = true;
-                        false
                     }
                 }
-            });
+            }
             if changed {
                 record.page_bookmarks.sort_by(page_bookmark_order);
                 record.updated_at = now_unix_nanos();
@@ -549,17 +579,23 @@ impl StateStore {
         Ok(result.unwrap_or(false))
     }
 
+    /// Remove the bookmark a list row shows: the one named `page_name`, or
+    /// for a legacy row without a name, the unnamed one at `page`. A named
+    /// bookmark that happens to sit at the same index (for example one whose
+    /// file is gone) is a different bookmark and stays.
     pub fn remove_page_bookmark(
         &mut self,
         book_id: &str,
         source_path: &Path,
         page: usize,
+        page_name: Option<&str>,
     ) -> std::io::Result<bool> {
         let source_path = path_key(source_path);
         let result = self.mutate_book_record(book_id, move |record| {
             let previous_len = record.page_bookmarks.len();
             record.page_bookmarks.retain(|page_bookmark| {
-                page_bookmark.source_path != source_path || page_bookmark.page != page
+                page_bookmark.source_path != source_path
+                    || !page_bookmark.is_listed_as(page, page_name)
             });
             let changed = record.page_bookmarks.len() != previous_len;
             if changed {

@@ -207,6 +207,9 @@ pub(super) fn thumbnail_source(
         .or_else(|| known_path.map(|path| ThumbnailSource::KnownPath(PathBuf::from(path))))
 }
 
+/// A named bookmark shows its own page or nothing: when that page's file is
+/// gone its index belongs to another page. Only legacy bookmarks without a
+/// name fall back to their index.
 fn resolve_thumbnail_page(
     source: &dyn BookSource,
     page_name: Option<&str>,
@@ -214,13 +217,11 @@ fn resolve_thumbnail_page(
     forced_page: Option<usize>,
 ) -> Option<usize> {
     if let Some(page_name) = page_name {
-        if let Some(index) = (0..source.page_count()).find(|&index| {
+        return (0..source.page_count()).find(|&index| {
             source
                 .page_name(index)
                 .is_some_and(|candidate| candidate == page_name)
-        }) {
-            return Some(index);
-        }
+        });
     }
     if page < source.page_count() {
         return Some(page);
@@ -278,10 +279,19 @@ mod tests {
             resolve_thumbnail_page(&source, Some("target.png"), 0, None),
             Some(2)
         );
+        // A page whose file is gone shows no thumbnail rather than the page
+        // that now sits at its old index.
         assert_eq!(
             resolve_thumbnail_page(&source, Some("missing.png"), 1, None),
-            Some(1)
+            None
         );
+        assert_eq!(
+            resolve_thumbnail_page(&source, Some("missing.png"), 1, Some(0)),
+            None
+        );
+        // Legacy bookmarks without a name still use their index.
+        assert_eq!(resolve_thumbnail_page(&source, None, 1, None), Some(1));
+        assert_eq!(resolve_thumbnail_page(&source, None, 7, Some(0)), Some(0));
     }
 
     #[test]

@@ -237,7 +237,7 @@ fn corrupt_book_record_is_not_overwritten_by_a_manual_bookmark_mutation() {
 }
 
 #[test]
-fn remap_page_bookmarks_follows_names_and_drops_vanished_pages() {
+fn remap_page_bookmarks_follows_names_and_keeps_vanished_pages() {
     let mut store = test_store("page-bookmark-remap");
     store
         .upsert_book_record(BookRecordInput {
@@ -273,6 +273,11 @@ fn remap_page_bookmarks_follows_names_and_drops_vanished_pages() {
 
     // "002.jpg" was deleted from the folder, so everything after it shifts down.
     let automatic_before = store.book_record("book-1").unwrap();
+    let second_before = store
+        .page_bookmarks("book-1")
+        .into_iter()
+        .find(|bookmark| bookmark.title == "Second")
+        .unwrap();
     assert!(store
         .remap_page_bookmarks("book-1", source_path, |page_name| match page_name {
             "003.jpg" => Some(1),
@@ -300,11 +305,190 @@ fn remap_page_bookmarks_follows_names_and_drops_vanished_pages() {
         .unwrap());
 
     let bookmarks = store.page_bookmarks("book-1");
-    let by_title: Vec<_> = bookmarks
+    let mut by_title: Vec<_> = bookmarks
         .iter()
         .map(|bookmark| (bookmark.title.as_str(), bookmark.page))
         .collect();
-    assert_eq!(by_title, vec![("First", 0), ("Fourth", 2), ("Third", 1)]);
+    by_title.sort_unstable();
+    // The bookmark whose file is gone stays, untouched, at its old index.
+    assert_eq!(
+        by_title,
+        vec![("First", 0), ("Fourth", 2), ("Second", 1), ("Third", 1)]
+    );
+    let second_after = bookmarks
+        .iter()
+        .find(|bookmark| bookmark.title == "Second")
+        .unwrap();
+    assert_eq!(second_after, &second_before);
+}
+
+/// The scenario 8c69c51 fixed by deleting the bookmark: a folder with
+/// bookmarks on pages 2 and 4 loses page 2's file. The bookmark now stays, and
+/// the page that slid into its old index must still not read as bookmarked.
+#[test]
+fn a_vanished_page_keeps_its_bookmark_without_starring_the_page_in_its_old_slot() {
+    use super::PageBookmarkChange;
+    let mut store = test_store("page-bookmark-vanished-page");
+    store
+        .upsert_book_record(BookRecordInput {
+            book_id: "book-1",
+            title: "Book One",
+            last_page: 0,
+            last_page_name: Some("001.jpg"),
+            total_pages: 4,
+            path: Path::new("C:/books/book-1"),
+            reading_direction: ReadingDirection::LeftToRight,
+            fit_mode: FitMode::FitPage,
+            manual_zoom: None,
+            view_mode: None,
+            strip_offset_frac: None,
+            smart_spread_phase: 0,
+        })
+        .unwrap();
+    let path = Path::new("C:/books/book-1");
+    let toggle = |store: &mut StateStore, page: usize, name: &str| {
+        store
+            .toggle_page_bookmark("book-1", path, page, name, Some(name.to_owned()))
+            .unwrap()
+    };
+    let names = |store: &StateStore| {
+        let mut names: Vec<_> = store
+            .page_bookmarks("book-1")
+            .into_iter()
+            .map(|bookmark| (bookmark.page_name.unwrap(), bookmark.page))
+            .collect();
+        names.sort_unstable();
+        names
+    };
+    assert_eq!(toggle(&mut store, 1, "002.jpg"), PageBookmarkChange::Added);
+    assert_eq!(toggle(&mut store, 3, "004.jpg"), PageBookmarkChange::Added);
+    let missing_before = store
+        .page_bookmarks("book-1")
+        .into_iter()
+        .find(|bookmark| bookmark.page_name.as_deref() == Some("002.jpg"))
+        .unwrap();
+
+    // 002.jpg is deleted: 003.jpg slides into index 1, 004.jpg into 2.
+    let without_002 = |name: &str| match name {
+        "001.jpg" => Some(0),
+        "003.jpg" => Some(1),
+        "004.jpg" => Some(2),
+        _ => None,
+    };
+    assert!(store
+        .remap_page_bookmarks("book-1", path, without_002)
+        .unwrap());
+    assert_eq!(
+        names(&store),
+        vec![("002.jpg".to_owned(), 1), ("004.jpg".to_owned(), 2)]
+    );
+    let missing = store
+        .page_bookmarks("book-1")
+        .into_iter()
+        .find(|bookmark| bookmark.page_name.as_deref() == Some("002.jpg"))
+        .unwrap();
+    assert_eq!(
+        missing, missing_before,
+        "the missing bookmark is not rewritten"
+    );
+
+    // The page now at index 1 is not starred; page 4's bookmark followed it.
+    assert!(!store.cached_page_is_bookmarked("book-1", path, 1, Some("003.jpg")));
+    assert!(!store.has_page_bookmark("book-1", path, 1, Some("003.jpg")));
+    assert!(store.cached_page_is_bookmarked("book-1", path, 2, Some("004.jpg")));
+    assert!(!store.cached_page_is_bookmarked("book-1", path, 3, None));
+
+    // Toggling the star there adds a bookmark for 003.jpg and leaves the
+    // missing one alone; toggling it off removes only the new one.
+    assert_eq!(toggle(&mut store, 1, "003.jpg"), PageBookmarkChange::Added);
+    assert!(store.cached_page_is_bookmarked("book-1", path, 1, Some("003.jpg")));
+    assert_eq!(
+        names(&store),
+        vec![
+            ("002.jpg".to_owned(), 1),
+            ("003.jpg".to_owned(), 1),
+            ("004.jpg".to_owned(), 2)
+        ]
+    );
+    assert_eq!(
+        toggle(&mut store, 1, "003.jpg"),
+        PageBookmarkChange::Removed
+    );
+    assert_eq!(
+        names(&store),
+        vec![("002.jpg".to_owned(), 1), ("004.jpg".to_owned(), 2)]
+    );
+
+    // Refreshing the same snapshot again changes nothing.
+    assert!(!store
+        .remap_page_bookmarks("book-1", path, without_002)
+        .unwrap());
+
+    // When the file comes back, the bookmark resolves again.
+    let restored = |name: &str| match name {
+        "001.jpg" => Some(0),
+        "002.jpg" => Some(1),
+        "003.jpg" => Some(2),
+        "004.jpg" => Some(3),
+        _ => None,
+    };
+    assert!(store
+        .remap_page_bookmarks("book-1", path, restored)
+        .unwrap());
+    assert_eq!(
+        names(&store),
+        vec![("002.jpg".to_owned(), 1), ("004.jpg".to_owned(), 3)]
+    );
+    assert!(store.cached_page_is_bookmarked("book-1", path, 1, Some("002.jpg")));
+}
+
+#[test]
+fn removing_a_listed_bookmark_leaves_others_at_the_same_index() {
+    let mut store = test_store("page-bookmark-remove-row");
+    store
+        .upsert_book_record(BookRecordInput {
+            book_id: "book-1",
+            title: "Book One",
+            last_page: 0,
+            last_page_name: None,
+            total_pages: 4,
+            path: Path::new("C:/books/book-1"),
+            reading_direction: ReadingDirection::LeftToRight,
+            fit_mode: FitMode::FitPage,
+            manual_zoom: None,
+            view_mode: None,
+            strip_offset_frac: None,
+            smart_spread_phase: 0,
+        })
+        .unwrap();
+    let path = Path::new("C:/books/book-1");
+    // A missing page's bookmark, a live one and a legacy one, all at index 1.
+    store
+        .upsert_page_bookmark("book-1", path, 1, "Missing", Some("002.jpg".into()))
+        .unwrap();
+    store
+        .upsert_page_bookmark("book-1", path, 1, "Live", Some("003.jpg".into()))
+        .unwrap();
+    store
+        .upsert_page_bookmark("book-1", path, 1, "Legacy", None)
+        .unwrap();
+    let titles = |store: &StateStore| {
+        let mut titles: Vec<_> = store
+            .page_bookmarks("book-1")
+            .into_iter()
+            .map(|bookmark| bookmark.title)
+            .collect();
+        titles.sort_unstable();
+        titles
+    };
+    assert_eq!(titles(&store), vec!["Legacy", "Live", "Missing"]);
+
+    assert!(store
+        .remove_page_bookmark("book-1", path, 1, Some("002.jpg"))
+        .unwrap());
+    assert_eq!(titles(&store), vec!["Legacy", "Live"]);
+    assert!(store.remove_page_bookmark("book-1", path, 1, None).unwrap());
+    assert_eq!(titles(&store), vec!["Live"]);
 }
 
 #[test]
@@ -336,14 +520,21 @@ fn remap_page_bookmarks_leaves_other_source_paths_alone() {
         .upsert_page_bookmark("book-1", other, 2, "Elsewhere", Some("003.jpg".into()))
         .unwrap();
 
-    store
-        .remap_page_bookmarks("book-1", refreshed, |_| None)
-        .unwrap();
+    // 001.jpg and 002.jpg are gone from the refreshed folder only.
+    assert!(store
+        .remap_page_bookmarks("book-1", refreshed, |page_name| {
+            (page_name == "003.jpg").then_some(0)
+        })
+        .unwrap());
 
-    let remaining: Vec<_> = store
+    let mut remaining: Vec<_> = store
         .page_bookmarks("book-1")
         .iter()
-        .map(|bookmark| bookmark.title.clone())
+        .map(|bookmark| (bookmark.title.clone(), bookmark.page))
         .collect();
-    assert_eq!(remaining, vec!["Elsewhere".to_owned()]);
+    remaining.sort_unstable();
+    assert_eq!(
+        remaining,
+        vec![("Elsewhere".to_owned(), 2), ("Here".to_owned(), 0)]
+    );
 }

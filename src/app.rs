@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use ui::{BookmarkFilter, BookmarkRowsCache, BookmarkThumbnails};
+use ui::{
+    BookmarkFilter, BookmarkRowsCache, BookmarkThumbnails, MissingBookmarkPages, SnapshotPageNames,
+};
 
 mod about;
 mod adjacent_seed;
@@ -319,6 +321,11 @@ pub struct SuiSuiViewApp {
     /// Bookmark paths (`known_path`) a jump found missing on disk this run, so
     /// the list can mark them without checking files itself. Never saved.
     missing_bookmark_files: HashSet<String>,
+    /// Bookmarked pages a jump found missing from their book this run, so
+    /// the list can mark them while another book is open. Never saved.
+    missing_bookmark_pages: MissingBookmarkPages,
+    /// The open book's page names, for the list's missing-page marks.
+    bookmark_snapshot_pages: SnapshotPageNames,
     /// A request for the next session, consumed when that book installs.
     pending_bookmark_jump: Option<PendingBookmarkJump>,
 }
@@ -470,6 +477,8 @@ impl SuiSuiViewApp {
             bookmark_delete_dialog: None,
             bookmark_rows: BookmarkRowsCache::default(),
             missing_bookmark_files: HashSet::new(),
+            missing_bookmark_pages: MissingBookmarkPages::default(),
+            bookmark_snapshot_pages: SnapshotPageNames::default(),
             pending_bookmark_jump: None,
         };
         if let Some((origin, started_at)) = startup_open_trace {

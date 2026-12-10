@@ -1,4 +1,5 @@
 use super::super::SuiSuiViewApp;
+use super::bookmark_missing::{page_missing_message, MissingNote};
 use super::bookmark_rows::{BookmarkFilter, BookmarkRow};
 use super::bookmark_text::{allocate_bookmark_title, paint_bookmark_title};
 use super::bookmark_thumbnails::{thumbnail_tint_for_state, BookmarkThumbnailState};
@@ -150,8 +151,21 @@ impl SuiSuiViewApp {
         let Some(source_path) = self.current_bookmark_source_path() else {
             return false;
         };
-        self.store
-            .cached_page_is_bookmarked(book_id, &source_path, self.session.current_page)
+        self.store.cached_page_is_bookmarked(
+            book_id,
+            &source_path,
+            self.session.current_page,
+            self.current_page_name(),
+        )
+    }
+
+    /// The current page's name in the open snapshot: what bookmarks match
+    /// by, so one whose file is gone never matches the page now at its index.
+    fn current_page_name(&self) -> Option<&str> {
+        self.session
+            .source
+            .as_ref()
+            .and_then(|source| source.page_name(self.session.current_page))
     }
 
     pub(in crate::app) fn toggle_current_page_bookmark(&mut self) {
@@ -519,21 +533,11 @@ impl SuiSuiViewApp {
                     .as_deref()
                     .is_some_and(|row_path| row_path == path.to_string_lossy().as_ref())
             });
-        let current = current_book && row.bookmark.page == self.session.current_page;
-        // Marked only after a jump found the file gone; the list itself never
-        // checks files on the UI thread.
-        let missing_note = row
-            .known_path
-            .as_deref()
-            .filter(|path| self.missing_bookmark_files.contains(*path))
-            .map(|path| {
-                let name = std::path::Path::new(path).file_name().map_or_else(
-                    || path.to_owned(),
-                    |name| name.to_string_lossy().into_owned(),
-                );
-                self.i18n()
-                    .with_vars("bookmark.file_missing", &[("name", name)])
-            });
+        let current = current_book
+            && row
+                .bookmark
+                .marks_page(self.session.current_page, self.current_page_name());
+        let missing_note = self.bookmark_missing_note(&row, current_book);
         let frame = Frame::new()
             .fill(if current {
                 Color32::from_rgb(31, 35, 39)
@@ -558,7 +562,7 @@ impl SuiSuiViewApp {
 
                 let title_width = (ui.available_width() - ROW_ACTION_WIDTH).max(48.0);
                 let title_response =
-                    allocate_bookmark_title(ui, &row, title_width, missing_note.as_deref());
+                    allocate_bookmark_title(ui, &row, title_width, missing_note.as_ref());
                 title_rect = title_response.rect;
                 if title_response.clicked() {
                     jump_to_page = true;
@@ -581,12 +585,17 @@ impl SuiSuiViewApp {
         });
         let mut jump_rect = frame_response.response.rect;
         jump_rect.set_right((jump_rect.right() - 62.0).max(jump_rect.left()));
+        // Two bookmarks can share an index (one of them on a missing page), so
+        // the row's identity includes its path and page name.
+        let row_id = ui.make_persistent_id((
+            "bookmark_row",
+            &row.book_id,
+            row.known_path.as_deref(),
+            row.bookmark.page,
+            row.bookmark.page_name.as_deref(),
+        ));
         let row_response = ui
-            .interact(
-                jump_rect,
-                ui.make_persistent_id(("bookmark_row", &row.book_id, row.bookmark.page)),
-                Sense::click(),
-            )
+            .interact(jump_rect, row_id, Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if row_response.hovered() {
             let painter = ui.painter_at(frame_response.response.rect);
@@ -602,7 +611,7 @@ impl SuiSuiViewApp {
                 StrokeKind::Inside,
             );
         }
-        paint_bookmark_title(ui, title_rect, &row, missing_note.is_some());
+        paint_bookmark_title(ui, title_rect, &row, missing_note.as_ref());
         if row_response.clicked() {
             jump_to_page = true;
         }
@@ -614,6 +623,7 @@ impl SuiSuiViewApp {
                     &row.book_id,
                     std::path::Path::new(path),
                     row.bookmark.page,
+                    row.bookmark.page_name.as_deref(),
                 ) {
                     self.notify_state_save_failed(&error);
                     return;
@@ -720,6 +730,30 @@ impl SuiSuiViewApp {
         );
     }
 
+    /// Why `row` cannot be opened, if the app already knows: a failed jump
+    /// found its book's file gone, or its page is not in the open book's
+    /// snapshot (for another book: a failed jump found it missing). The list
+    /// never checks files on the UI thread.
+    fn bookmark_missing_note(
+        &mut self,
+        row: &BookmarkRow,
+        current_book: bool,
+    ) -> Option<MissingNote> {
+        let i18n = self.i18n();
+        let path = row.known_path.as_deref()?;
+        if self.missing_bookmark_files.contains(path) {
+            return Some(MissingNote::file(i18n, path));
+        }
+        let page_name = row.bookmark.page_name.as_deref()?;
+        let missing = if current_book {
+            let source = self.session.source.as_ref()?;
+            !self.bookmark_snapshot_pages.contains(source, page_name)
+        } else {
+            self.missing_bookmark_pages.contains(path, page_name)
+        };
+        missing.then(|| MissingNote::page(i18n, page_name))
+    }
+
     fn bookmark_thumbnail_state(
         &mut self,
         row: &BookmarkRow,
@@ -747,16 +781,26 @@ impl SuiSuiViewApp {
                 .is_some_and(|row_path| row_path == path.to_string_lossy().as_ref())
         });
         if self.session.book_id.as_deref() == Some(row.book_id.as_str()) && current_bookmark_path {
-            let target = self
-                .session
-                .source
-                .as_ref()
-                .and_then(|source| {
-                    row.bookmark.page_name.as_deref().and_then(|page_name| {
-                        super::super::opening::page_index_for_name(source.as_ref(), page_name)
-                    })
-                })
-                .unwrap_or(row.bookmark.page);
+            // A named bookmark goes to its own page or nowhere: its index is
+            // stale when that page's file is gone.
+            let target = match row.bookmark.page_name.as_deref() {
+                Some(page_name) => self.session.source.as_ref().and_then(|source| {
+                    super::super::opening::page_index_for_name(source.as_ref(), page_name)
+                }),
+                None => Some(row.bookmark.page),
+            };
+            let Some(target) = target else {
+                // Say so and stay on the current page. The popover closes so
+                // the message is not drawn under it; the row stays in the
+                // list, muted, for the reader to delete.
+                let page_name = row.bookmark.page_name.unwrap_or_default();
+                self.notify(page_missing_message(self.i18n(), &page_name));
+                if let Some(path) = row.known_path {
+                    self.missing_bookmark_pages.insert(path, page_name);
+                }
+                self.close_bookmark_popover();
+                return;
+            };
             let direction = if target >= self.session.current_page {
                 super::super::NavigationDirection::Forward
             } else {

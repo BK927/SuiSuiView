@@ -1,8 +1,8 @@
 use super::{
-    followup_seed_matches_installed_page, open_seed_target_long_edge, page_index_for_name,
-    pending_bookmark_page, rebase_archive_page_bookmarks_on_open, remap_page_bookmarks_on_open,
-    resolve_open_view, selected_open_page, startup_seed_target_long_edge, OpenOrigin,
-    OpenViewFallback, ViewMode,
+    bookmark_page_missing_on_open, followup_seed_matches_installed_page,
+    open_seed_target_long_edge, page_index_for_name, pending_bookmark_page,
+    rebase_archive_page_bookmarks_on_open, remap_page_bookmarks_on_open, resolve_open_view,
+    selected_open_page, startup_seed_target_long_edge, OpenOrigin, OpenViewFallback, ViewMode,
 };
 use crate::app::PendingBookmarkJump;
 use crate::core::source::{BookSource, SourceError};
@@ -252,6 +252,51 @@ fn manual_bookmark_jump_does_not_apply_a_stale_number_to_another_identity() {
     };
 
     assert_eq!(pending_bookmark_page(&edited, &pending), None);
+}
+
+#[test]
+fn manual_bookmark_jump_to_a_vanished_page_never_lands_on_its_old_index() {
+    // Same identity (a refreshed snapshot keeps it): 002.jpg is gone and
+    // 003.jpg now sits at its old index 1.
+    let refreshed = TestSource::with_names(vec!["001.jpg", "003.jpg", "004.jpg"]);
+    let pending = PendingBookmarkJump {
+        book_id: refreshed.book_id().to_owned(),
+        path: PathBuf::from("C:/books/folder"),
+        page: 1,
+        page_name: Some("002.jpg".to_owned()),
+    };
+
+    assert_eq!(pending_bookmark_page(&refreshed, &pending), None);
+    assert_eq!(
+        bookmark_page_missing_on_open(&refreshed, Some(&pending), Path::new("C:/books/folder")),
+        Some("002.jpg")
+    );
+    // Only for the jump's own book, and only when the page is really gone.
+    assert_eq!(
+        bookmark_page_missing_on_open(&refreshed, Some(&pending), Path::new("C:/books/other")),
+        None
+    );
+    let present = PendingBookmarkJump {
+        page_name: Some("003.jpg".to_owned()),
+        ..pending
+    };
+    assert_eq!(
+        bookmark_page_missing_on_open(&refreshed, Some(&present), Path::new("C:/books/folder")),
+        None
+    );
+    assert_eq!(pending_bookmark_page(&refreshed, &present), Some(1));
+    let legacy = PendingBookmarkJump {
+        page_name: None,
+        ..present
+    };
+    assert_eq!(
+        bookmark_page_missing_on_open(&refreshed, Some(&legacy), Path::new("C:/books/folder")),
+        None
+    );
+    assert_eq!(
+        bookmark_page_missing_on_open(&refreshed, None, Path::new("C:/books/folder")),
+        None
+    );
 }
 
 #[test]

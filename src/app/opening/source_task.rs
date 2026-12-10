@@ -55,6 +55,9 @@ pub(in crate::app) struct SourceTaskOutput {
     failure_action: OpenFailureAction,
     /// A bookmark jump found its file gone; the list marks the bookmark.
     missing_bookmark_file: Option<PathBuf>,
+    /// A bookmark jump found its book but not its page (bookmark path, page
+    /// name); the list marks the bookmark and the current book stays.
+    missing_bookmark_page: Option<(String, String)>,
 }
 
 impl SuiSuiViewApp {
@@ -111,8 +114,9 @@ impl SuiSuiViewApp {
             .then(|| path.clone());
             if let Some(missing) = missing_bookmark_file {
                 let result = Err(bookmark_file_missing_message(i18n, &missing));
-                return SourceTaskOutput { generation, result, failure_action, missing_bookmark_file: Some(missing) };
+                return SourceTaskOutput { generation, result, failure_action, missing_bookmark_file: Some(missing), missing_bookmark_page: None };
             }
+            let mut missing_bookmark_page = None;
             let result = (|| {
                 let _stall_scope = crate::core::stall_trace::scope(crate::core::stall_trace::Stage::OpenPath);
                 let origin_path = path.clone();
@@ -151,6 +155,13 @@ impl SuiSuiViewApp {
                         }
                     }
                     if cancellation.cancelled() { return Ok(None); }
+                    // A bookmark whose page file is gone has nowhere to go:
+                    // say so and keep the current book, rather than open this
+                    // one somewhere the reader did not ask for.
+                    if let Some(page_name) = result.as_ref().ok().and_then(|prepared| bookmark_page_missing_on_open(prepared.source.as_ref(), pending_jump.as_ref(), &path)) {
+                        missing_bookmark_page = Some((path.to_string_lossy().into_owned(), page_name.to_owned()));
+                        return Err(crate::app::ui::page_missing_message(i18n, page_name));
+                    }
                     let seeded_page = result.as_ref().ok().and_then(|prepared| {
                         let (decode, seed_target_view) = seed_plan.resolve(&settings, prepared.speculative_reading_position.as_ref(), view_fallback);
                         let pending_page = pending_jump.as_ref().and_then(|pending| pending_bookmark_page(prepared.source.as_ref(), pending));
@@ -165,7 +176,7 @@ impl SuiSuiViewApp {
                 }
                 unreachable!("the last attempt always returns its loader result")
             })();
-            SourceTaskOutput { generation, result, failure_action, missing_bookmark_file: None }
+            SourceTaskOutput { generation, result, failure_action, missing_bookmark_file: None, missing_bookmark_page }
         });
     }
 
@@ -173,18 +184,22 @@ impl SuiSuiViewApp {
         let Some(result) = self.source_task.poll() else {
             return;
         };
-        let (result, failure_action, missing_bookmark_file) = match result {
+        let (result, failure_action, missing_bookmark_file, missing_bookmark_page) = match result {
             Ok(output) if output.generation == self.loader_generation => (
                 output.result,
                 output.failure_action,
                 output.missing_bookmark_file,
+                output.missing_bookmark_page,
             ),
             Ok(_) => return,
-            Err(error) => (Err(error), self.source_task_failure_action, None),
+            Err(error) => (Err(error), self.source_task_failure_action, None, None),
         };
         if let Some(path) = missing_bookmark_file {
             self.missing_bookmark_files
                 .insert(path.to_string_lossy().into_owned());
+        }
+        if let Some((path, page_name)) = missing_bookmark_page {
+            self.missing_bookmark_pages.insert(path, page_name);
         }
         match result {
             Ok(Some(event)) => {

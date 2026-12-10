@@ -100,10 +100,10 @@ fn page_bookmarks_add_and_remove() {
     assert_eq!(bookmarks[1].source_path, "C:/books/book-1");
 
     store
-        .remove_page_bookmark("book-1", source_path, 4)
+        .remove_page_bookmark("book-1", source_path, 4, Some("page-005.jpg"))
         .unwrap();
-    assert!(!store.has_page_bookmark("book-1", source_path, 4));
-    assert!(store.has_page_bookmark("book-1", source_path, 1));
+    assert!(!store.has_page_bookmark("book-1", source_path, 4, Some("page-005.jpg")));
+    assert!(store.has_page_bookmark("book-1", source_path, 1, Some("page-002.jpg")));
 
     assert_eq!(
         store.clear_page_bookmarks("book-1", source_path).unwrap(),
@@ -145,15 +145,17 @@ fn page_bookmarks_are_scoped_by_source_path() {
         .upsert_page_bookmark("book-1", second, 4, "Second", Some("004.jpg".to_owned()))
         .unwrap();
 
-    assert!(store.has_page_bookmark("book-1", first, 4));
-    assert!(store.has_page_bookmark("book-1", second, 4));
+    assert!(store.has_page_bookmark("book-1", first, 4, Some("004.jpg")));
+    assert!(store.has_page_bookmark("book-1", second, 4, Some("004.jpg")));
     assert_eq!(store.page_bookmark_entries("book-1", first).len(), 1);
     assert_eq!(store.page_bookmark_entries("book-1", second).len(), 1);
 
-    store.remove_page_bookmark("book-1", first, 4).unwrap();
+    store
+        .remove_page_bookmark("book-1", first, 4, Some("004.jpg"))
+        .unwrap();
 
-    assert!(!store.has_page_bookmark("book-1", first, 4));
-    assert!(store.has_page_bookmark("book-1", second, 4));
+    assert!(!store.has_page_bookmark("book-1", first, 4, Some("004.jpg")));
+    assert!(store.has_page_bookmark("book-1", second, 4, Some("004.jpg")));
 }
 
 #[test]
@@ -360,13 +362,23 @@ fn cached_book_records_still_reflect_writes_and_deletions() {
         2,
         "a book written after the scan must still show up"
     );
-    assert!(store.has_page_bookmark("book-2", Path::new("C:/books/book-2.cbz"), 7));
+    assert!(store.has_page_bookmark("book-2", Path::new("C:/books/book-2.cbz"), 7, None));
 
     store
-        .remove_page_bookmark("book-1", Path::new("C:/books/book-1.zip"), 0)
+        .remove_page_bookmark(
+            "book-1",
+            Path::new("C:/books/book-1.zip"),
+            0,
+            Some("cover.png"),
+        )
         .unwrap();
     assert_eq!(store.all_page_bookmarks().len(), 1);
-    assert!(!store.has_page_bookmark("book-1", Path::new("C:/books/book-1.zip"), 0));
+    assert!(!store.has_page_bookmark(
+        "book-1",
+        Path::new("C:/books/book-1.zip"),
+        0,
+        Some("cover.png")
+    ));
 
     // The cache is not a substitute for the file: a fresh store sees the same.
     let reopened = store_at(&base);
@@ -754,8 +766,9 @@ fn current_page_star_uses_opened_snapshot_without_database_reads() {
         [],
     )
     .unwrap();
-    assert!(store.cached_page_is_bookmarked("book-1", Path::new("book.zip"), 0));
-    assert!(!store.cached_page_is_bookmarked("book-1", Path::new("book.zip"), 1));
+    // A legacy bookmark (no page name) still matches by index.
+    assert!(store.cached_page_is_bookmarked("book-1", Path::new("book.zip"), 0, Some("001.jpg")));
+    assert!(!store.cached_page_is_bookmarked("book-1", Path::new("book.zip"), 1, Some("002.jpg")));
     assert!(store
         .try_page_bookmark_entries("book-1", Path::new("book.zip"))
         .unwrap()

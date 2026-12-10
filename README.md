@@ -531,11 +531,19 @@ Two things are remembered per book:
   so reopening a book returns to where you left off. It can be disabled in
   settings.
 - Manual page bookmarks are toggled explicitly and listed in the bookmark
-  popover.
+  popover. A bookmark remembers its page by file name, so adding or deleting
+  other files in the folder or archive does not move it to another page.
 
 For ZIP, CBZ, 7Z, CB7, RAR and CBR files, the per-book key is based on archive contents, not the
 archive path, so moving or renaming the same archive keeps your place and its
 bookmarks.
+
+If a bookmarked page's file, or the whole book, is deleted, the bookmark is
+kept as it was. Opening it says which file no longer exists instead of going
+somewhere else, and the bookmark list then dims it with "Page missing" or
+"File missing"; bookmarks of the open book whose page is gone are dimmed right
+away. No other page shows its star. Delete it from the list when you no longer
+need it; if the file comes back, the bookmark works again.
 
 - `B`: toggle a bookmark for the current page.
 - `Ctrl+B`: open the bookmark popover.

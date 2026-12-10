@@ -218,15 +218,19 @@ impl SuiSuiViewApp {
         // Saved bookmarks are stored by page index, so the snapshot's new ordering
         // has to be written back or every bookmark past a removed file points one
         // image off. `page_name` is the identity to re-resolve them by; a name that
-        // no longer exists means the file itself is gone. They are scoped by the
-        // book's bookmark path: the folder, or for a single image the image it
-        // was opened from. That key stays even when the opened image is the
-        // file that went (owner decision): a jump to its bookmarks from
-        // another book says the file is missing instead of following a
-        // silently rewritten key.
+        // no longer exists means the file itself is gone, and that bookmark stays
+        // as it is (owner decision): the list shows it as missing, and since
+        // every page match goes by name it cannot mark the page now at its old
+        // index. They are scoped by the book's bookmark path: the folder, or
+        // for a single image the image it was opened from. That key stays
+        // even when the opened image is the file that went (owner decision):
+        // a jump to its bookmarks from another book says the file is missing
+        // instead of following a silently rewritten key.
         let bookmark_path = self
             .current_bookmark_path(old_source.as_ref())
             .to_path_buf();
+        self.missing_bookmark_pages
+            .forget_found(&bookmark_path.to_string_lossy(), new_source.as_ref());
         if let Some(book_id) = self.session.book_id.clone() {
             match self
                 .store
