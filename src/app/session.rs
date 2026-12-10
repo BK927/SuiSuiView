@@ -1,9 +1,19 @@
 //! State whose lifetime is one open book.
 //!
 //! Everything in [`ReaderSession`] belongs to the book on screen: its source,
-//! position, decoded pages and textures, and what is known about its pages.
-//! `SuiSuiViewApp` keeps app-lifetime state (settings, renderer, worker,
-//! windows) and the few values that cross a book switch on purpose.
+//! position, decoded pages and textures, what is known about its pages, its
+//! page turns and the prompts bound to it. Installing a book builds a new
+//! session and closing one replaces it with an empty session, so nothing from
+//! the previous book survives a switch by accident. The few values that cross
+//! on purpose are handed over in [`ReaderSession::successor`]; state that
+//! outlives books (settings, renderer, worker, windows, the open pipeline,
+//! sibling-turn reservations, adjacent-book seeds and worker reply
+//! generations) stays on `SuiSuiViewApp`.
+//!
+//! "No book" is an empty session rather than `Option<ReaderSession>`: paint,
+//! menus and the title run every frame with or without a book and already
+//! branch on `source`, and the empty session still carries the display target
+//! the next open plans its first-page seed for.
 
 use super::upscale_probe::PageProbeResult;
 use super::{
@@ -173,4 +183,54 @@ impl ReaderSession {
             refresh_inflight: None,
         }
     }
+
+    /// The session that replaces this one: `Some` when a book is installed,
+    /// `None` when the current one closes. Everything starts fresh except what
+    /// is handed over here.
+    pub(in crate::app) fn successor(
+        &mut self,
+        settings: &AppSettings,
+        next: Option<OpenedBook>,
+    ) -> Self {
+        let Some(book) = next else {
+            // The next open plans its first-page seed decode at the last
+            // display target (`start_source_task`), so a close keeps it.
+            return Self::closed(settings, self.target_long_edge);
+        };
+        Self {
+            book_id: Some(book.source.book_id().to_owned()),
+            source: Some(book.source),
+            open_origin: Some(book.origin),
+            opened_path: Some(book.opened_path),
+            current_page: book.current_page,
+            manual_zoom: book.manual_zoom,
+            smart_spread_phase: book.smart_spread_phase,
+            last_nav_direction: book.last_nav_direction,
+            strip_anchor: book.strip_anchor,
+            // In strip mode the worker's visible-page hint is this window's
+            // length (`visible_page_count`). The new book's first strip frame
+            // lays out its own window; until then the outgoing one stands in,
+            // as it always has, so a strip-to-strip switch loads the new book
+            // with the same hint.
+            strip_visible_indices: std::mem::take(&mut self.strip_visible_indices),
+            ..Self::closed(settings, book.target_long_edge)
+        }
+    }
 }
+
+/// A book being installed, as `install_source` resolved it.
+pub(in crate::app) struct OpenedBook {
+    pub(in crate::app) source: SharedSource,
+    pub(in crate::app) origin: OpenOrigin,
+    pub(in crate::app) opened_path: PathBuf,
+    pub(in crate::app) current_page: usize,
+    pub(in crate::app) manual_zoom: f32,
+    pub(in crate::app) smart_spread_phase: u8,
+    pub(in crate::app) last_nav_direction: NavigationDirection,
+    /// The seeded first page's target, or the preview target without a seed.
+    pub(in crate::app) target_long_edge: u32,
+    pub(in crate::app) strip_anchor: Option<StripAnchor>,
+}
+
+#[cfg(test)]
+mod tests;

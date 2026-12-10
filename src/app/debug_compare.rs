@@ -109,6 +109,11 @@ impl SuiSuiViewApp {
             })
             .unwrap_or_default();
         for event in events {
+            // A reply for a book that is no longer open was requested by an
+            // earlier session; this session's in-flight set never held it.
+            if self.session.book_id.as_deref() != Some(event.book_id.as_str()) {
+                continue;
+            }
             let Some(page_id) = self
                 .session
                 .source
@@ -124,9 +129,7 @@ impl SuiSuiViewApp {
             };
             self.session.debug_compare_inflight.remove(&key);
 
-            if self.session.book_id.as_deref() != Some(event.book_id.as_str())
-                || !self.is_relevant_debug_compare_key(key)
-            {
+            if !self.is_relevant_debug_compare_key(key) {
                 continue;
             }
 

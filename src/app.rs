@@ -192,11 +192,16 @@ pub struct SuiSuiViewApp {
     about_section: about::AboutSection,
     image_info: ImageInfoState,
     worker: PageWorker,
+    // The open pipeline outlives sessions: a request starts while the current
+    // book is still shown and ends by installing the next one.
     loader_tx: Sender<LoaderEvent>,
     loader_rx: Receiver<LoaderEvent>,
     loader_pending: bool,
     refresh_tx: Sender<RefreshOutcome>,
     refresh_rx: Receiver<RefreshOutcome>,
+    // First pages of the books beside the current one, prepared ahead so a
+    // sibling turn can install without a cold decode. They serve the switch
+    // itself, so they live outside the session.
     adjacent_seed_tx: Sender<AdjacentSeedEvent>,
     adjacent_seed_rx: Receiver<AdjacentSeedEvent>,
     adjacent_seed_generation: u64,
@@ -205,7 +210,13 @@ pub struct SuiSuiViewApp {
     pending_adjacent_seed_prefetch_at: Option<Instant>,
     ipc_listener: Option<crate::single_instance::IpcListener>,
     loader_generation: u64,
+    /// Everything that belongs to the open book; replaced as a whole by
+    /// `replace_session` when a book is installed or closed.
     session: session::ReaderSession,
+    // The reader's layout choice outlives books: an open resolves it from the
+    // book's record, a book without one keeps the view mode, a sibling open
+    // inherits all three through `OpenViewFallback`, and they stay settable
+    // while no book is open.
     view_mode: ViewMode,
     reading_direction: ReadingDirection,
     fit_mode: FitMode,
@@ -224,9 +235,13 @@ pub struct SuiSuiViewApp {
     debug_compare: DebugCompareState,
     debug_compare_worker: Option<DebugCompareWorker>,
     upscale_probe_worker: Option<upscale_probe::UpscaleProbeWorker>,
+    /// Reply generations of the probe and strip-prescan workers; they rise
+    /// across sessions (see `replace_session`).
     upscale_probe_generation: u64,
     strip_dim_scan_generation: u64,
     strip_dim_scan: Option<StripDimScanWorker>,
+    /// Direction of the last strip scroll. Input continuity like the wheel
+    /// accumulator: no book switch has ever reset it.
     strip_last_scroll_dir: NavigationDirection,
     bookmark_thumbnails: Option<BookmarkThumbnails>,
     gpu_effects_available: bool,
@@ -235,6 +250,8 @@ pub struct SuiSuiViewApp {
     /// paint callbacks. Inert (and never compiled) unless Glow is the runtime
     /// renderer and a kernel filter is routed; latches `failed` on broken drivers.
     glow_scale: Arc<Mutex<GlowScaleState>>,
+    // Sibling-book turns span the switches they cause: a turn reserved while
+    // one book opens is driven after the next is installed.
     /// The one sibling-book turn that has been committed but not started yet.
     /// Unlike `queued_sibling_book_turns` a key release never takes it back --
     /// see `reserve_sibling_book_turn`.
@@ -245,6 +262,8 @@ pub struct SuiSuiViewApp {
     sibling_book_visual_hold_until: Option<Instant>,
     source_task: background_job::BackgroundJob<opening::SourceTaskOutput>,
     source_task_failure_action: opening::OpenFailureAction,
+    /// Crosses a switch on purpose: the GPU cleanup it schedules also frees
+    /// the outgoing book's large source textures in the renderer's pools.
     pending_original_inspection_cache_cleanup_at: Option<Instant>,
     pending_gpu_original_inspection_cleanup: bool,
     fullscreen: bool,
@@ -274,6 +293,7 @@ pub struct SuiSuiViewApp {
     bookmark_search: String,
     bookmark_delete_dialog: Option<BookmarkDeleteDialog>,
     bookmark_rows: BookmarkRowsCache,
+    /// A request for the next session, consumed when that book installs.
     pending_bookmark_jump: Option<PendingBookmarkJump>,
 }
 
@@ -621,10 +641,6 @@ impl SuiSuiViewApp {
         }
     }
 
-    fn clear_debug_compare_requests(&mut self) {
-        self.session.debug_compare_inflight.clear();
-    }
-
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped_files = ctx.input(|input| input.raw.dropped_files.clone());
         for dropped in dropped_files {
@@ -652,53 +668,39 @@ impl SuiSuiViewApp {
         self.session.strip_dims_revision = self.session.strip_dims_revision.wrapping_add(1);
     }
 
+    /// Replace the open book's session: `Some` installs a book, `None` closes
+    /// it. The outgoing session drops with everything it held for its book;
+    /// `ReaderSession::successor` is where the little that crosses is handed on.
+    fn replace_session(&mut self, next: Option<session::OpenedBook>) {
+        // Probe results and strip dimension hints come back tagged with the
+        // generation they were requested under. The counters stay on the app so
+        // they keep rising across sessions and replies for the outgoing book
+        // are rejected instead of landing in the new one.
+        self.upscale_probe_generation = self.upscale_probe_generation.wrapping_add(1);
+        if let Some(worker) = self.upscale_probe_worker.as_ref() {
+            worker.set_generation(self.upscale_probe_generation);
+        }
+        self.strip_dim_scan_generation = self.strip_dim_scan_generation.wrapping_add(1);
+        if let Some(worker) = self.strip_dim_scan.as_ref() {
+            worker.set_generation(self.strip_dim_scan_generation);
+        }
+        self.session = self.session.successor(&self.settings, next);
+    }
+
     fn clear_local_book_state(&mut self, status: impl Into<String>) {
         self.source_task.cancel();
         self.loader_generation = self.loader_generation.wrapping_add(1);
         self.loader_pending = false;
-        self.session.refresh_inflight = None;
         self.bookmark_rows.clear();
         self.pending_bookmark_jump = None;
-        self.session.source = None;
-        self.session.book_id = None;
-        self.session.open_origin = None;
-        self.session.opened_path = None;
-        self.session.current_page = 0;
-        self.session.smart_spread_phase = 0;
-        self.session.pan = Vec2::ZERO;
-        self.session.manual_zoom = 1.0;
-        self.session.effects = self.settings.view_adjustments.effects(Default::default());
-        self.session.current_view_state = None;
-        self.session.edge_prompt = None;
-        self.session.pending_delete_dialog = None;
-        self.session.deferred_worker_events.clear();
-        self.session.decoded_pages.clear();
-        self.session.decoded_bytes = 0;
-        self.session.page_metrics.clear();
-        self.note_strip_dims_changed();
-        self.session.textures.clear();
-        self.clear_debug_compare_requests();
-        self.clear_upscale_probe_state();
-        self.clear_strip_dim_scan_state();
-        self.session.strip_anchor = None;
-        self.session.strip_visible_indices.clear();
-        self.session.strip_edge_overscroll_px = 0.0;
-        self.session.strip_edge_overscroll_at = None;
-        self.session.strip_scroll_pending_px = 0.0;
-        self.session.strip_flick_pending_px = 0.0;
-        self.session.paged_fit_mode_before_strip = None;
-        self.session.strip_panel_gutters.clear();
+        self.replace_session(None);
         if let Some(thumbnails) = self.bookmark_thumbnails.as_mut() {
             thumbnails.clear();
         }
-        self.session.page_errors.clear();
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         {
-            self.session.page_turn_started_at = None;
             self.open_to_first_visible_trace = None;
         }
-        self.session.transition = None;
-        self.clear_pending_page_turns();
         self.clear_pending_sibling_book_turns();
         self.sibling_book_visual_pending = false;
         self.sibling_book_wgpu_present_wait = None;

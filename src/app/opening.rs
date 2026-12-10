@@ -1,7 +1,8 @@
 use super::{
     adjacent_seed::{prepare_seeded_first_page, SeedTargetView},
     perf,
-    viewer::{StripAnchor, ViewMode, ViewTargetSettle, SPREAD_GAP_POINTS},
+    session::OpenedBook,
+    viewer::{StripAnchor, ViewMode, SPREAD_GAP_POINTS},
     PendingBookmarkJump, SeededPreparedPage, SuiSuiViewApp,
 };
 use crate::core::source::{
@@ -405,10 +406,6 @@ impl SuiSuiViewApp {
         view_fallback: Option<OpenViewFallback>,
         explicit_page: Option<usize>,
     ) {
-        // A confirmation is bound to the source that produced its delete plan.
-        // Installing any new source makes that plan stale, so remove the dialog
-        // before the new book can appear behind it.
-        self.session.pending_delete_dialog = None;
         let book_id = source.book_id().to_owned();
         let page_count = source.page_count();
         let bookmark_path =
@@ -462,8 +459,6 @@ impl SuiSuiViewApp {
         );
         self.reading_direction = resolved_view.reading_direction;
         self.fit_mode = resolved_view.fit_mode;
-        self.session.manual_zoom = resolved_view.manual_zoom;
-        self.session.smart_spread_phase = resolved_view.smart_spread_phase;
         match resolved_view.view_mode {
             // A persisted/inherited mode enters via the open-path helper (fit
             // forcing without the worker/persist side effects of set_view_mode).
@@ -485,7 +480,7 @@ impl SuiSuiViewApp {
             .and_then(|pending| pending_bookmark_page(source.as_ref(), pending));
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         let forced_page = forced_page.or_else(perf::forced_start_page_index);
-        self.session.current_page = selected_open_page(
+        let current_page = selected_open_page(
             source.as_ref(),
             explicit_page,
             forced_page,
@@ -498,22 +493,21 @@ impl SuiSuiViewApp {
         // page, or a forced page overrides the resume position, it would drop the
         // reader deep inside the page they asked for, so those anchor at the top
         // exactly like `strip_jump_to_page` does for an already-open book.
-        if self.view_mode == ViewMode::VerticalStrip {
+        let strip_anchor = if self.view_mode == ViewMode::VerticalStrip {
             let resumed_page =
                 selected_open_page(source.as_ref(), None, None, reading_position.as_ref(), None);
-            let offset_frac = if self.session.current_page == resumed_page {
+            let offset_frac = if current_page == resumed_page {
                 resolved_view.strip_offset_frac.unwrap_or(0.0)
             } else {
                 0.0
             };
-            self.session.strip_anchor =
-                source
-                    .page_id(self.session.current_page)
-                    .map(|page_id| StripAnchor {
-                        page_id,
-                        offset_frac,
-                    });
-        }
+            source.page_id(current_page).map(|page_id| StripAnchor {
+                page_id,
+                offset_frac,
+            })
+        } else {
+            None
+        };
         let clear_pending_bookmark_jump = pending_page.is_some()
             || self
                 .pending_bookmark_jump
@@ -522,41 +516,26 @@ impl SuiSuiViewApp {
         if clear_pending_bookmark_jump {
             self.pending_bookmark_jump = None;
         }
-        self.session.book_id = Some(book_id.clone());
-        self.session.source = Some(source.clone());
-        self.session.open_origin = Some(origin);
-        self.session.opened_path = Some(opened_path);
+        // Everything the previous book cached, prompted or had pending goes
+        // with its session; the new one starts from what was resolved above.
+        self.replace_session(Some(OpenedBook {
+            source: source.clone(),
+            origin,
+            opened_path,
+            current_page,
+            manual_zoom: resolved_view.manual_zoom,
+            smart_spread_phase: resolved_view.smart_spread_phase,
+            last_nav_direction: initial_direction,
+            target_long_edge: seeded_page
+                .as_ref()
+                .map_or(PREVIEW_TARGET_LONG_EDGE, |seed| seed.key.target_long_edge),
+            strip_anchor,
+        }));
         self.sibling_book_visual_pending = true;
         self.sibling_book_wgpu_present_wait = None;
         self.sibling_book_visual_hold_until = None;
-        self.session.pan = Vec2::ZERO;
-        self.session.effects = self.settings.view_adjustments.effects(Default::default());
-        self.session.current_view_state = None;
-        self.session.deferred_worker_events.clear();
-        self.session.decoded_pages.clear();
-        self.session.decoded_bytes = 0;
-        self.session.page_metrics.clear();
-        // PageIds restart at 0 for every book session, so a gutter map kept from
-        // the previous book would answer for this one's pages and land the strip's
-        // panel steps mid-panel. `clear_local_book_state` already does this on
-        // close; opening straight into another book must too.
-        self.session.strip_panel_gutters.clear();
-        self.session.paged_fit_mode_before_strip = None;
-        self.note_strip_dims_changed();
-        self.session.textures.clear();
-        self.clear_upscale_probe_state();
         self.seed_upscale_decision_from_record(&book_id);
-        self.clear_strip_dim_scan_state();
         self.kick_strip_dim_scan();
-        self.session.page_errors.clear();
-        self.session.edge_prompt = None;
-        self.session.transition = None;
-        self.clear_pending_page_turns();
-        self.session.last_nav_direction = initial_direction;
-        self.session.view_target_settle = ViewTargetSettle::default();
-        self.session.target_long_edge = seeded_page
-            .as_ref()
-            .map_or(PREVIEW_TARGET_LONG_EDGE, |seed| seed.key.target_long_edge);
         self.insert_seeded_page_if_current(seeded_page);
         self.worker.load_book(
             source.clone(),

@@ -316,17 +316,6 @@ fn route_book_upscale(
 }
 
 impl SuiSuiViewApp {
-    pub(in crate::app) fn clear_upscale_probe_state(&mut self) {
-        self.upscale_probe_generation = self.upscale_probe_generation.wrapping_add(1);
-        if let Some(worker) = self.upscale_probe_worker.as_ref() {
-            worker.set_generation(self.upscale_probe_generation);
-        }
-        self.session.probe_page_results.clear();
-        self.session.probed_page_ids.clear();
-        self.session.upscale_probe_failures = 0;
-        self.session.book_upscale_decision = None;
-    }
-
     /// Seed the decision from a persisted probe record so an already-decided book skips probing.
     pub(in crate::app) fn seed_upscale_decision_from_record(&mut self, book_id: &str) {
         let Some(record) = self.store.book_record(book_id) else {

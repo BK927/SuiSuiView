@@ -180,17 +180,6 @@ impl SuiSuiViewApp {
         worker
     }
 
-    /// Bump the generation (invalidating any in-flight scan) and drop the hints
-    /// for the previous book.
-    pub(in crate::app) fn clear_strip_dim_scan_state(&mut self) {
-        self.strip_dim_scan_generation = self.strip_dim_scan_generation.wrapping_add(1);
-        if let Some(worker) = self.strip_dim_scan.as_ref() {
-            worker.set_generation(self.strip_dim_scan_generation);
-        }
-        self.session.strip_dim_hints.clear();
-        self.note_strip_dims_changed();
-    }
-
     /// Start prescanning the current book's page dimensions. No-op for a single
     /// page (nothing to virtualize) or if page identity cannot be resolved.
     pub(in crate::app) fn kick_strip_dim_scan(&mut self) {
