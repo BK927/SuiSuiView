@@ -796,23 +796,25 @@ fn system_codec_installed(target: FileAssociationTarget, installed: &[String]) -
         .any(|extension| installed.iter().any(|candidate| candidate == extension))
 }
 
-/// Extensions of the installed Windows image decoders, probed once on a
-/// background thread (it reads the registry); None until it finishes.
+/// Extensions of the installed Windows image decoders, from the process-wide
+/// probe (`formats::installed_system_codecs`, registered in `main`) run on a
+/// background thread since it reads the registry; None until it finishes.
 fn installed_system_codecs(ctx: &egui::Context) -> Option<&'static [String]> {
     #[cfg(all(windows, feature = "format-wic"))]
     {
-        use std::sync::{Once, OnceLock};
-        static INSTALLED: OnceLock<Vec<String>> = OnceLock::new();
+        use crate::core::formats;
+        use std::sync::Once;
         static PROBE: Once = Once::new();
-        if let Some(installed) = INSTALLED.get() {
+        if let Some(installed) = formats::probed_system_codecs() {
             return Some(installed);
         }
         let ctx = ctx.clone();
         PROBE.call_once(move || {
             let _ = std::thread::Builder::new()
-                .name("suisuiview-codec-probe".to_owned())
+                .name("suisuiview-codec-wait".to_owned())
                 .spawn(move || {
-                    let _ = INSTALLED.set(crate::core::worker::installed_system_codec_extensions());
+                    // Runs the probe, or waits for the one already running.
+                    formats::installed_system_codecs();
                     ctx.request_repaint();
                 });
         });

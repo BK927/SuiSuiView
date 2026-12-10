@@ -250,8 +250,8 @@ stops it; while it runs, `Esc` stops the slideshow instead of quitting.
 | Not currently supported | `.pdf`, `.rar`, `.cbr`, `.clip`, `.bpg` |
 
 Formats outside the built-in tiers can be opened through a plugin (see
-Plugins below); SuiSuiView itself still bundles no RAR or other restricted
-backend.
+Plugins below), and so can the Windows-codec formats on a PC without their
+codec; SuiSuiView itself still bundles no RAR or other restricted backend.
 
 PSD shows a flattened composite preview, not layers or Photoshop effects.
 7Z/CB7 archives are read-only; password-protected archives and entries are
@@ -399,7 +399,9 @@ its program and declares its sources, settings and permissions.
 - A plugin starts when a book first needs it, and stops when you turn it off or
   quit. A plugin that keeps crashing is turned off for the rest of the session.
 - Plugins cannot take over formats SuiSuiView opens itself, such as ZIP/CBZ, 7Z/CB7 or
-  JPEG.
+  JPEG. A plugin may claim HEIC/HEIF, JPEG XR or camera RAW extensions, but
+  SuiSuiView still opens such a file itself when Windows has the codec for
+  it; the plugin opens it only on a PC without that codec.
 - SuiSuiView does not download, update or bundle plugins.
 - A plugin can offer catalogs (for example a board or a library). When an
   enabled plugin has one, the right-click menu shows Plugin catalog: pick a

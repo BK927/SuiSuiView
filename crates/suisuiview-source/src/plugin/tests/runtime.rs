@@ -1,12 +1,14 @@
 use super::temp_test_dir;
 use crate::plugin::registry::PluginRegistry;
-use crate::plugin::runtime::{image_media_types, PluginRuntime};
+use crate::plugin::runtime::{self, image_media_types, PluginRuntime};
 use crate::plugin::settings;
+use crate::source::{classify_path_with_codecs, SourceKind};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use suisuiview_foundation::formats::WIC_DECODE;
 use suisuiview_foundation::i18n::Language;
 
 fn install(root: &Path, manifest: Value) {
@@ -243,5 +245,74 @@ fn a_retired_runtime_refuses_to_spawn_new_hosts() {
     // `host` must not lazily create a host for a disabled plugin.
     assert!(first.host("other").is_none());
     assert!(first.host("synth").is_none());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn windows_codec_formats_reach_a_plugin_only_without_the_codec() {
+    let root = temp_test_dir("runtime-system-codec");
+    install(
+        &root,
+        manifest(
+            "codecs",
+            "1.0.0",
+            json!([{ "id": "photos", "extensions": ["heic", "jxr", "nef"] }]),
+        ),
+    );
+    install(
+        &root,
+        manifest(
+            "synth",
+            "1.0.0",
+            json!([{ "id": "file", "extensions": ["synthbook"] }]),
+        ),
+    );
+    let registry = PluginRegistry::scan(&root);
+    assert_eq!(registry.plugins().len(), 2, "{:?}", registry.problems());
+    let both = PluginRuntime::with_registry(
+        Some(registry.clone()),
+        enabled(&["codecs", "synth"]),
+        Language::EnUs,
+    );
+    assert!(both.claims_system_codec_extension());
+    let synth_only =
+        PluginRuntime::with_registry(Some(registry), enabled(&["synth"]), Language::EnUs);
+    assert!(!synth_only.claims_system_codec_extension());
+
+    let classify = |name: &str, codec: Option<bool>| {
+        classify_path_with_codecs(&Path::new("C:/photos").join(name), |extension| {
+            codec.unwrap_or_else(|| panic!("{name}: codec lookup for {extension}"))
+        })
+    };
+    // In builds without WIC these formats have no built-in reader at all.
+    let built_in = if WIC_DECODE {
+        SourceKind::SingleImage
+    } else {
+        SourceKind::PluginFile
+    };
+    let previous = runtime::replace(Some(Arc::new(both)));
+    let claimed = [
+        classify("a.heic", Some(true)),
+        classify("b.NEF", Some(true)),
+        classify("c.jxr", Some(true)),
+        classify("a.heic", Some(false)),
+        classify("b.NEF", Some(false)),
+        // Not a Windows codec format: the plugin opens it without a lookup.
+        classify("d.synthbook", None),
+    ];
+    // Without a claiming plugin the codec is never looked up.
+    runtime::replace(Some(Arc::new(synth_only)));
+    let unclaimed = classify("a.heic", None);
+    runtime::replace(previous);
+
+    use SourceKind::{PluginFile, SingleImage, Unsupported};
+    assert_eq!(
+        claimed,
+        [built_in, built_in, built_in, PluginFile, PluginFile, PluginFile]
+    );
+    assert_eq!(
+        unclaimed,
+        if WIC_DECODE { SingleImage } else { Unsupported }
+    );
     let _ = fs::remove_dir_all(&root);
 }

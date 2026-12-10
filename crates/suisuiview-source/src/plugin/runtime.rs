@@ -15,7 +15,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
-use suisuiview_foundation::formats::descriptor_for_extension;
+use suisuiview_foundation::formats::{
+    descriptor_for_extension, is_system_codec_extension, start_system_codec_probe,
+};
 use suisuiview_foundation::i18n::{Language, ResolvedLanguage};
 
 /// A catalog of an enabled plugin, as the catalog panel lists it.
@@ -69,8 +71,13 @@ pub fn current() -> Option<Arc<PluginRuntime>> {
 
 /// Install `runtime` and return the previous one.
 pub fn replace(runtime: Option<Arc<PluginRuntime>>) -> Option<Arc<PluginRuntime>> {
-    if runtime.is_some() {
+    if let Some(runtime) = &runtime {
         SHUTDOWN.store(false, Ordering::Release);
+        // Classifying a file it claims asks whether this PC has the codec;
+        // probe now, off the UI thread.
+        if runtime.claims_system_codec_extension() {
+            start_system_codec_probe();
+        }
     }
     std::mem::replace(
         &mut *CURRENT.write().unwrap_or_else(PoisonError::into_inner),
@@ -298,6 +305,23 @@ impl PluginRuntime {
         let (plugin, source) = self.registry.as_ref()?.source_for_extension(extension)?;
         (self.is_enabled(plugin.id()) && source.kind() == SourceKind::FileBacked)
             .then_some((plugin, source))
+    }
+
+    /// Whether an enabled plugin claims an extension that the Windows codecs
+    /// also decode (HEIC/HEIF, JPEG XR, camera RAW). Such a file opens
+    /// through the plugin only on a PC without the codec.
+    pub fn claims_system_codec_extension(&self) -> bool {
+        let Some(registry) = self.registry.as_ref() else {
+            return false;
+        };
+        registry
+            .plugins()
+            .iter()
+            .filter(|plugin| self.is_enabled(plugin.id()))
+            .flat_map(|plugin| &plugin.manifest.contributes.sources)
+            .filter(|source| source.kind() == SourceKind::FileBacked)
+            .flat_map(|source| &source.extensions)
+            .any(|extension| is_system_codec_extension(extension))
     }
 
     /// The enabled remote source `source_id` of `plugin_id`.

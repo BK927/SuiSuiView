@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use suisuiview_foundation::formats::{
-    descriptor_for_extension, is_built_in_archive_extension, is_image_page_name,
+    descriptor_for_extension, has_system_codec, is_built_in_archive_extension, is_image_page_name,
     unsupported_message_for_extension, FormatPolicy,
 };
 use suisuiview_foundation::natural::cmp_natural;
@@ -307,6 +307,14 @@ pub enum SourceKind {
 }
 
 pub fn classify_path(path: &Path) -> SourceKind {
+    classify_path_with_codecs(path, has_system_codec)
+}
+
+/// `classify_path` with the Windows codec lookup passed in, for tests.
+pub(crate) fn classify_path_with_codecs(
+    path: &Path,
+    has_system_codec: impl FnOnce(&str) -> bool,
+) -> SourceKind {
     let _stall_scope = suisuiview_foundation::stall_trace::scope(
         suisuiview_foundation::stall_trace::Stage::ClassifyPath,
     );
@@ -329,8 +337,9 @@ pub fn classify_path(path: &Path) -> SourceKind {
     let descriptor = descriptor_for_extension(extension);
     let image_page = descriptor.is_some_and(|descriptor| descriptor.is_image_page());
     // Formats read through the user's Windows codecs stay claimable by
-    // plugins (a plugin may decode them without the codec); an enabled
-    // plugin that claims one opens it instead.
+    // plugins, for PCs without the codec. As with ZIP/CBZ and 7Z/CB7, the
+    // built-in reader comes first: an enabled plugin that claims one opens
+    // it only when this PC lacks the codec (owner decision, 2026-12-10).
     let system_codec =
         descriptor.is_some_and(|descriptor| descriptor.policy == FormatPolicy::SystemCodecOnly);
     if image_page && !system_codec {
@@ -341,7 +350,11 @@ pub fn classify_path(path: &Path) -> SourceKind {
     if crate::plugin::runtime::current()
         .is_some_and(|runtime| runtime.file_source_for_path(path).is_some())
     {
-        return SourceKind::PluginFile;
+        // The codec lookup runs only here, for a claimed extension; the
+        // plugin runtime starts its probe when it installs such a claim.
+        if !(image_page && has_system_codec(extension)) {
+            return SourceKind::PluginFile;
+        }
     }
     if image_page {
         return SourceKind::SingleImage;

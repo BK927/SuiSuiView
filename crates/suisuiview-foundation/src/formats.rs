@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::{Once, OnceLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormatPolicy {
@@ -35,6 +36,74 @@ impl FormatDescriptor {
 /// bundled: whether the user's Windows has the codec shows only when a page
 /// decodes.
 pub const WIC_DECODE: bool = cfg!(all(windows, feature = "format-wic"));
+
+/// Lists the file extensions (lowercase, with the dot) of the Windows image
+/// decoders installed on this PC. WIC lives in suisuiview-render, out of this
+/// crate's reach, so the app registers the probe at startup.
+pub type SystemCodecProbe = fn() -> Vec<String>;
+
+static SYSTEM_CODEC_PROBE: OnceLock<SystemCodecProbe> = OnceLock::new();
+static INSTALLED_SYSTEM_CODECS: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Sets the probe for this process; later calls are ignored.
+pub fn register_system_codec_probe(probe: SystemCodecProbe) {
+    let _ = SYSTEM_CODEC_PROBE.set(probe);
+}
+
+/// The installed Windows image decoders' extensions, probed once per
+/// process. The probe reads the registry, and the first call and any call
+/// made while it runs wait for it, so start it with
+/// `start_system_codec_probe` before the UI thread needs it. Empty while no
+/// probe is registered.
+pub fn installed_system_codecs() -> &'static [String] {
+    match SYSTEM_CODEC_PROBE.get() {
+        Some(probe) => INSTALLED_SYSTEM_CODECS.get_or_init(*probe),
+        None => &[],
+    }
+}
+
+/// `installed_system_codecs` once the probe has finished; never waits.
+pub fn probed_system_codecs() -> Option<&'static [String]> {
+    INSTALLED_SYSTEM_CODECS.get().map(Vec::as_slice)
+}
+
+/// Runs the probe on a background thread unless it already started.
+pub fn start_system_codec_probe() {
+    static STARTED: Once = Once::new();
+    if INSTALLED_SYSTEM_CODECS.get().is_some() || SYSTEM_CODEC_PROBE.get().is_none() {
+        return;
+    }
+    STARTED.call_once(|| {
+        // If the thread cannot start, the first caller probes instead.
+        let _ = std::thread::Builder::new()
+            .name("suisuiview-codec-probe".to_owned())
+            .spawn(|| {
+                installed_system_codecs();
+            });
+    });
+}
+
+/// Whether this PC has a Windows codec for `extension` (with or without the
+/// dot). May wait for the probe; see `installed_system_codecs`.
+pub fn has_system_codec(extension: &str) -> bool {
+    lists_extension(installed_system_codecs(), extension)
+}
+
+fn lists_extension(installed: &[String], extension: &str) -> bool {
+    let extension = extension.trim_start_matches('.');
+    installed.iter().any(|candidate| {
+        candidate
+            .strip_prefix('.')
+            .is_some_and(|candidate| candidate.eq_ignore_ascii_case(extension))
+    })
+}
+
+/// HEIC/HEIF, JPEG XR and camera RAW: formats only the user's Windows codecs
+/// decode, in any build.
+pub fn is_system_codec_extension(extension: &str) -> bool {
+    descriptor_for_extension(extension)
+        .is_some_and(|descriptor| descriptor.policy == FormatPolicy::SystemCodecOnly)
+}
 
 pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
@@ -460,6 +529,21 @@ mod tests {
         );
         assert!(!is_image_page_name("book.cbr"));
         assert!(!is_image_page_name("unsafe.bpg"));
+    }
+
+    #[test]
+    fn system_codec_lookups_match_extensions_without_case_or_dot() {
+        let installed = [".heic".to_owned(), ".jxr".to_owned()];
+        assert!(super::lists_extension(&installed, "HEIC"));
+        assert!(super::lists_extension(&installed, ".jxr"));
+        assert!(!super::lists_extension(&installed, "nef"));
+        assert!(!super::lists_extension(&installed, "he"));
+        for extension in ["heic", "HIF", ".jxr", "nef", "dng"] {
+            assert!(super::is_system_codec_extension(extension), "{extension}");
+        }
+        for extension in ["jpg", "jxl", "zip", "rar"] {
+            assert!(!super::is_system_codec_extension(extension), "{extension}");
+        }
     }
 
     #[test]

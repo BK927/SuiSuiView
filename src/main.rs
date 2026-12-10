@@ -49,6 +49,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // the winit host needs the flash guard's hook.
     let _startup_flash_guard = (host == HostKind::Winit)
         .then(|| startup_window::start_flash_guard(startup_window_guard_mode(&store)));
+    // Whether this PC has a Windows codec decides who opens HEIC/HEIF, JPEG
+    // XR and RAW files that a plugin claims; registering does not probe yet.
+    #[cfg(all(windows, feature = "format-wic"))]
+    crate::core::formats::register_system_codec_probe(
+        crate::core::worker::installed_system_codec_extensions,
+    );
     // Manifests only, and only when a plugin is enabled; no process starts.
     // It precedes `startup_open_path` so plugin files classify correctly.
     crate::core::plugin::runtime::install_at_startup(
