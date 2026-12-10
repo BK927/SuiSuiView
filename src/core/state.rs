@@ -16,6 +16,8 @@ mod fast_start;
 mod input;
 mod open_prepare;
 mod persistence;
+#[cfg(test)]
+mod profile_tests;
 mod render_controls;
 mod rendering;
 pub use fast_prepare::{FastPrepareOverride, FastPrepareOverrides};

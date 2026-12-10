@@ -182,7 +182,6 @@ fn contains_path(directory: &Path, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const CHILD_ENV: &str = "SUISUIVIEW_PROFILE_TEST_CHILD";
 
     fn root() -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -227,70 +226,5 @@ mod tests {
         let executable = std::env::current_exe().unwrap();
         assert!(validate_override(executable.as_os_str(), &[]).is_err());
         assert!(validate_override(executable.join("child").as_os_str(), &[]).is_err());
-    }
-
-    #[test]
-    fn profile_child_state_roundtrip() {
-        let Some(mode) = std::env::var_os(CHILD_ENV) else {
-            return;
-        };
-        if mode == "invalid" {
-            assert!(initialize().is_err());
-            return;
-        }
-        initialize().unwrap();
-        let directory = override_directory()
-            .unwrap()
-            .expect("child must be isolated");
-        let mut store = crate::core::state::StateStore::load();
-        assert_eq!(store.path(), directory.join("state.json"));
-        let mut settings = store.settings().clone();
-        settings.single_instance = true;
-        store.update_settings(settings).unwrap();
-        assert!(directory.join("state.json").is_file());
-        assert!(
-            crate::core::state::StateStore::load()
-                .settings()
-                .single_instance
-        );
-    }
-
-    #[test]
-    fn profile_override_is_process_scoped_and_invalid_values_fail_before_state_load() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let directory = std::env::temp_dir().join(format!(
-            "suisuiview-isolated-profile-{}-{unique}",
-            std::process::id()
-        ));
-        // create_dir (not create_dir_all) proves this test owns a new directory.
-        std::fs::create_dir(&directory).unwrap();
-        let run_child = |value: &OsStr, mode: &str| {
-            std::process::Command::new(std::env::current_exe().unwrap())
-                .arg("profile_child_state_roundtrip")
-                .arg("--nocapture")
-                .env(CHILD_ENV, mode)
-                .env(PROFILE_DIR_ENV, value)
-                .output()
-                .unwrap()
-        };
-        let isolated = run_child(directory.as_os_str(), "isolated");
-        let invalid = run_child(OsStr::new("relative-profile-must-not-load"), "invalid");
-        // Only the newly created, absolute temporary directory is removed.
-        assert!(directory.is_absolute());
-        assert!(directory.starts_with(std::env::temp_dir()));
-        std::fs::remove_dir_all(&directory).unwrap();
-        assert!(
-            isolated.status.success(),
-            "{}",
-            String::from_utf8_lossy(&isolated.stdout)
-        );
-        assert!(
-            invalid.status.success(),
-            "{}",
-            String::from_utf8_lossy(&invalid.stdout)
-        );
     }
 }
