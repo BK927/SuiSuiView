@@ -93,6 +93,9 @@ lru = "0.12"
 png = "0.18"
 pollster = "0.4"
 pdfium-render = { version = "0.9", default-features = false, features = ["pdfium_latest", "image_025", "thread_safe"] }
+# SQLite storage (LEGAL_GATE 2026-12-10): `bundled` compiles SQLite's public-domain
+# C source into the app; no system SQLite is used.
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 libavif = { version = "0.14", default-features = false, features = ["codec-dav1d"] }

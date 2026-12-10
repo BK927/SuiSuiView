@@ -12,6 +12,7 @@ perf-diagnostics = ["suisuiview-foundation/perf-diagnostics"]
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+rusqlite.workspace = true
 suisuiview-foundation.workspace = true
 suisuiview-source.workspace = true
 
