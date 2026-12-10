@@ -8,16 +8,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use suisuiview_foundation::formats::{
-    descriptor_for_extension, is_image_page_name, unsupported_message_for_extension, FormatPolicy,
+    descriptor_for_extension, is_built_in_archive_extension, is_image_page_name,
+    unsupported_message_for_extension, FormatPolicy,
 };
 use suisuiview_foundation::natural::cmp_natural;
 use zip::ZipArchive;
 
 mod page_identity;
 pub mod plugin;
+#[cfg(feature = "format-7z")]
+mod sevenz;
 mod zip_name;
 use page_identity::next_source_instance_id;
 pub use page_identity::{PageId, PageIdInterner};
+#[cfg(feature = "format-7z")]
+pub use sevenz::SevenZSource;
 pub use zip_name::readable_entry_name;
 
 pub type SharedSource = Arc<dyn BookSource>;
@@ -169,6 +174,7 @@ impl PageReadHint {
 pub enum PageReadSourceKind {
     File,
     ZipCbz,
+    SevenZ,
     Plugin,
     Unknown,
 }
@@ -178,6 +184,7 @@ impl PageReadSourceKind {
         match self {
             Self::File => "file",
             Self::ZipCbz => "zip_cbz",
+            Self::SevenZ => "7z_cb7",
             Self::Plugin => "plugin",
             Self::Unknown => "unknown",
         }
@@ -194,6 +201,8 @@ pub enum PageReadCompression {
     Aes,
     Zstd,
     Lzma,
+    Lzma2,
+    Ppmd,
     Xz,
     Other,
     Unknown,
@@ -232,6 +241,8 @@ impl PageReadCompression {
             Self::Aes => "aes",
             Self::Zstd => "zstd",
             Self::Lzma => "lzma",
+            Self::Lzma2 => "lzma2",
+            Self::Ppmd => "ppmd",
             Self::Xz => "xz",
             Self::Other => "other",
             Self::Unknown => "unknown",
@@ -283,6 +294,8 @@ impl From<zip::result::ZipError> for SourceError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
     Folder,
+    /// A built-in archive: ZIP/CBZ, and 7Z/CB7 in `format-7z` builds. They
+    /// share every app-side behavior (bookmarks, siblings, deletion).
     ZipCbz,
     SingleImage,
     /// A real file whose extension an enabled plugin claims.
@@ -309,12 +322,18 @@ pub fn classify_path(path: &Path) -> SourceKind {
         .and_then(|extension| extension.to_str())
         .unwrap_or_default();
 
-    if extension.eq_ignore_ascii_case("zip") || extension.eq_ignore_ascii_case("cbz") {
+    if is_built_in_archive_extension(extension) {
         return SourceKind::ZipCbz;
     }
 
     let descriptor = descriptor_for_extension(extension);
-    if descriptor.is_some_and(|descriptor| descriptor.is_image_page()) {
+    let image_page = descriptor.is_some_and(|descriptor| descriptor.is_image_page());
+    // Formats read through the user's Windows codecs stay claimable by
+    // plugins (a plugin may decode them without the codec); an enabled
+    // plugin that claims one opens it instead.
+    let system_codec =
+        descriptor.is_some_and(|descriptor| descriptor.policy == FormatPolicy::SystemCodecOnly);
+    if image_page && !system_codec {
         return SourceKind::SingleImage;
     }
     // Plugins may claim only non-built-in extensions, so image-heavy folders
@@ -323,6 +342,9 @@ pub fn classify_path(path: &Path) -> SourceKind {
         .is_some_and(|runtime| runtime.file_source_for_path(path).is_some())
     {
         return SourceKind::PluginFile;
+    }
+    if image_page {
+        return SourceKind::SingleImage;
     }
     match descriptor {
         Some(descriptor) if descriptor.policy == FormatPolicy::RestrictedReadOnly => {
@@ -356,9 +378,7 @@ fn open_source_with_intent(
         SourceKind::Folder => {
             FolderSource::open(path).map(|source| (Arc::new(source) as SharedSource, None))
         }
-        SourceKind::ZipCbz => {
-            ZipCbzSource::open(path).map(|source| (Arc::new(source) as SharedSource, None))
-        }
+        SourceKind::ZipCbz => open_archive(path).map(|source| (source, None)),
         SourceKind::PluginFile => plugin::open_file_backed(path, intent),
         SourceKind::PluginRemote => plugin::open_remote(path, intent),
         SourceKind::SingleImage => {
@@ -401,10 +421,27 @@ fn open_source_with_intent(
                 .unwrap_or_default();
             Err(SourceError::Unsupported(
                 unsupported_message_for_extension(extension)
+                    .or_else(|| disabled_archive_message(extension))
                     .unwrap_or_else(|| format!("Unsupported file type: {}", path.display())),
             ))
         }
     }
+}
+
+/// Opens a built-in archive by its signature, so a mislabeled `.cbz` that
+/// holds 7z data still opens.
+fn open_archive(path: &Path) -> Result<SharedSource, SourceError> {
+    #[cfg(feature = "format-7z")]
+    if sevenz::has_signature(path)? {
+        return SevenZSource::open(path).map(|source| Arc::new(source) as SharedSource);
+    }
+    ZipCbzSource::open(path).map(|source| Arc::new(source) as SharedSource)
+}
+
+fn disabled_archive_message(extension: &str) -> Option<String> {
+    let sevenz = extension.eq_ignore_ascii_case("7z") || extension.eq_ignore_ascii_case("cb7");
+    (sevenz && !cfg!(feature = "format-7z"))
+        .then(|| "7Z/CB7 support is not enabled in this build.".to_owned())
 }
 
 pub fn is_supported_image_name(name: &str) -> bool {

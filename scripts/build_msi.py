@@ -146,7 +146,8 @@ def make_xml(payload: Path, manifest: dict, version: str, destination: Path, cle
     reg(r'Software\RegisteredApplications', APP_ID, CAPABILITIES)
     known = set(manifest['known_extensions'])
     defaults = set(manifest['default_extensions'])
-    if not defaults <= known or '.zip' in defaults or '.cbz' not in defaults:
+    # Generic archives (ZIP, 7Z) stay opt-in; many of them are not comics.
+    if not defaults <= known or {'.zip', '.7z'} & defaults or '.cbz' not in defaults:
         raise ValueError('Unexpected verified file association defaults')
     node(product, 'Binary', Id='AssociationCleanup', SourceFile=str(cleanup_dll))
     node(product, 'CustomAction', Id='AddOwnedAssociationCleanup', BinaryKey='AssociationCleanup',

@@ -6,6 +6,15 @@ publish = false
 
 # Enabled through the root package's features of the same names.
 [features]
+# Lists 7Z/CB7 among the built-in archive extensions.
+format-7z = []
+# Marks JPEG XL pages decodable (the decoder is in suisuiview-render).
+format-jxl = []
+# Marks SVG pages decodable (the renderer is in suisuiview-render).
+format-svg = []
+# Marks HEIC/HEIF, JPEG XR and camera RAW pages decodable through Windows
+# Imaging Component (the decoder is in suisuiview-render).
+format-wic = []
 native-webp = ["dep:webp"]
 native-avif = ["dep:libavif"]
 native-ai = ["dep:pdfium-render"]
@@ -17,6 +26,8 @@ stall-diagnostics = []
 bytemuck.workspace = true
 crossbeam-channel.workspace = true
 egui.workspace = true
+# Probes the start of SVGZ pages.
+flate2.workspace = true
 gif.workspace = true
 image-webp.workspace = true
 lcms2.workspace = true

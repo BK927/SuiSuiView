@@ -20,6 +20,8 @@ mod delivery;
 mod gif;
 mod image_crate;
 mod jpeg;
+#[cfg(feature = "format-jxl")]
+mod jxl;
 mod metadata;
 mod png;
 mod prepare;
@@ -31,8 +33,12 @@ mod scheduler;
 mod selection;
 mod session;
 mod source_bytes;
+#[cfg(feature = "format-svg")]
+mod svg;
 #[cfg(feature = "native-webp")]
 mod webp;
+#[cfg(all(windows, feature = "format-wic"))]
+mod wic;
 
 pub use api::*;
 pub use delivery::PendingWorkerEvent;
@@ -45,6 +51,8 @@ pub use prepare::{
 pub use prepare::is_original_inspection_target;
 pub use region::{prepare_original_region_with_options, OriginalRegion, PreparedRegion};
 pub use resize::{color_image_within_texture_limit, fit_size_within_limit};
+#[cfg(all(windows, feature = "format-wic"))]
+pub use wic::installed_system_codec_extensions;
 
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use prepare::record_prepare_stage;

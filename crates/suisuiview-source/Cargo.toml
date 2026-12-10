@@ -6,6 +6,7 @@ publish = false
 
 # Enabled through the root package's features of the same names.
 [features]
+format-7z = ["dep:sevenz-rust2", "suisuiview-foundation/format-7z"]
 native-ai = ["suisuiview-foundation/native-ai"]
 
 [dependencies]
@@ -15,6 +16,12 @@ directories.workspace = true
 flate2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sevenz-rust2 = { workspace = true, optional = true }
 suisuiview-foundation.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_Packaging_Appx", "Win32_System_JobObjects", "Win32_System_Threading"] }
 zip.workspace = true
+
+[dev-dependencies]
+# Writes 7z test fixtures. Only test builds enable `compress`; the shipped
+# binary cannot create archives.
+sevenz-rust2 = { workspace = true, features = ["compress"] }

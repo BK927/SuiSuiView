@@ -32,9 +32,14 @@ pub enum DecoderFormat {
     Bmp,
     Ico,
     Avif,
+    Jxl,
     Svg,
     Psd,
     AiPdf,
+    /// Decoded by a Windows codec (`format-wic`).
+    Heif,
+    JpegXr,
+    CameraRaw,
 }
 
 pub struct DecodedRgba {
@@ -44,7 +49,9 @@ pub struct DecodedRgba {
 }
 
 impl DecodedRgba {
-    fn new(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self, String> {
+    /// Checks the dimensions against the backend limits and the buffer
+    /// length against them.
+    pub fn new(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self, String> {
         ensure_backend_rgba_budget(width, height, "decoded RGBA output")?;
         checked_rgba_len(width, height)
             .and_then(|expected| expect_len(pixels.len(), expected, "RGBA"))?;
@@ -63,6 +70,9 @@ pub fn detect_format(bytes: &[u8]) -> Option<DecoderFormat> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some(DecoderFormat::Png);
     }
+    if is_jxl_signature(bytes) {
+        return Some(DecoderFormat::Jxl);
+    }
     if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
         return Some(DecoderFormat::Webp);
     }
@@ -77,6 +87,15 @@ pub fn detect_format(bytes: &[u8]) -> Option<DecoderFormat> {
     }
     if is_avif_signature(bytes) {
         return Some(DecoderFormat::Avif);
+    }
+    if crate::formats::is_heif_container(bytes) {
+        return Some(DecoderFormat::Heif);
+    }
+    if is_jpeg_xr_signature(bytes) {
+        return Some(DecoderFormat::JpegXr);
+    }
+    if is_camera_raw_signature(bytes) {
+        return Some(DecoderFormat::CameraRaw);
     }
     if bytes.starts_with(b"8BPS") {
         return Some(DecoderFormat::Psd);
@@ -326,7 +345,7 @@ fn rgba_from_colorspace(
     }
 }
 
-fn rgba_from_rgb(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgba, String> {
+pub fn rgba_from_rgb(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgba, String> {
     let pixel_count = checked_pixel_count(width, height)?;
     expect_len(pixels.len(), pixel_count * 3, "RGB")?;
     let mut rgba = Vec::with_capacity(checked_rgba_len(width, height)?);
@@ -356,7 +375,7 @@ fn rgba_from_bgra(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgb
     DecodedRgba::new(width, height, rgba)
 }
 
-fn rgba_from_luma(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgba, String> {
+pub fn rgba_from_luma(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgba, String> {
     let pixel_count = checked_pixel_count(width, height)?;
     expect_len(pixels.len(), pixel_count, "luma")?;
     let mut rgba = Vec::with_capacity(checked_rgba_len(width, height)?);
@@ -366,7 +385,11 @@ fn rgba_from_luma(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgb
     DecodedRgba::new(width, height, rgba)
 }
 
-fn rgba_from_luma_alpha(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgba, String> {
+pub fn rgba_from_luma_alpha(
+    pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> Result<DecodedRgba, String> {
     let pixel_count = checked_pixel_count(width, height)?;
     expect_len(pixels.len(), pixel_count * 2, "luma-alpha")?;
     let mut rgba = Vec::with_capacity(checked_rgba_len(width, height)?);
@@ -671,7 +694,7 @@ fn dimensions_to_u32(dimensions: Option<(usize, usize)>) -> Result<(u32, u32), S
     Ok((width, height))
 }
 
-fn checked_pixel_count(width: u32, height: u32) -> Result<usize, String> {
+pub fn checked_pixel_count(width: u32, height: u32) -> Result<usize, String> {
     let width = usize::try_from(width).map_err(|_| "width exceeds platform limits".to_owned())?;
     let height =
         usize::try_from(height).map_err(|_| "height exceeds platform limits".to_owned())?;
@@ -691,7 +714,7 @@ fn checked_rgba_len(width: u32, height: u32) -> Result<usize, String> {
         .ok_or_else(|| "RGBA buffer length overflows memory limits".to_owned())
 }
 
-fn ensure_backend_rgba_budget(width: u32, height: u32, label: &str) -> Result<(), String> {
+pub fn ensure_backend_rgba_budget(width: u32, height: u32, label: &str) -> Result<(), String> {
     let bytes = checked_rgba_len(width, height)?;
     ensure_backend_buffer_budget(bytes, label)
 }
@@ -706,7 +729,7 @@ fn ensure_backend_buffer_budget(bytes: usize, label: &str) -> Result<(), String>
     Ok(())
 }
 
-fn expect_len(actual: usize, expected: usize, label: &str) -> Result<(), String> {
+pub fn expect_len(actual: usize, expected: usize, label: &str) -> Result<(), String> {
     if actual == expected {
         Ok(())
     } else {
@@ -760,15 +783,107 @@ fn is_avif_signature(bytes: &[u8]) -> bool {
         .any(|brand| matches!(brand, b"avif" | b"avis"))
 }
 
+/// A bare codestream or the ISO BMFF container.
+fn is_jxl_signature(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0x0A])
+        || bytes.starts_with(&[
+            0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A,
+        ])
+}
+
 fn is_pdf_signature(bytes: &[u8]) -> bool {
     bytes.starts_with(b"%PDF-")
 }
 
-fn is_svg_signature(bytes: &[u8]) -> bool {
-    let probe = &bytes[..bytes.len().min(512)];
-    let Ok(text) = std::str::from_utf8(probe) else {
+/// JPEG XR (HD Photo): little-endian TIFF-like header with 0xBC.
+fn is_jpeg_xr_signature(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x49, 0x49, 0xBC])
+}
+
+/// Camera RAW files by their own signatures, or TIFF-structured RAW (DNG,
+/// NEF, ARW, PEF, SR2, ...) by an IFD0 that names a DNG version, or a camera
+/// make together with sub-IFDs that hold the sensor data. Such files would
+/// otherwise reach the TIFF decoder, which shows the small IFD0 preview.
+fn is_camera_raw_signature(bytes: &[u8]) -> bool {
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && &bytes[8..12] == b"crx " {
+        return true; // CR3
+    }
+    if bytes.starts_with(b"FUJIFILMCCD-RAW")
+        || bytes.starts_with(b"IIRO")
+        || bytes.starts_with(b"IIRS")
+        || bytes.starts_with(b"MMOR")
+        || bytes.starts_with(b"IIU\0")
+        || bytes.get(6..14) == Some(b"HEAPCCDR".as_slice())
+    {
+        return true; // RAF, ORF, RW2/RAW, CRW
+    }
+    let little = bytes.starts_with(b"II*\0");
+    if !little && !bytes.starts_with(b"MM\0*") {
+        return false;
+    }
+    if little && bytes.get(8..10) == Some(b"CR".as_slice()) {
+        return true; // CR2
+    }
+    let u16_at = |offset: usize| {
+        let pair: [u8; 2] = bytes.get(offset..offset + 2)?.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(pair)
+        } else {
+            u16::from_be_bytes(pair)
+        })
+    };
+    let Some(ifd) = bytes.get(4..8).and_then(|quad| {
+        let quad: [u8; 4] = quad.try_into().ok()?;
+        usize::try_from(if little {
+            u32::from_le_bytes(quad)
+        } else {
+            u32::from_be_bytes(quad)
+        })
+        .ok()
+    }) else {
         return false;
     };
-    let text = text.trim_start_matches('\u{feff}').trim_start();
-    text.starts_with("<svg") || text.contains("<svg")
+    let Some(count) = u16_at(ifd) else {
+        return false;
+    };
+    let (mut make, mut sub_ifds) = (false, false);
+    for entry in 0..usize::from(count.min(512)) {
+        match u16_at(ifd + 2 + entry * 12) {
+            Some(0xC612) => return true, // DNGVersion
+            Some(0x010F) => make = true,
+            Some(0x014A) => sub_ifds = true,
+            Some(_) => {}
+            None => break,
+        }
+    }
+    make && sub_ifds
 }
+
+/// Prolog, comments and a DOCTYPE can come before `<svg`; SVGZ is probed
+/// through a bounded inflate of its start.
+const SVG_PROBE_BYTES: usize = 4096;
+
+fn is_svg_signature(bytes: &[u8]) -> bool {
+    if bytes.starts_with(&[0x1F, 0x8B]) {
+        use std::io::Read;
+        let mut prefix = Vec::with_capacity(SVG_PROBE_BYTES);
+        let mut inflated = flate2::read::GzDecoder::new(bytes).take(SVG_PROBE_BYTES as u64);
+        // A short or damaged stream still leaves what it inflated.
+        let _ = inflated.read_to_end(&mut prefix);
+        return is_svg_text(&prefix);
+    }
+    is_svg_text(bytes)
+}
+
+fn is_svg_text(bytes: &[u8]) -> bool {
+    let probe = &bytes[..bytes.len().min(SVG_PROBE_BYTES)];
+    // The probe may end inside a multi-byte character.
+    let text = match std::str::from_utf8(probe) {
+        Ok(text) => text,
+        Err(error) => std::str::from_utf8(&probe[..error.valid_up_to()]).unwrap_or_default(),
+    };
+    text.contains("<svg")
+}
+
+#[cfg(test)]
+mod detect_tests;

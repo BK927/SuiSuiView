@@ -32,10 +32,10 @@ APP_ID = 'SuiSuiView'
 MIN_WINDOWS = '10.0.17763.0'
 MAX_TESTED_WINDOWS = '10.0.26100.0'
 TEST_IDENTITY = ('BK927.SuiSuiView.Test', 'CN=SuiSuiView Test', 'BK927')
-# Generic ZIP stays unclaimed, as in the MSI: a manifest declaration cannot be
-# opt-in, and many ZIP files are not comics.
-UNCLAIMED_EXTENSIONS = {'.zip'}
-COMIC_EXTENSIONS = {'.cbz'}
+# Generic ZIP and 7Z stay unclaimed, as in the MSI: a manifest declaration
+# cannot be opt-in, and many ZIP and 7Z files are not comics.
+UNCLAIMED_EXTENSIONS = {'.zip', '.7z'}
+COMIC_EXTENSIONS = {'.cbz', '.cb7'}
 ASSETS = {
     'StoreLogo.png': (50, 50),
     'Square44x44Logo.png': (44, 44),

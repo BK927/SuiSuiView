@@ -35,7 +35,7 @@ Rust Dependencies
 -----------------
 
 Generated target: x86_64-pc-windows-msvc
-Generated packages: 283
+Generated packages: 341
 
 ab_glyph 0.2.32
 License: Apache-2.0
@@ -56,6 +56,14 @@ Source: https://github.com/RustCrypto/block-ciphers
 ahash 0.8.12
 License: MIT OR Apache-2.0
 Source: https://github.com/tkaitchuck/ahash
+
+alloc-no-stdlib 2.0.4
+License: BSD-3-Clause
+Source: https://github.com/dropbox/rust-alloc-no-stdlib
+
+alloc-stdlib 0.2.4
+License: BSD-3-Clause
+Source: https://github.com/dropbox/rust-alloc-no-stdlib
 
 allocator-api2 0.2.21
 License: MIT OR Apache-2.0
@@ -81,6 +89,10 @@ autocfg 1.5.0
 License: Apache-2.0 OR MIT
 Source: https://github.com/cuviper/autocfg
 
+base64 0.23.1
+License: MIT OR Apache-2.0
+Source: https://github.com/marshallpierce/rust-base64
+
 bit_field 0.10.3
 License: Apache-2.0 OR MIT
 Source: https://github.com/phil-opp/rust-bit-field
@@ -104,6 +116,10 @@ Source: https://github.com/BLAKE3-team/BLAKE3
 block-buffer 0.12.1
 License: MIT OR Apache-2.0
 Source: https://github.com/RustCrypto/utils
+
+brotli-decompressor 5.0.3
+License: BSD-3-Clause OR MIT
+Source: https://github.com/dropbox/rust-brotli-decompressor
 
 bumpalo 3.20.2
 License: MIT OR Apache-2.0
@@ -185,6 +201,14 @@ crossbeam-channel 0.5.15
 License: MIT OR Apache-2.0
 Source: https://github.com/crossbeam-rs/crossbeam
 
+crossbeam-deque 0.8.8
+License: MIT OR Apache-2.0
+Source: https://github.com/crossbeam-rs/crossbeam
+
+crossbeam-epoch 0.9.21
+License: MIT OR Apache-2.0
+Source: https://github.com/crossbeam-rs/crossbeam
+
 crossbeam-utils 0.8.21
 License: MIT OR Apache-2.0
 Source: https://github.com/crossbeam-rs/crossbeam
@@ -200,6 +224,10 @@ Source: https://github.com/RustCrypto/utils
 cursor-icon 1.2.0
 License: MIT OR Apache-2.0 OR Zlib
 Source: https://github.com/rust-windowing/cursor-icon
+
+data-url 0.3.2
+License: MIT OR Apache-2.0
+Source: https://github.com/servo/rust-url
 
 deflate64 0.1.12
 License: MIT
@@ -258,6 +286,10 @@ egui-winit 0.32.3
 License: MIT OR Apache-2.0
 Source: https://github.com/emilk/egui/tree/main/crates/egui-winit
 
+either 1.16.0
+License: MIT OR Apache-2.0
+Source: https://github.com/rayon-rs/either
+
 emath 0.32.3
 License: MIT OR Apache-2.0
 Source: https://github.com/emilk/egui/tree/main/crates/emath
@@ -302,6 +334,26 @@ fdeflate 0.3.7
 License: MIT OR Apache-2.0
 Source: https://github.com/image-rs/fdeflate
 
+fearless_simd 1.3.0
+License: Apache-2.0 OR MIT
+Source: https://github.com/linebender/fearless_simd
+
+filtra 0.1.1
+License: Apache-2.0 OR MIT
+Source: https://github.com/LaurenzV/filtra
+
+filtra_core 0.1.1
+License: Apache-2.0 OR MIT
+Source: https://github.com/LaurenzV/filtra
+
+filtra_kernels 0.1.1
+License: Apache-2.0 OR MIT
+Source: https://github.com/LaurenzV/filtra
+
+filtra_types 0.1.1
+License: Apache-2.0 OR MIT
+Source: https://github.com/LaurenzV/filtra
+
 find-msvc-tools 0.1.9
 License: MIT OR Apache-2.0
 Source: https://github.com/rust-lang/cc-rs
@@ -310,6 +362,10 @@ flate2 1.1.9
 License: MIT OR Apache-2.0
 Source: https://github.com/rust-lang/flate2-rs
 
+float-cmp 0.9.0
+License: MIT
+Source: https://github.com/mikedilger/float-cmp
+
 foldhash 0.1.5
 License: Zlib
 Source: https://github.com/orlp/foldhash
@@ -317,6 +373,14 @@ Source: https://github.com/orlp/foldhash
 foldhash 0.2.0
 License: Zlib
 Source: https://github.com/orlp/foldhash
+
+font-types 0.12.7
+License: MIT OR Apache-2.0
+Source: https://github.com/googlefonts/fontations
+
+fontdb 0.24.0
+License: MIT
+Source: https://github.com/RazrFalcon/fontdb
 
 foreign-types 0.5.0
 License: MIT OR Apache-2.0
@@ -394,6 +458,10 @@ half 2.7.1
 License: MIT OR Apache-2.0
 Source: https://github.com/VoidStarKat/half-rs
 
+harfrust 0.16.2
+License: MIT
+Source: https://github.com/harfbuzz/harfrust
+
 hashbrown 0.15.5
 License: MIT OR Apache-2.0
 Source: https://github.com/rust-lang/hashbrown
@@ -466,6 +534,10 @@ image-webp 0.2.4
 License: MIT OR Apache-2.0
 Source: https://github.com/image-rs/image-webp
 
+imagesize 0.15.0
+License: MIT
+Source: https://github.com/Roughsketch/imagesize
+
 indexmap 2.14.0
 License: Apache-2.0 OR MIT
 Source: https://github.com/indexmap-rs/indexmap
@@ -486,6 +558,58 @@ jpeg-decoder 0.3.2
 License: MIT OR Apache-2.0
 Source: https://github.com/image-rs/jpeg-decoder
 
+jxl-bitstream 1.1.0
+License: MIT OR Apache-2.0
+Source: https://github.com/tirr-c/jxl-oxide.git
+
+jxl-coding 1.0.1
+License: MIT OR Apache-2.0
+Source: https://github.com/tirr-c/jxl-oxide.git
+
+jxl-color 0.11.0
+License: MIT OR Apache-2.0
+Source: https://github.com/tirr-c/jxl-oxide.git
+
+jxl-frame 0.13.3
+License: MIT OR Apache-2.0
+Source: https://github.com/tirr-c/jxl-oxide.git
+
+jxl-grid 0.6.2
+License: MIT OR Apache-2.0
+Source: https://github.com/tirr-c/jxl-oxide.git
+
+jxl-image 0.13.0
+License: MIT OR Apache-2.0
+Source: https://github.com/tirr-c/jxl-oxide.git
+
+jxl-jbr 0.2.1
+License: MIT OR Apache-2.0
+Source: https://github.com/tirr-c/jxl-oxide.git
+
+jxl-modular 0.11.3
+License: MIT OR Apache-2.0
+Source: https://github.com/tirr-c/jxl-oxide.git
+
+jxl-oxide 0.12.6
+License: MIT OR Apache-2.0
+Source: https://github.com/tirr-c/jxl-oxide.git
+
+jxl-oxide-common 1.0.0
+License: MIT OR Apache-2.0
+Source: https://github.com/tirr-c/jxl-oxide.git
+
+jxl-render 0.12.4
+License: MIT OR Apache-2.0
+Source: https://github.com/tirr-c/jxl-oxide.git
+
+jxl-threadpool 1.0.0
+License: MIT OR Apache-2.0
+Source: https://github.com/tirr-c/jxl-oxide.git
+
+jxl-vardct 0.11.1
+License: MIT OR Apache-2.0
+Source: https://github.com/tirr-c/jxl-oxide.git
+
 kamadak-exif 0.6.1
 License: BSD-2-Clause
 Source: https://github.com/kamadak/exif-rs
@@ -497,6 +621,10 @@ Source: https://github.com/brendanzab/gl-rs/
 khronos-egl 6.0.0
 License: MIT OR Apache-2.0
 Source: https://github.com/timothee-haudebourg/khronos-egl
+
+kurbo 0.13.1
+License: Apache-2.0 OR MIT
+Source: https://github.com/linebender/kurbo
 
 lcms2 6.3.0
 License: MIT
@@ -558,9 +686,17 @@ lzma-rust2 0.23.0
 License: Apache-2.0
 Source: https://github.com/hasenbanck/lzma-rust2/
 
+lzma-rust2 0.26.0
+License: Apache-2.0
+Source: https://github.com/hasenbanck/lzma-rust2/
+
 memchr 2.8.0
 License: Unlicense OR MIT
 Source: https://github.com/BurntSushi/memchr
+
+memmap2 0.9.12
+License: MIT OR Apache-2.0
+Source: https://github.com/RazrFalcon/memmap2-rs
 
 memoffset 0.9.1
 License: MIT
@@ -630,6 +766,10 @@ percent-encoding 2.3.2
 License: MIT OR Apache-2.0
 Source: https://github.com/servo/rust-url/
 
+pico-args 0.5.0
+License: MIT
+Source: https://github.com/RazrFalcon/pico-args
+
 pin-project-lite 0.2.19
 License: Apache-2.0 OR MIT
 Source: https://github.com/taiki-e/pin-project-lite
@@ -646,6 +786,10 @@ pollster 0.4.0
 License: Apache-2.0 OR MIT
 Source: https://github.com/zesterer/pollster
 
+polycool 0.4.0
+License: MIT OR Apache-2.0
+Source: https://github.com/linebender/kurbo
+
 potential_utf 0.1.5
 License: Unicode-3.0
 Source: https://github.com/unicode-org/icu4x
@@ -653,6 +797,10 @@ Source: https://github.com/unicode-org/icu4x
 powerfmt 0.2.0
 License: MIT OR Apache-2.0
 Source: https://github.com/jhpratt/powerfmt
+
+ppmd-rust 1.5.2
+License: CC0-1.0 OR MIT-0
+Source: https://github.com/hasenbanck/ppmd-rust
 
 proc-macro2 1.0.106
 License: MIT OR Apache-2.0
@@ -682,13 +830,37 @@ raw-window-handle 0.6.2
 License: MIT OR Apache-2.0 OR Zlib
 Source: https://github.com/rust-windowing/raw-window-handle
 
+rayon 1.12.0
+License: MIT OR Apache-2.0
+Source: https://github.com/rayon-rs/rayon
+
+rayon-core 1.13.0
+License: MIT OR Apache-2.0
+Source: https://github.com/rayon-rs/rayon
+
+read-fonts 0.47.0
+License: MIT OR Apache-2.0
+Source: https://github.com/googlefonts/fontations
+
 renderdoc-sys 1.1.0
 License: MIT OR Apache-2.0
 Source: https://github.com/ebkalderon/renderdoc-rs
 
+resvg 0.51.0
+License: Apache-2.0 OR MIT
+Source: https://github.com/linebender/resvg
+
 rfd 0.15.4
 License: MIT
 Source: https://github.com/PolyMeilex/rfd
+
+rgb 0.8.53
+License: MIT
+Source: https://github.com/kornelski/rust-rgb
+
+roxmltree 0.21.2
+License: MIT OR Apache-2.0
+Source: https://github.com/RazrFalcon/roxmltree
 
 rusqlite 0.43.0
 License: MIT
@@ -730,6 +902,10 @@ serde_spanned 1.1.1
 License: MIT OR Apache-2.0
 Source: https://github.com/toml-rs/toml
 
+sevenz-rust2 0.27.0
+License: Apache-2.0
+Source: https://github.com/hasenbanck/sevenz-rust
+
 sha1 0.11.0
 License: MIT OR Apache-2.0
 Source: https://github.com/RustCrypto/hashes
@@ -745,6 +921,22 @@ Source: https://github.com/comex/rust-shlex
 simd-adler32 0.3.9
 License: MIT
 Source: https://github.com/mcountryman/simd-adler32
+
+simplecss 0.2.2
+License: Apache-2.0 OR MIT
+Source: https://github.com/linebender/simplecss
+
+siphasher 1.0.4
+License: MIT OR Apache-2.0
+Source: https://github.com/jedisct1/rust-siphash
+
+skrifa 0.50.0
+License: MIT OR Apache-2.0
+Source: https://github.com/googlefonts/fontations
+
+slotmap 1.1.1
+License: Zlib
+Source: https://github.com/orlp/slotmap
 
 smallvec 1.15.1
 License: MIT OR Apache-2.0
@@ -766,6 +958,10 @@ static_assertions 1.1.0
 License: MIT OR Apache-2.0
 Source: https://github.com/nvzqz/static-assertions-rs
 
+strict-num 0.1.1
+License: MIT
+Source: https://github.com/RazrFalcon/strict-num
+
 strum 0.26.3
 License: MIT
 Source: https://github.com/Peternator7/strum
@@ -777,6 +973,10 @@ Source: https://github.com/Peternator7/strum
 suisuiview 1.0.1
 License: GPL-3.0-only
 Source: https://crates.io/crates/suisuiview
+
+svgtypes 0.16.2
+License: Apache-2.0 OR MIT
+Source: https://github.com/linebender/svgtypes
 
 syn 2.0.117
 License: MIT OR Apache-2.0
@@ -826,9 +1026,21 @@ time-core 0.1.8
 License: MIT OR Apache-2.0
 Source: https://github.com/time-rs/time
 
+tiny-skia 0.12.0
+License: BSD-3-Clause
+Source: https://github.com/linebender/tiny-skia
+
+tiny-skia-path 0.12.0
+License: BSD-3-Clause
+Source: https://github.com/linebender/tiny-skia/tree/master/path
+
 tinystr 0.8.3
 License: Unicode-3.0
 Source: https://github.com/unicode-org/icu4x
+
+tinyvec 1.13.3
+License: Zlib OR Apache-2.0 OR MIT
+Source: https://github.com/Lokathor/tinyvec
 
 toml 1.1.2+spec-1.1.0
 License: MIT OR Apache-2.0
@@ -870,13 +1082,25 @@ typenum 1.20.0
 License: MIT OR Apache-2.0
 Source: https://github.com/paholg/typenum
 
+unicode-bidi 0.3.18
+License: MIT OR Apache-2.0
+Source: https://github.com/servo/unicode-bidi
+
 unicode-ident 1.0.24
 License: (MIT OR Apache-2.0) AND Unicode-3.0
 Source: https://github.com/dtolnay/unicode-ident
 
+unicode-script 0.5.9
+License: MIT OR Apache-2.0
+Source: https://github.com/unicode-rs/unicode-script
+
 unicode-segmentation 1.13.2
 License: MIT OR Apache-2.0
 Source: https://github.com/unicode-rs/unicode-segmentation
+
+unicode-vo 0.1.0
+License: MIT OR Apache-2.0
+Source: https://github.com/RazrFalcon/unicode-vo
 
 unicode-width 0.2.2
 License: MIT OR Apache-2.0
@@ -885,6 +1109,10 @@ Source: https://github.com/unicode-rs/unicode-width
 url 2.5.9
 License: MIT OR Apache-2.0
 Source: https://github.com/servo/rust-url
+
+usvg 0.51.0
+License: Apache-2.0 OR MIT
+Source: https://github.com/linebender/resvg
 
 utf8_iter 1.0.4
 License: Apache-2.0 OR MIT
@@ -1087,6 +1315,10 @@ xml-rs 0.8.28
 License: MIT
 Source: https://github.com/kornelski/xml-rs
 
+xmlwriter 0.1.0
+License: MIT
+Source: https://github.com/RazrFalcon/xmlwriter
+
 yoke 0.8.2
 License: Unicode-3.0
 Source: https://github.com/unicode-org/icu4x
@@ -1185,9 +1417,44 @@ Files:
 System Resources and External Tools
 -----------------------------------
 
-SuiSuiView may load an installed system font for CJK text fallback. Those
-system fonts are read from the user's operating system and are not
-redistributed by SuiSuiView.
+SuiSuiView may load an installed system font for CJK text fallback, and SVG
+pages that contain text are drawn with installed system fonts. Those system
+fonts are read from the user's operating system and are not redistributed by
+SuiSuiView.
+
+HEIC/HEIF, JPEG XR and camera RAW pages are decoded by Windows Imaging
+Component codecs that are part of Windows or that the user installs from the
+Microsoft Store (HEIF Image Extensions, HEVC Video Extensions, Raw Image
+Extension). SuiSuiView calls them through the operating system and bundles or
+redistributes none of them. The Rust `windows` crate it uses for the calls is
+listed above.
+
+Archive and Image Format Libraries
+----------------------------------
+
+These pure-Rust libraries are in the default binary and listed above; this
+section names the components behind each format and the notices their
+BSD-style licenses ask to keep with the binary.
+
+7Z/CB7 (format-7z): sevenz-rust2 (Apache-2.0), decode-only; its archive
+creation feature is not compiled in. It uses lzma-rust2 (Apache-2.0),
+ppmd-rust (CC0-1.0 OR MIT-0), the bzip2/libbz2-rs-sys and zstd libraries
+listed above, and crc32fast.
+
+JPEG XL (format-jxl): jxl-oxide and its jxl-* crates (MIT OR Apache-2.0),
+color conversion through the Little CMS library listed below, rayon (MIT OR
+Apache-2.0), and brotli-decompressor (BSD-3-Clause OR MIT) with
+alloc-no-stdlib and alloc-stdlib (BSD-3-Clause):
+Copyright (c) 2016 Dropbox, Inc. All rights reserved.
+
+SVG (format-svg): resvg and usvg (Apache-2.0 OR MIT), filtra (Apache-2.0 OR
+MIT), roxmltree, simplecss, svgtypes and kurbo (MIT and/or Apache-2.0),
+fontdb (MIT), harfrust (MIT), skrifa and read-fonts (MIT OR Apache-2.0), and
+tiny-skia and tiny-skia-path (BSD-3-Clause):
+Copyright (c) 2011 Google Inc. All rights reserved.
+Copyright (c) 2020 Yevhenii Reizner All rights reserved.
+
+The BSD-3-Clause terms for these components are in License Texts below.
 
 Native WebP Codec
 -----------------
