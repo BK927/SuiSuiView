@@ -49,14 +49,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowPlacement, IsIconic,
     IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW,
     SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPlacement,
-    SetWindowPos, SetWindowTextW, ShowWindow, UnregisterClassW, CREATESTRUCTW, CS_HREDRAW,
-    CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, GWL_STYLE, HCURSOR, HICON, HTCAPTION, HTCLIENT,
-    HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, MINMAXINFO, MNC_CLOSE,
-    SIZE_MINIMIZED, SM_IMMENABLED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    SW_SHOWMAXIMIZED, SW_SHOWNORMAL, WINDOWPLACEMENT, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
-    WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE,
-    WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    SetWindowPos, SetWindowTextW, ShowWindow, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
+    GWLP_USERDATA, GWL_STYLE, HCURSOR, HICON, HTCAPTION, HTCLIENT, HWND_NOTOPMOST, HWND_TOP,
+    HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, MINMAXINFO, MNC_CLOSE, SIZE_MINIMIZED,
+    SM_IMMENABLED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
+    SW_SHOWNORMAL, WINDOWPLACEMENT, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DEADCHAR,
+    WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_EXITMENULOOP,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUCHAR, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN,
@@ -826,18 +826,7 @@ impl Shared {
     }
 
     fn on_drop_files(&self, hdrop: HDROP) {
-        let count = unsafe { DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0) };
-        let mut paths = Vec::new();
-        for index in 0..count {
-            let len = unsafe { DragQueryFileW(hdrop, index, std::ptr::null_mut(), 0) };
-            let mut buffer = vec![0u16; len as usize + 1];
-            let written = unsafe { DragQueryFileW(hdrop, index, buffer.as_mut_ptr(), len + 1) };
-            buffer.truncate(written as usize);
-            use std::os::windows::ffi::OsStringExt as _;
-            paths.push(std::path::PathBuf::from(std::ffi::OsString::from_wide(
-                &buffer,
-            )));
-        }
+        let paths = dropped_paths(hdrop);
         unsafe { DragFinish(hdrop) };
         let mut input = self.input.borrow_mut();
         input.raw.hovered_files.clear();
@@ -850,6 +839,21 @@ impl Shared {
         drop(input);
         self.needs_redraw.set(true);
     }
+}
+
+/// The paths in a shell drop (`WM_DROPFILES`), in drop order.
+fn dropped_paths(hdrop: HDROP) -> Vec<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+    let count = unsafe { DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0) };
+    (0..count)
+        .map(|index| {
+            let len = unsafe { DragQueryFileW(hdrop, index, std::ptr::null_mut(), 0) };
+            let mut buffer = vec![0u16; len as usize + 1];
+            let written = unsafe { DragQueryFileW(hdrop, index, buffer.as_mut_ptr(), len + 1) };
+            buffer.truncate(written as usize);
+            std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer))
+        })
+        .collect()
 }
 
 /// Posts the cross-thread wake-up; `Send` so egui's repaint callback can own
@@ -1351,9 +1355,8 @@ impl Drop for Window {
             if !self.icon.is_null() {
                 DestroyIcon(self.icon);
             }
-            let class_name = wide(CLASS_NAME);
-            UnregisterClassW(class_name.as_ptr(), GetModuleHandleW(std::ptr::null()));
         }
+        // The class stays registered for the process, as winit's does.
     }
 }
 
@@ -1755,3 +1758,6 @@ fn get_x_lparam(lparam: LPARAM) -> i32 {
 fn get_y_lparam(lparam: LPARAM) -> i32 {
     i32::from(hiword(lparam as u32) as i16)
 }
+
+#[cfg(test)]
+mod tests;
