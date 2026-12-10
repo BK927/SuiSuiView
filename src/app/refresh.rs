@@ -1,7 +1,7 @@
 use super::{opening, OpenOrigin, SuiSuiViewApp};
 use crate::core::source::{BookSource, SharedSource, SourceError};
 use crate::core::worker::NavigationDirection;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::thread;
 
 /// True when the open book is a snapshot of image files on disk, whose pages
@@ -10,31 +10,6 @@ use std::thread;
 /// Archive and plugin pages cannot change one by one.
 pub(in crate::app) fn book_tracks_folder_files(origin: Option<OpenOrigin>) -> bool {
     matches!(origin, Some(OpenOrigin::Folder | OpenOrigin::SingleImage))
-}
-
-/// The image a single-image book should be keyed by after a refresh, or `None`
-/// to keep its key. Such a book keys its record, bookmarks and a renderer
-/// restart by the image it was opened from (`opened_path`); once that file is
-/// gone the key would name a missing file, so it moves to the page now shown.
-/// The snapshot is checked first, so `exists` runs only for a path the new
-/// snapshot does not list verbatim (a spelling that differs only in case).
-pub(in crate::app) fn single_image_key_after_refresh(
-    origin: Option<OpenOrigin>,
-    opened_path: Option<&Path>,
-    new: &dyn BookSource,
-    current_page: usize,
-    exists: impl Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    if origin != Some(OpenOrigin::SingleImage) {
-        return None;
-    }
-    let opened_path = opened_path?;
-    let listed = (0..new.page_count())
-        .any(|index| new.page_file_path(index).as_deref() == Some(opened_path));
-    if listed || exists(opened_path) {
-        return None;
-    }
-    new.page_file_path(current_page)
 }
 
 /// One in-flight snapshot rebuild for the currently open folder book.
@@ -245,31 +220,14 @@ impl SuiSuiViewApp {
         // image off. `page_name` is the identity to re-resolve them by; a name that
         // no longer exists means the file itself is gone. They are scoped by the
         // book's bookmark path: the folder, or for a single image the image it
-        // was opened from.
-        let mut bookmark_path = self
+        // was opened from. That key stays even when the opened image is the
+        // file that went (owner decision): a jump to its bookmarks from
+        // another book says the file is missing instead of following a
+        // silently rewritten key.
+        let bookmark_path = self
             .current_bookmark_path(old_source.as_ref())
             .to_path_buf();
-        let mut rekeyed_path = single_image_key_after_refresh(
-            self.session.open_origin,
-            self.session.opened_path.as_deref(),
-            new_source.as_ref(),
-            self.session.current_page,
-            Path::exists,
-        );
         if let Some(book_id) = self.session.book_id.clone() {
-            if let Some(new_path) = rekeyed_path.as_ref() {
-                // Keep the old key if its bookmarks cannot follow the new one.
-                match self
-                    .store
-                    .move_page_bookmarks(&book_id, &bookmark_path, new_path)
-                {
-                    Ok(_) => bookmark_path.clone_from(new_path),
-                    Err(error) => {
-                        rekeyed_path = None;
-                        self.notify_state_save_failed(&error);
-                    }
-                }
-            }
             match self
                 .store
                 .remap_page_bookmarks(&book_id, &bookmark_path, |page_name| {
@@ -297,9 +255,6 @@ impl SuiSuiViewApp {
         });
         self.clear_pending_page_turns();
         self.session.source = Some(new_source.clone());
-        if let Some(new_path) = rekeyed_path {
-            self.session.opened_path = Some(new_path);
-        }
 
         // Instance change bumps the worker epoch; book_id equality preserves its
         // caches (LRU / source bytes / hints), so nothing re-decodes.

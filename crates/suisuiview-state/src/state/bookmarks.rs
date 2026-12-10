@@ -530,59 +530,6 @@ impl StateStore {
         Ok(result.unwrap_or(false))
     }
 
-    /// Move this book's bookmarks from `old_path` to `new_path`. A book opened
-    /// from a single image scopes its bookmarks by that image; when the file is
-    /// deleted the book is re-keyed onto another image of the same folder, and
-    /// its bookmarks follow instead of pointing at a missing file. A bookmark
-    /// for a page already bookmarked under `new_path` (same remembered name, or
-    /// same index when either has no name) is dropped rather than duplicated.
-    pub fn move_page_bookmarks(
-        &mut self,
-        book_id: &str,
-        old_path: &Path,
-        new_path: &Path,
-    ) -> std::io::Result<bool> {
-        let old_path = path_key(old_path);
-        let new_path = path_key(new_path);
-        if old_path == new_path {
-            return Ok(false);
-        }
-        let now = now_unix_nanos();
-        let result = self.mutate_book_record(book_id, move |record| {
-            let existing: Vec<(Option<String>, usize)> = record
-                .page_bookmarks
-                .iter()
-                .filter(|bookmark| bookmark.source_path == new_path)
-                .map(|bookmark| (bookmark.page_name.clone(), bookmark.page))
-                .collect();
-            let mut changed = false;
-            record.page_bookmarks.retain_mut(|bookmark| {
-                if bookmark.source_path != old_path {
-                    return true;
-                }
-                changed = true;
-                let duplicate = existing.iter().any(|(page_name, page)| {
-                    match (page_name.as_deref(), bookmark.page_name.as_deref()) {
-                        (Some(existing_name), Some(moved_name)) => existing_name == moved_name,
-                        _ => *page == bookmark.page,
-                    }
-                });
-                if duplicate {
-                    return false;
-                }
-                bookmark.source_path.clone_from(&new_path);
-                bookmark.updated_at = now;
-                true
-            });
-            if changed {
-                record.page_bookmarks.sort_by(page_bookmark_order);
-                record.updated_at = now;
-            }
-            (changed, changed)
-        })?;
-        Ok(result.unwrap_or(false))
-    }
-
     /// Attach the AUTO upscaler probe outcome to an existing book record. Mirrors the
     /// bookmark read-modify-write path so a buffered pending record stays consistent; a
     /// no-op if the record does not exist yet (callers persist it first) or is unchanged.

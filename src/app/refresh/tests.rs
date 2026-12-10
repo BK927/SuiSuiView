@@ -1,6 +1,6 @@
 use super::{
-    book_tracks_folder_files, folder_page_file_vanished, remap_current_page,
-    single_image_key_after_refresh, ticket_matches, RefreshTicket,
+    book_tracks_folder_files, folder_page_file_vanished, remap_current_page, ticket_matches,
+    RefreshTicket,
 };
 use crate::app::OpenOrigin;
 use crate::core::source::{open_source_from_path, BookSource, FolderSource};
@@ -203,67 +203,6 @@ fn single_image_book_refresh_follows_deleted_and_added_files() {
     assert_eq!(new.book_id(), old.book_id());
     let current = remap_current_page(old.as_ref(), new.as_ref(), 2, NavigationDirection::Forward);
     assert_eq!(new.page_name(current), Some("p3.jpg"));
-
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn single_image_key_moves_only_when_the_opened_image_is_gone() {
-    let dir = temp_test_dir("single-image-key");
-    for name in ["p1.jpg", "p2.jpg", "p3.jpg"] {
-        fs::write(dir.join(name), b"x").unwrap();
-    }
-    let opened = dir.join("p2.jpg");
-    let source = FolderSource::open_direct(&dir).unwrap();
-    let never_exists = |_: &Path| false;
-
-    // Still listed: the key stays, and the file system is not consulted.
-    assert_eq!(
-        single_image_key_after_refresh(
-            Some(OpenOrigin::SingleImage),
-            Some(&opened),
-            &source,
-            0,
-            |_| panic!("listed paths need no file check"),
-        ),
-        None
-    );
-
-    fs::remove_file(&opened).unwrap();
-    let refreshed = source.refresh_snapshot().unwrap().unwrap();
-    // Gone: the key moves to the page now shown.
-    assert_eq!(
-        single_image_key_after_refresh(
-            Some(OpenOrigin::SingleImage),
-            Some(&opened),
-            refreshed.as_ref(),
-            1,
-            never_exists,
-        ),
-        Some(dir.join("p3.jpg"))
-    );
-    // Not listed verbatim but still on disk (another spelling): keep the key.
-    assert_eq!(
-        single_image_key_after_refresh(
-            Some(OpenOrigin::SingleImage),
-            Some(&opened),
-            refreshed.as_ref(),
-            1,
-            |_| true,
-        ),
-        None
-    );
-    // A folder book is keyed by the folder, never by a page.
-    assert_eq!(
-        single_image_key_after_refresh(
-            Some(OpenOrigin::Folder),
-            Some(&dir),
-            refreshed.as_ref(),
-            1,
-            never_exists,
-        ),
-        None
-    );
 
     let _ = fs::remove_dir_all(&dir);
 }
