@@ -513,6 +513,48 @@ fn archive_page_name_cleanup_finds_resume_paths_when_recent_locations_are_disabl
 }
 
 #[test]
+fn archive_page_name_cleanup_covers_7z_books_and_keeps_folders() {
+    let base = unique_base("archive-name-cleanup-7z");
+    let mut store = store_at(&base);
+    for (book_id, path) in [
+        ("comic-7z", "C:/books/comic.CB7"),
+        ("generic-7z", "C:/books/pages.7z"),
+        ("folder", "C:/books/folder"),
+    ] {
+        store
+            .upsert_book_record(BookRecordInput {
+                book_id,
+                title: book_id,
+                last_page: 1,
+                last_page_name: Some("002.jpg"),
+                total_pages: 3,
+                path: Path::new(path),
+                reading_direction: ReadingDirection::RightToLeft,
+                fit_mode: FitMode::FitPage,
+                manual_zoom: None,
+                view_mode: None,
+                strip_offset_frac: None,
+                smart_spread_phase: 0,
+            })
+            .unwrap();
+    }
+
+    // The record's name and its path position's name, for each 7z book.
+    assert_eq!(store.clear_archive_page_names().unwrap(), 4);
+    for book_id in ["comic-7z", "generic-7z"] {
+        let record = store.book_record(book_id).unwrap();
+        assert_eq!(record.last_page, 1);
+        assert!(record.last_page_name.is_none());
+        assert!(record
+            .path_positions
+            .values()
+            .all(|position| position.last_page_name.is_none()));
+    }
+    let folder = store.book_record("folder").unwrap();
+    assert_eq!(folder.last_page_name.as_deref(), Some("002.jpg"));
+}
+
+#[test]
 fn smoke_real_folder_book_resume_round_trip() {
     use suisuiview_source::source::open_source_from_path;
 

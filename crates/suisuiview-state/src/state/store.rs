@@ -463,9 +463,16 @@ fn looks_like_archive_book(record: &BookRecord) -> bool {
         .any(|path| path_looks_like_archive(path))
 }
 
+/// Archive books whose resume position may hold an internal page name: ZIP/CBZ
+/// and 7Z/CB7 (read by the app or, in builds without the 7z reader, a plugin).
 fn path_looks_like_archive(path: &str) -> bool {
     Path::new(path)
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "zip" | "cbz"))
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "zip" | "cbz" | "7z" | "cb7"
+            )
+        })
 }
