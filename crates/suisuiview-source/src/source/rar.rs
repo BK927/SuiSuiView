@@ -15,6 +15,8 @@ use super::{
 use crate::plugin::transport::Launcher;
 use blake3::Hasher;
 use std::borrow::Cow;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +30,20 @@ pub use client::{default_worker_path, WORKER_EXE};
 use client::{ClientError, Listing, WorkerClient, WorkerLauncher};
 use stream::{PageStream, Restart};
 use wire::{ErrorCode, Unsupported};
+
+/// `Rar!` starts both RAR 1.5-4.x and RAR 5 archives.
+const SIGNATURE: &[u8] = b"Rar!";
+
+/// Whether the file starts with a RAR signature, whatever its extension.
+pub(super) fn has_signature(path: &Path) -> Result<bool, SourceError> {
+    let mut signature = [0_u8; 6];
+    let mut file = File::open(path)?;
+    match file.read_exact(&mut signature) {
+        Ok(()) => Ok(signature == SIGNATURE),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
 
 pub struct RarSource {
     path: PathBuf,

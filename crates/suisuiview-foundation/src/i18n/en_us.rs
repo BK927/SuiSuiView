@@ -409,6 +409,8 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("settings.file_associations.comics.desc", "Archive formats treated as comic books."),
     ("settings.file_associations.archives.title", "Generic Archives"),
     ("settings.file_associations.archives.desc", "Archive formats such as ZIP that are often used for other purposes. They are not selected by default."),
+    ("settings.file_associations.cbr_label", "Comic book RAR (CBR)"),
+    ("settings.file_associations.rar_label", "Generic RAR archive"),
     ("settings.decoder.mode.title", "Decode Mode"),
     ("settings.decoder.mode.desc", "Internal image loading mode."),
     ("settings.decoder.mode.help", "Auto Fast uses the app default fast paths, Compatibility uses the image crate baseline, and Custom lets you choose per-format decoders."),

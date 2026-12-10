@@ -11,9 +11,12 @@ default-run = "suisuiview"
 # The windowless core lives in the layered crates under `crates/`; each
 # feature below is forwarded to the crates that test it.
 [features]
-default = ["native-webp"]
+default = ["native-webp", "format-rar"]
 dev-bench = ["dep:suisuiview-bench"]
 native-webp = ["dep:webp", "suisuiview-foundation/native-webp", "suisuiview-render/native-webp"]
+# Read-only RAR/CBR books through suisuiview-archive-worker, which runs
+# libarchive in its own process and ships beside the app.
+format-rar = ["suisuiview-foundation/format-rar"]
 native-avif = ["suisuiview-foundation/native-avif", "suisuiview-render/native-avif"]
 native-ai = ["suisuiview-foundation/native-ai", "suisuiview-source/native-ai", "suisuiview-render/native-ai"]
 perf-dev = ["suisuiview-foundation/perf-dev", "suisuiview-state/perf-dev", "suisuiview-render/perf-dev"]

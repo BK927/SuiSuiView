@@ -3,7 +3,7 @@
 //! in `suisuiview-archive-worker`.
 
 use super::wire::{self, ArchiveInfo, EntryInfo, ErrorCode, Request, Unsupported};
-use super::{OpenOptions, RarSource};
+use super::{has_signature, OpenOptions, RarSource};
 use crate::plugin::transport::{LaunchedPlugin, Launcher, PluginProcess};
 use crate::source::{BookSource, PageReadSourceKind, SourceError};
 use std::io::{self, BufReader, PipeReader, PipeWriter, Write};
@@ -589,6 +589,25 @@ fn a_reopened_source_reads_with_its_own_worker() {
     assert_eq!(other.book_id(), source.book_id());
     assert_eq!(other.read_page(2).unwrap(), page_bytes(3, 10));
     assert_eq!(fake.stats.launches.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn rar_files_are_recognized_by_signature() {
+    let dir = std::env::temp_dir().join(format!("suisuiview-rar-sig-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rar4 = dir.join("a.cbz");
+    std::fs::write(&rar4, b"Rar! rest").unwrap();
+    let rar5 = dir.join("b.cbr");
+    std::fs::write(&rar5, b"Rar! rest").unwrap();
+    let zip = dir.join("c.cbr");
+    std::fs::write(&zip, b"PKrest").unwrap();
+    let short = dir.join("d.cbr");
+    std::fs::write(&short, b"Rar").unwrap();
+    assert!(has_signature(&rar4).unwrap());
+    assert!(has_signature(&rar5).unwrap());
+    assert!(!has_signature(&zip).unwrap());
+    assert!(!has_signature(&short).unwrap());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

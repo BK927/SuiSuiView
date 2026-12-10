@@ -4,21 +4,22 @@ use crate::plugin::manifest::{
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-/// The example from ADR 0006.
+/// The example from ADR 0006, for a format SuiSuiView does not read itself
+/// (the ADR's RAR example became built-in with the RAR reader).
 fn adr_example() -> Value {
     json!({
-        "id": "example.unrar",
-        "name": "RAR/CBR",
+        "id": "example.unace",
+        "name": "ACE/CBA",
         "version": "1.0.0",
         "protocol": "1",
-        "command": "unrar-plugin.exe",
+        "command": "unace-plugin.exe",
         "args": [],
         "contributes": {
-            "sources": [{ "id": "rar", "extensions": ["rar", "cbr"] }],
+            "sources": [{ "id": "ace", "extensions": ["ace", "cba"] }],
             "catalogs": [],
-            "settings": [{ "key": "unrar_path", "type": "path", "title": "unrar.exe" }]
+            "settings": [{ "key": "unace_path", "type": "path", "title": "unace.exe" }]
         },
-        "permissions": { "network": [], "filesystem": "opened-book", "spawn": ["unrar.exe"] },
+        "permissions": { "network": [], "filesystem": "opened-book", "spawn": ["unace.exe"] },
         "contentWarning": false
     })
 }
@@ -36,8 +37,8 @@ fn edited(edit: impl FnOnce(&mut Value)) -> Result<PluginManifest, ManifestError
 #[test]
 fn the_adr_example_parses() {
     let manifest = parse(&adr_example()).unwrap();
-    assert_eq!(manifest.id, "example.unrar");
-    assert_eq!(manifest.name.resolve("ko-KR"), "RAR/CBR");
+    assert_eq!(manifest.id, "example.unace");
+    assert_eq!(manifest.name.resolve("ko-KR"), "ACE/CBA");
     assert_eq!(
         manifest.contributes.sources[0].kind(),
         SourceKind::FileBacked
@@ -49,8 +50,8 @@ fn the_adr_example_parses() {
     );
     assert!(!manifest.content_warning);
     assert_eq!(
-        manifest.command_path(std::path::Path::new("plugins/example.unrar")),
-        std::path::Path::new("plugins/example.unrar").join("unrar-plugin.exe")
+        manifest.command_path(std::path::Path::new("plugins/example.unace")),
+        std::path::Path::new("plugins/example.unace").join("unace-plugin.exe")
     );
 }
 
@@ -110,11 +111,22 @@ fn a_different_protocol_major_is_reported_separately() {
 
 #[test]
 fn license_restricted_formats_can_be_claimed() {
-    for extension in ["rar", "cbr", "heic", "bpg", "7z", "epub"] {
+    for extension in ["heic", "bpg", "7z", "epub"] {
         let result = edited(|manifest| {
             manifest["contributes"]["sources"][0]["extensions"] = json!([extension]);
         });
         assert!(result.is_ok(), "{extension}: {result:?}");
+    }
+}
+
+#[test]
+fn rar_is_claimable_only_without_the_built_in_reader() {
+    let reader = suisuiview_foundation::formats::is_rar_book_extension("rar");
+    for extension in ["rar", "cbr"] {
+        let result = edited(|manifest| {
+            manifest["contributes"]["sources"][0]["extensions"] = json!([extension]);
+        });
+        assert_eq!(result.is_ok(), !reader, "{extension}: {result:?}");
     }
 }
 
@@ -140,13 +152,13 @@ fn invalid_manifests_are_rejected() {
         ("/args", json!(["a\u{0}b"])),
         (
             source,
-            json!({ "id": "rar", "extensions": ["rar"], "scheme": "rar" }),
+            json!({ "id": "ace", "extensions": ["ace"], "scheme": "ace" }),
         ),
-        (source, json!({ "id": "rar" })),
-        (source, json!({ "id": "Rar", "extensions": ["rar"] })),
-        (source, json!({ "id": "rar", "extensions": [".rar"] })),
-        (source, json!({ "id": "rar", "extensions": ["RAR"] })),
-        (source, json!({ "id": "rar", "extensions": ["rar", "rar"] })),
+        (source, json!({ "id": "ace" })),
+        (source, json!({ "id": "Ace", "extensions": ["ace"] })),
+        (source, json!({ "id": "ace", "extensions": [".ace"] })),
+        (source, json!({ "id": "ace", "extensions": ["ACE"] })),
+        (source, json!({ "id": "ace", "extensions": ["ace", "ace"] })),
         (source, json!({ "id": "jpeg", "extensions": ["jpg"] })),
         (source, json!({ "id": "zip", "extensions": ["zip"] })),
         (source, json!({ "id": "cbz", "extensions": ["cbz"] })),
@@ -156,7 +168,7 @@ fn invalid_manifests_are_rejected() {
         (source, json!({ "id": "web", "scheme": "1arca" })),
         (
             source,
-            json!({ "id": "rar", "extensions": ["rar"], "title": "" }),
+            json!({ "id": "ace", "extensions": ["ace"], "title": "" }),
         ),
         (
             setting,
@@ -218,14 +230,14 @@ fn invalid_manifests_are_rejected() {
 fn structural_mistakes_are_rejected() {
     let repeated_extension = edited(|manifest| {
         manifest["contributes"]["sources"] = json!([
-            { "id": "rar", "extensions": ["rar"] },
-            { "id": "cbr", "extensions": ["rar"] }
+            { "id": "ace", "extensions": ["ace"] },
+            { "id": "cba", "extensions": ["ace"] }
         ]);
     });
     let repeated_source = edited(|manifest| {
         manifest["contributes"]["sources"] = json!([
-            { "id": "rar", "extensions": ["rar"] },
-            { "id": "rar", "extensions": ["cbr"] }
+            { "id": "ace", "extensions": ["ace"] },
+            { "id": "ace", "extensions": ["cba"] }
         ]);
     });
     let unknown_catalog_source = edited(|manifest| {

@@ -1,4 +1,4 @@
-use crate::core::formats::descriptor_for_extension;
+use crate::core::formats::{descriptor_for_extension, is_rar_book_extension};
 use crate::core::natural::cmp_natural;
 use crate::core::source::{classify_path, SourceKind};
 use crate::core::worker::NavigationDirection;
@@ -190,6 +190,9 @@ fn is_sibling_book_entry(entry: &fs::DirEntry, path: &Path) -> bool {
                 .and_then(|extension| extension.to_str())
                 .unwrap_or_default();
             if ext.eq_ignore_ascii_case("zip") || ext.eq_ignore_ascii_case("cbz") {
+                return true;
+            }
+            if is_rar_book_extension(ext) {
                 return true;
             }
             if descriptor_for_extension(ext).is_some_and(|descriptor| descriptor.is_image_page()) {

@@ -284,6 +284,8 @@ impl SuiSuiViewApp {
                     .checkbox(&mut selected, match target.id {
                         "cbz" => i18n.text("settings.file_associations.cbz_label"),
                         "zip" => i18n.text("settings.file_associations.zip_label"),
+                        "cbr" => i18n.text("settings.file_associations.cbr_label"),
+                        "rar" => i18n.text("settings.file_associations.rar_label"),
                         _ => target.label.to_owned(),
                     })
                     .on_hover_text(&extension_text)
@@ -394,6 +396,25 @@ fn extend_optional_targets(targets: &mut Vec<FileAssociationTarget>) {
         category: FileAssociationCategory::Images,
         default_selected: true,
     });
+    // Comic RAR like CBZ; generic RAR like ZIP, opt-in because most RAR
+    // files are not comics.
+    #[cfg(feature = "format-rar")]
+    targets.extend([
+        FileAssociationTarget {
+            id: "cbr",
+            label: "Comic book RAR",
+            extensions: &[".cbr"],
+            category: FileAssociationCategory::Comics,
+            default_selected: true,
+        },
+        FileAssociationTarget {
+            id: "rar",
+            label: "Generic RAR archive",
+            extensions: &[".rar"],
+            category: FileAssociationCategory::GenericArchives,
+            default_selected: false,
+        },
+    ]);
 }
 
 fn all_known_extensions(targets: &[FileAssociationTarget]) -> Vec<&'static str> {
@@ -531,6 +552,8 @@ mod tests {
         assert!(extensions.contains(&".jpg"));
         assert!(extensions.contains(&".cbz"));
         assert!(!extensions.contains(&".zip"));
+        assert_eq!(extensions.contains(&".cbr"), cfg!(feature = "format-rar"));
+        assert!(!extensions.contains(&".rar"));
     }
 
     #[test]
@@ -539,6 +562,7 @@ mod tests {
         let all = super::all_known_extensions(&targets);
         for extension in &all {
             assert!(*extension == ".zip" || *extension == ".cbz" ||
+                crate::core::formats::is_rar_book_extension(extension) ||
                 crate::core::formats::descriptor_for_extension(extension.trim_start_matches('.'))
                     .is_some_and(|f| f.is_image_page()), "unsupported association {extension}");
         }
@@ -558,6 +582,7 @@ mod tests {
         let extensions = selection.selected_extensions(&targets);
 
         assert!(extensions.contains(&".zip"));
+        assert_eq!(extensions.contains(&".rar"), cfg!(feature = "format-rar"));
     }
 
     #[test]

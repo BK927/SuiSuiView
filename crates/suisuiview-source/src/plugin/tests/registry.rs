@@ -33,8 +33,8 @@ fn install_json(root: &Path, dir_name: &str, manifest: &Value) {
 #[test]
 fn scan_loads_valid_plugins_and_reports_the_rest() {
     let root = temp_test_dir("registry-scan");
-    let rar = json!([{ "id": "rar", "extensions": ["rar", "cbr"] }]);
-    install_json(&root, "good.rar", &manifest("good.rar", rar));
+    let ace = json!([{ "id": "ace", "extensions": ["ace", "cba"] }]);
+    install_json(&root, "good.ace", &manifest("good.ace", ace));
     install_json(
         &root,
         "remote",
@@ -55,7 +55,7 @@ fn scan_loads_valid_plugins_and_reports_the_rest() {
     install_json(
         &root,
         "zz.dup",
-        &manifest("zz.dup", json!([{ "id": "cbr", "extensions": ["cbr"] }])),
+        &manifest("zz.dup", json!([{ "id": "cba", "extensions": ["cba"] }])),
     );
     fs::create_dir_all(root.join("empty")).unwrap();
     fs::write(root.join("notes.txt"), b"not a plugin").unwrap();
@@ -67,7 +67,7 @@ fn scan_loads_valid_plugins_and_reports_the_rest() {
         .iter()
         .map(|plugin| plugin.id())
         .collect();
-    assert_eq!(ids, ["good.rar", "remote"]);
+    assert_eq!(ids, ["good.ace", "remote"]);
     let problems: Vec<_> = registry
         .problems()
         .iter()
@@ -90,19 +90,19 @@ fn scan_loads_valid_plugins_and_reports_the_rest() {
     assert!(matches!(
         problems[4],
         ("zz.dup", ProblemReason::Conflict { claim, owner })
-            if claim == "extension cbr" && owner == "good.rar"
+            if claim == "extension cba" && owner == "good.ace"
     ));
 
-    let (plugin, source) = registry.source_for_extension(".CBR").unwrap();
-    assert_eq!((plugin.id(), source.id.as_str()), ("good.rar", "rar"));
+    let (plugin, source) = registry.source_for_extension(".CBA").unwrap();
+    assert_eq!((plugin.id(), source.id.as_str()), ("good.ace", "ace"));
     assert!(registry.source_for_extension("zip").is_none());
     let (plugin, source) = registry.source_for_scheme("arca").unwrap();
     assert_eq!((plugin.id(), source.kind()), ("remote", SourceKind::Remote));
 
-    let launcher = registry.get("good.rar").unwrap().launcher();
-    assert_eq!(launcher.program, root.join("good.rar").join("plugin.exe"));
+    let launcher = registry.get("good.ace").unwrap().launcher();
+    assert_eq!(launcher.program, root.join("good.ace").join("plugin.exe"));
     assert_eq!(launcher.args, ["--stdio"]);
-    assert_eq!(launcher.current_dir, root.join("good.rar"));
+    assert_eq!(launcher.current_dir, root.join("good.ace"));
 
     let _ = fs::remove_dir_all(&root);
 }

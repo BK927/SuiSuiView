@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use suisuiview_foundation::formats::{
-    descriptor_for_extension, is_image_page_name, unsupported_message_for_extension, FormatPolicy,
+    descriptor_for_extension, is_image_page_name, is_rar_book_extension,
+    unsupported_message_for_extension, FormatPolicy,
 };
 use suisuiview_foundation::natural::cmp_natural;
 use zip::ZipArchive;
@@ -287,6 +288,9 @@ impl From<zip::result::ZipError> for SourceError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
     Folder,
+    /// A built-in archive book: ZIP/CBZ, and RAR/CBR in `format-rar`
+    /// builds. They share every app-side behavior (bookmarks, siblings,
+    /// deletion).
     ZipCbz,
     SingleImage,
     /// A real file whose extension an enabled plugin claims.
@@ -314,6 +318,9 @@ pub fn classify_path(path: &Path) -> SourceKind {
         .unwrap_or_default();
 
     if extension.eq_ignore_ascii_case("zip") || extension.eq_ignore_ascii_case("cbz") {
+        return SourceKind::ZipCbz;
+    }
+    if is_rar_book_extension(extension) {
         return SourceKind::ZipCbz;
     }
 
@@ -360,9 +367,7 @@ fn open_source_with_intent(
         SourceKind::Folder => {
             FolderSource::open(path).map(|source| (Arc::new(source) as SharedSource, None))
         }
-        SourceKind::ZipCbz => {
-            ZipCbzSource::open(path).map(|source| (Arc::new(source) as SharedSource, None))
-        }
+        SourceKind::ZipCbz => open_archive(path).map(|source| (source, None)),
         SourceKind::PluginFile => plugin::open_file_backed(path, intent),
         SourceKind::PluginRemote => plugin::open_remote(path, intent),
         SourceKind::SingleImage => {
@@ -408,6 +413,25 @@ fn open_source_with_intent(
                     .unwrap_or_else(|| format!("Unsupported file type: {}", path.display())),
             ))
         }
+    }
+}
+
+/// Opens a built-in archive by its signature, so a `.cbz` holding RAR data
+/// (or a `.cbr` holding ZIP data, both common) still opens.
+fn open_archive(path: &Path) -> Result<SharedSource, SourceError> {
+    if is_rar_book_extension("rar") && rar::has_signature(path)? {
+        return RarSource::open(path).map(|source| Arc::new(source) as SharedSource);
+    }
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default();
+    match ZipCbzSource::open(path) {
+        Ok(source) => Ok(Arc::new(source) as SharedSource),
+        Err(SourceError::Zip(_)) if is_rar_book_extension(extension) => Err(
+            SourceError::Unsupported("This file is neither a RAR nor a ZIP archive".to_owned()),
+        ),
+        Err(error) => Err(error),
     }
 }
 

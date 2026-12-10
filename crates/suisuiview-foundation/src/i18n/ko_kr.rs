@@ -409,6 +409,8 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("settings.file_associations.comics.desc", "만화책으로 취급할 압축 포맷입니다."),
     ("settings.file_associations.archives.title", "범용 압축"),
     ("settings.file_associations.archives.desc", "ZIP처럼 다른 용도로도 자주 쓰이는 압축 포맷입니다. 기본 선택에서는 제외됩니다."),
+    ("settings.file_associations.cbr_label", "만화책 RAR (CBR)"),
+    ("settings.file_associations.rar_label", "일반 RAR 압축 파일"),
     ("settings.decoder.mode.title", "디코딩 모드"),
     ("settings.decoder.mode.desc", "이미지를 읽는 내부 방식입니다."),
     ("settings.decoder.mode.help", "Auto Fast는 기본 빠른 경로, 호환성 우선은 image crate 기준 경로, 커스텀은 포맷별 선택을 사용합니다."),

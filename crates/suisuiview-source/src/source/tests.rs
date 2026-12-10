@@ -158,6 +158,45 @@ fn system_codec_formats_are_not_indexed_without_backend() {
 }
 
 #[test]
+fn rar_books_open_like_zip_books_only_with_the_reader() {
+    let reader = suisuiview_foundation::formats::is_rar_book_extension("rar");
+    for name in ["book.rar", "book.CBR"] {
+        assert_eq!(
+            classify_path(Path::new(name)),
+            if reader {
+                SourceKind::ZipCbz
+            } else {
+                SourceKind::UnsupportedRar
+            },
+            "{name}"
+        );
+    }
+    // A `.cbr` that holds ZIP data opens as the ZIP book it is.
+    let dir = temp_test_dir("cbr-holding-zip");
+    let cbr = dir.join("book.cbr");
+    write_test_zip(&cbr);
+    let opened = open_source_from_path(&cbr);
+    if reader {
+        let (source, _) = opened.unwrap();
+        assert_eq!(source.page_count(), 3);
+        assert!(source.book_id().starts_with("zip:"));
+    } else {
+        assert!(opened.is_err());
+    }
+    // Neither RAR nor ZIP.
+    let text = dir.join("notes.cbr");
+    fs::write(&text, b"not an archive").unwrap();
+    let error = open_source_from_path(&text).err().unwrap();
+    if reader {
+        assert!(
+            error.to_string().contains("neither a RAR nor a ZIP"),
+            "{error}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn psd_is_indexed_and_ai_depends_on_native_feature() {
     assert_eq!(
         classify_path(Path::new("preview.psd")),
