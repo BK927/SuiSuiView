@@ -150,9 +150,11 @@ impl WinitHostApp {
         // Lock the render format for this entire frame before page callbacks
         // are built. A checkbox changed inside update_frame applies next frame.
         let color_managed = if app.settings.monitor_color_management {
+            let display = window.current_monitor().and_then(|monitor| monitor.name());
+            let size = window.inner_size();
             self.monitor_color
                 .get_or_insert_with(Default::default)
-                .prepare(&egui_ctx, &window, &painter)
+                .prepare(&egui_ctx, display, [size.width, size.height], &painter)
         } else {
             if self.monitor_color.take().is_some() {
                 super::super::monitor_color::MonitorColor::disable(&egui_ctx);
@@ -293,7 +295,7 @@ fn app_requested_close(viewport_info: &egui::ViewportInfo) -> bool {
         .any(|event| matches!(event, egui::ViewportEvent::Close))
 }
 
-fn tuned_wgpu_configuration() -> WgpuConfiguration {
+pub(in crate::app) fn tuned_wgpu_configuration() -> WgpuConfiguration {
     let mut config = WgpuConfiguration::default();
     if let egui_wgpu::WgpuSetup::CreateNew(create_new) = &mut config.wgpu_setup {
         create_new.instance_descriptor.backends =
