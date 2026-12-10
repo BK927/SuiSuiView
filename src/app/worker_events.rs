@@ -1,6 +1,6 @@
 use super::{
-    refresh, should_allow_cpu_display_upscale, OpenOrigin, PageCacheKey, PageMetrics,
-    SuiSuiViewApp, ViewMode, TEXTURE_PRESENT_REPAINT_DELAY,
+    refresh, should_allow_cpu_display_upscale, PageCacheKey, PageMetrics, SuiSuiViewApp, ViewMode,
+    TEXTURE_PRESENT_REPAINT_DELAY,
 };
 use crate::core::formats::{SystemCodec, UnsupportedContent};
 use crate::core::i18n::I18n;
@@ -332,7 +332,7 @@ impl SuiSuiViewApp {
                 );
                 // A folder page that failed because its file vanished (not a
                 // corrupt decode) means the snapshot is stale; rebuild it.
-                if self.session.open_origin == Some(OpenOrigin::Folder)
+                if refresh::book_tracks_folder_files(self.session.open_origin)
                     && self
                         .session
                         .source

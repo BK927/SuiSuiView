@@ -179,19 +179,20 @@ impl SuiSuiViewApp {
         self.navigate_to_page_turn_target(target, direction);
     }
 
-    /// Folder pages can vanish underneath the open snapshot (external delete).
-    /// For user-driven turns, slide over missing files in the same direction —
-    /// this is the responsive half of the vanish handling: the caller
-    /// (`navigate_to_page_turn_target`) also requests an off-thread snapshot
-    /// refresh (`request_folder_refresh`) that converges the page list, count,
-    /// and position by page identity. Other origins return the target unchanged
-    /// (ZIP pages cannot individually vanish; a single image is one page).
+    /// Folder pages can vanish underneath the open snapshot (external delete),
+    /// including those of a single image, which opens as a book of its folder's
+    /// images. For user-driven turns, slide over missing files in the same
+    /// direction — this is the responsive half of the vanish handling: the
+    /// caller (`navigate_to_page_turn_target`) also requests an off-thread
+    /// snapshot refresh (`request_folder_refresh`) that converges the page list,
+    /// count, and position by page identity. Other origins return the target
+    /// unchanged (archive and plugin pages cannot individually vanish).
     fn skip_missing_page_target(
         &self,
         target: usize,
         direction: NavigationDirection,
     ) -> Option<usize> {
-        if self.session.open_origin != Some(OpenOrigin::Folder) {
+        if !super::refresh::book_tracks_folder_files(self.session.open_origin) {
             return Some(target);
         }
         let source = self.session.source.as_ref()?;
