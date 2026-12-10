@@ -14,3 +14,9 @@ description = "Read-only RAR/RAR5 reader process for SuiSuiView"
 
 [build-dependencies]
 cc = "1.2"
+
+# The tests drive the viewer's RarSource against this binary, and kill its
+# processes (only this test process's own children).
+[dev-dependencies]
+suisuiview-source.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }

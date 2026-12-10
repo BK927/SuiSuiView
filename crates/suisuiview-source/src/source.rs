@@ -15,9 +15,11 @@ use zip::ZipArchive;
 
 mod page_identity;
 pub mod plugin;
+mod rar;
 mod zip_name;
 use page_identity::next_source_instance_id;
 pub use page_identity::{PageId, PageIdInterner};
+pub use rar::{default_worker_path, RarSource, WORKER_EXE};
 pub use zip_name::readable_entry_name;
 
 pub type SharedSource = Arc<dyn BookSource>;
@@ -169,6 +171,7 @@ impl PageReadHint {
 pub enum PageReadSourceKind {
     File,
     ZipCbz,
+    Rar,
     Plugin,
     Unknown,
 }
@@ -178,6 +181,7 @@ impl PageReadSourceKind {
         match self {
             Self::File => "file",
             Self::ZipCbz => "zip_cbz",
+            Self::Rar => "rar_cbr",
             Self::Plugin => "plugin",
             Self::Unknown => "unknown",
         }

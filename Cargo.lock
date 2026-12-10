@@ -3352,6 +3352,8 @@ name = "suisuiview-archive-worker"
 version = "0.0.0"
 dependencies = [
  "cc",
+ "suisuiview-source",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
