@@ -26,7 +26,7 @@
 //! Units are 8-bit (0..=255) throughout, matching the presets. The WGSL mirror
 //! works in normalized 0..1 and divides `threshold`/`grain` by 255 on upload.
 
-use crate::core::i18n::I18n;
+use crate::i18n::I18n;
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{FRAC_PI_2, TAU};
 mod controls;

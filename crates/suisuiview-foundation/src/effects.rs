@@ -1,4 +1,4 @@
-use crate::core::i18n::I18n;
+use crate::i18n::I18n;
 use egui::{Color32, ColorImage, Vec2};
 use serde::{Deserialize, Serialize};
 mod adjustments;

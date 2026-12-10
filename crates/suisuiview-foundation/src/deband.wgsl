@@ -1,5 +1,5 @@
 // Clean-room debanding pre-pass (Flanagan-style) for the WGPU display path.
-// GPU mirror of src/core/deband.rs. LICENSE: implemented clean-room from a
+// GPU mirror of deband.rs (beside this file). LICENSE: implemented clean-room from a
 // plain-language description; no libplacebo/mpv (LGPL) code was copied.
 //
 // Renders at SOURCE size (source texture -> debanded intermediate). The rest of
@@ -28,7 +28,7 @@ var source_sampler: sampler;
 @group(1) @binding(0)
 var<uniform> params: DebandParams;
 
-// Must match GRAIN_SALT in src/core/deband.rs.
+// Must match GRAIN_SALT in deband.rs.
 const GRAIN_SALT: u32 = 0x6D2B79F5u;
 const TAU: f32 = 6.283185307179586;
 const HALF_PI: f32 = 1.5707963267948966;

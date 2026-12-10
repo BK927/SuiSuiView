@@ -17,6 +17,10 @@ accepted = [
 [suisuiview]
 accepted = ["GPL-3.0-only"]
 
+# First-party core crates under `crates/`, same license as the app.
+[suisuiview-foundation]
+accepted = ["GPL-3.0-only"]
+
 # Reviewed original libbzip2-rs license; preserve its copyright and full text.
 [libbz2-rs-sys]
 accepted = ["bzip2-1.0.6"]

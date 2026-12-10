@@ -21,6 +21,11 @@ name = "epaint_default_fonts"
 allow = ["GPL-3.0-only"]
 name = "suisuiview"
 
+# First-party core crates under `crates/`, same license as the app.
+[[licenses.exceptions]]
+allow = ["GPL-3.0-only"]
+name = "suisuiview-foundation"
+
 # Matches the reviewed acceptance in about.toml.
 [[licenses.exceptions]]
 allow = ["bzip2-1.0.6"]
@@ -38,6 +43,8 @@ ignore = []
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# The workspace's own path dependencies (unpublished crates) carry no version.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

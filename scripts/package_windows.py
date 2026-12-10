@@ -81,6 +81,12 @@ def dumpbin() -> Path:
     return candidates[-1]
 
 
+def is_workspace_manifest(manifest_path: str, root: Path = ROOT) -> bool:
+    # The app and the core crates under crates/ are first-party, not dependencies.
+    manifest = Path(manifest_path).resolve()
+    return manifest == root / 'Cargo.toml' or manifest.parent.parent == root / 'crates'
+
+
 def license_report(data: dict) -> tuple[str, set[tuple[str, str]]]:
     parts = ['SuiSuiView Windows x64 dependency licenses\n',
              'Generated from the locked default-feature dependency graph by cargo-about.\n']
@@ -154,7 +160,7 @@ def main() -> None:
         artifacts = [json.loads(line) for line in
                      (validation / 'build-artifacts.jsonl').read_text(encoding='utf-8-sig').splitlines()]
         active = {a['package_id'] for a in artifacts if a.get('reason') == 'compiler-artifact'
-                  and Path(a['manifest_path']).resolve() != ROOT / 'Cargo.toml'}
+                  and not is_workspace_manifest(a['manifest_path'])}
         if not active or not any(a.get('reason') == 'build-finished' and a.get('success') for a in artifacts):
             raise RuntimeError('Missing successful compiler artifact inventory')
         packages = [p for p in metadata['packages'] if p['id'] in active]

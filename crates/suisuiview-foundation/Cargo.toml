@@ -1,0 +1,38 @@
+[package]
+name = "suisuiview-foundation"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+# Enabled through the root package's features of the same names.
+[features]
+native-webp = ["dep:webp"]
+native-avif = ["dep:libavif"]
+native-ai = ["dep:pdfium-render"]
+perf-dev = []
+perf-diagnostics = []
+stall-diagnostics = []
+
+[dependencies]
+bytemuck.workspace = true
+crossbeam-channel.workspace = true
+egui.workspace = true
+gif.workspace = true
+image-webp.workspace = true
+lcms2.workspace = true
+libavif = { workspace = true, optional = true }
+pdfium-render = { workspace = true, optional = true }
+png.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+webp = { workspace = true, optional = true }
+wgpu.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Globalization"] }
+zune-core.workspace = true
+zune-jpeg.workspace = true
+zune-png.workspace = true
+zune-psd.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+pollster.workspace = true

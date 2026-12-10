@@ -5,8 +5,8 @@
 //! keyed by source identity + strength, so a static page runs the pass once and
 //! reuses the cached result until the strength changes.
 //!
-//! The GPU algorithm lives in `../../core/deband.wgsl`; the CPU reference and the
-//! algorithm contract live in `crate::core::deband`.
+//! The GPU algorithm lives in `crates/suisuiview-foundation/src/deband.wgsl`; the
+//! CPU reference and the algorithm contract live in `crate::core::deband`.
 
 use super::pools::GpuIntermediateTexture;
 use super::{GpuPaintResources, GpuPaintSourceKey};
@@ -66,7 +66,9 @@ pub(super) fn create_deband_pipeline(
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("suisuiview-deband-shader"),
-        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("../../core/deband.wgsl"))),
+        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!(
+            "../../../crates/suisuiview-foundation/src/deband.wgsl"
+        ))),
     });
     if log_enabled() {
         eprintln!("[deband] pipeline created");

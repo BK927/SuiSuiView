@@ -6,7 +6,7 @@
 //! memory (no files) and pushed through a JPEG quality-80 round-trip so the
 //! banding is real 8-bit/JPEG banding rather than a synthetic step function.
 
-use crate::core::deband::{deband_rgba, DebandStrength};
+use crate::deband::{deband_rgba, DebandStrength};
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, ImageFormat};
 

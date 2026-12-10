@@ -1,32 +1,27 @@
-pub mod artcnn;
+//! The windowless core. Its modules live in the layered workspace crates under
+//! `crates/`; this facade keeps the `crate::core::...` paths of the app and CLI.
+
+pub use suisuiview_foundation::{
+    artcnn, deband, decoder_backend, effects, formats, generation_info, i18n, monitor_color,
+    natural, perf_trace, stall_trace,
+};
+
 #[cfg(feature = "dev-bench")]
 pub mod cunny_probe;
 #[cfg(feature = "dev-bench")]
 pub mod cunny_stage_stats;
-pub mod deband;
-#[cfg(test)]
-mod deband_quality;
-pub mod decoder_backend;
 #[cfg(feature = "dev-bench")]
 pub mod effect_bench;
-pub mod effects;
-pub mod formats;
-pub mod generation_info;
 pub mod gpu_effect;
-pub mod i18n;
 pub mod image_info;
-pub mod monitor_color;
-pub mod natural;
 pub mod package;
 #[cfg(feature = "dev-bench")]
 pub mod perf;
-pub mod perf_trace;
 pub mod plugin;
 pub mod profile;
 #[cfg(feature = "dev-bench")]
 pub mod quality;
 pub mod source;
-pub mod stall_trace;
 pub mod state;
 pub mod upscale_bench;
 pub mod upscale_quality;

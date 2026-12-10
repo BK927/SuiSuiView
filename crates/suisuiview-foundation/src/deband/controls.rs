@@ -1,5 +1,5 @@
 use super::{DebandParams, DebandStrength};
-use crate::core::i18n::I18n;
+use crate::i18n::I18n;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]

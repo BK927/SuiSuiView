@@ -2,7 +2,8 @@ import unittest
 import tempfile
 
 from pathlib import Path
-from package_windows import TARGET, check_imports, license_report, sha256, verify_receipt
+from package_windows import (TARGET, check_imports, is_workspace_manifest, license_report, sha256,
+                             verify_receipt)
 from release_smoke import verify_report
 
 
@@ -54,6 +55,15 @@ class PackagingGates(unittest.TestCase):
                     {**good, 'pages': [{'error': 'decode failed', 'display_bytes': None}]}):
             with self.assertRaises(RuntimeError):
                 verify_report(bad, 1)
+
+    def test_workspace_packages_are_not_third_party_dependencies(self):
+        root = Path(tempfile.gettempdir()).resolve() / 'suisuiview-checkout'
+        self.assertTrue(is_workspace_manifest(str(root / 'Cargo.toml'), root))
+        self.assertTrue(is_workspace_manifest(str(root / 'crates/suisuiview-state/Cargo.toml'), root))
+        for dependency in ('registry/src/index/zip-9.1.0/Cargo.toml', 'crates/Cargo.toml',
+                           'vendor/crates/zip/Cargo.toml', 'crates/a/b/Cargo.toml'):
+            with self.subTest(dependency=dependency):
+                self.assertFalse(is_workspace_manifest(str(root / dependency), root))
 
     def test_notices_retain_crate_identity_and_full_text(self):
         data = {'licenses': [{'name': 'MIT License', 'id': 'MIT', 'text': 'Copyright Example\nPermission...',

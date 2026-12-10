@@ -25,9 +25,15 @@ SCAN_PATHS = [
 ]
 
 
+def scan_paths() -> list[str]:
+    # The workspace's core crates declare dependencies in their own manifests.
+    members = sorted(path.as_posix() for path in Path("crates").glob("*/Cargo.toml"))
+    return SCAN_PATHS + members
+
+
 def main() -> int:
     failures = []
-    for relative in SCAN_PATHS:
+    for relative in scan_paths():
         path = Path(relative)
         if not path.exists():
             continue

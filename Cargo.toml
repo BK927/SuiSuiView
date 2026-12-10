@@ -3,32 +3,84 @@ name = "suisuiview"
 version = "1.0.1"
 edition = "2021"
 license = "GPL-3.0-only"
+# Shipped as an application, never to crates.io; also lets cargo-deny accept
+# the path dependencies on the core crates.
+publish = false
 default-run = "suisuiview"
 
+# The windowless core lives in the layered crates under `crates/`; each
+# feature below is forwarded to the crates that test it.
 [features]
 default = ["native-webp"]
 dev-bench = []
-native-webp = ["dep:libwebp-sys", "dep:webp"]
-native-avif = ["dep:libavif"]
-native-ai = ["dep:pdfium-render"]
-perf-dev = []
-perf-diagnostics = []
-stall-diagnostics = []
+native-webp = ["dep:libwebp-sys", "dep:webp", "suisuiview-foundation/native-webp"]
+native-avif = ["suisuiview-foundation/native-avif"]
+native-ai = ["dep:pdfium-render", "suisuiview-foundation/native-ai"]
+perf-dev = ["suisuiview-foundation/perf-dev"]
+perf-diagnostics = ["suisuiview-foundation/perf-diagnostics"]
+stall-diagnostics = ["suisuiview-foundation/stall-diagnostics"]
 
 [dependencies]
 arboard = "3.6"
+blake3.workspace = true
+bytemuck.workspace = true
+crossbeam-channel.workspace = true
+directories.workspace = true
+egui.workspace = true
+egui-wgpu = { version = "0.32.3", default-features = false, features = ["winit"] }
+egui-winit = "0.32.3"
+egui_glow = { version = "0.32.3", features = ["winit"] }
+fast_image_resize.workspace = true
+glow = "0.16"
+glutin = "0.32.3"
+glutin-winit = "0.5.0"
+image.workspace = true
+gif.workspace = true
+jpeg-decoder.workspace = true
+kamadak-exif.workspace = true
+lcms2.workspace = true
+lru.workspace = true
+png.workspace = true
+pollster.workspace = true
+pdfium-render = { workspace = true, optional = true }
+rfd = "0.15"
+serde.workspace = true
+serde_json.workspace = true
+sysinfo = "0.37"
+trash = "5.2"
+webp = { workspace = true, optional = true }
+libwebp-sys = { workspace = true, optional = true }
+wgpu.workspace = true
+windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Packaging", "Win32_Storage_Packaging_Appx", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_ColorSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+zip.workspace = true
+flate2.workspace = true
+zune-core.workspace = true
+zune-jpeg.workspace = true
+suisuiview-foundation.workspace = true
+
+[build-dependencies]
+winresource = "0.1"
+
+[workspace]
+members = ["crates/*"]
+# Plain `cargo build`/`cargo test` at the root cover the app and every core
+# layer. The bench crate builds only with `--features dev-bench` or
+# `--workspace`.
+default-members = [
+  ".",
+  "crates/suisuiview-foundation",
+]
+
+# Dependencies of the core crates; the root package uses them from here too.
+# Each package lists the windows-sys features it calls.
+[workspace.dependencies]
+suisuiview-foundation = { path = "crates/suisuiview-foundation" }
 blake3 = "1.5"
 bytemuck = { version = "1.24", features = ["derive"] }
 crossbeam-channel = "0.5"
 directories = "6.0"
 egui = { version = "0.32.3", features = ["default_fonts"] }
-egui-wgpu = { version = "0.32.3", default-features = false, features = ["winit"] }
-egui-winit = "0.32.3"
-egui_glow = { version = "0.32.3", features = ["winit"] }
 fast_image_resize = { version = "6.0", default-features = false, features = ["std", "only_u8x4"] }
-glow = "0.16"
-glutin = "0.32.3"
-glutin-winit = "0.5.0"
 image = { version = "0.25", default-features = false, features = ["bmp", "dds", "exr", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
 gif = "0.14"
 image-webp = "0.2"
@@ -38,17 +90,14 @@ lcms2 = "6.1"
 lru = "0.12"
 png = "0.18"
 pollster = "0.4"
-pdfium-render = { version = "0.9", optional = true, default-features = false, features = ["pdfium_latest", "image_025", "thread_safe"] }
-rfd = "0.15"
+pdfium-render = { version = "0.9", default-features = false, features = ["pdfium_latest", "image_025", "thread_safe"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-sysinfo = "0.37"
-trash = "5.2"
-libavif = { version = "0.14", optional = true, default-features = false, features = ["codec-dav1d"] }
-webp = { version = "0.3", optional = true, default-features = false }
-libwebp-sys = { version = "0.9.6", optional = true, default-features = false }
+libavif = { version = "0.14", default-features = false, features = ["codec-dav1d"] }
+webp = { version = "0.3", default-features = false }
+libwebp-sys = { version = "0.9.6", default-features = false }
 wgpu = { version = "25.0.2", default-features = false, features = ["vulkan", "gles", "metal", "wgsl"] }
-windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Packaging", "Win32_Storage_Packaging_Appx", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_ColorSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = "0.60"
 # Keep the existing compression set and miniz_oxide Deflate backend. In
 # particular, do not enable zip's additional PPMd or legacy methods by default.
 zip = { version = "=9.1.0", default-features = false, features = ["aes-crypto", "bzip2", "deflate64", "deflate-flate2", "deflate-zopfli", "lzma", "time", "zstd", "xz"] }
@@ -57,9 +106,6 @@ zune-core = "0.5"
 zune-jpeg = "0.5"
 zune-png = "0.5"
 zune-psd = "0.5"
-
-[build-dependencies]
-winresource = "0.1"
 
 # winit 0.30.13 + the 0.30.x backport of rust-windowing/winit#4341 ("use the
 # WM_DPICHANGED suggested rect directly on Windows 11"), which upstream merged
