@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 import xml.etree.ElementTree as ET
-from build_msi import make_xml, verify_payload, APP_ID, UPGRADE_CODE
+from build_msi import make_xml, verify_archive_worker, verify_payload, APP_ID, UPGRADE_CODE
 
 
 class InstallerAuthoring(unittest.TestCase):
@@ -52,6 +52,24 @@ class InstallerAuthoring(unittest.TestCase):
             with self.assertRaises(ValueError):
                 make_xml(root, {'known_extensions': ['.cbz', '.cb7', '.7z'],
                                'default_extensions': ['.cbz', '.cb7', '.7z']}, '0.1.0', root / 'test.wxs')
+            # Generic RAR, like ZIP, may not be a default association.
+            with self.assertRaises(ValueError):
+                make_xml(root, {'known_extensions': ['.cbz', '.cbr', '.rar'],
+                               'default_extensions': ['.cbz', '.cbr', '.rar']}, '0.1.0', root / 'test.wxs')
+
+    def test_the_archive_worker_must_be_the_tested_one(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as temp:
+            payload = Path(temp)
+            (payload / 'suisuiview-archive-worker.exe').write_bytes(b'worker')
+            manifest = {'archive_worker': 'suisuiview-archive-worker.exe',
+                        'archive_worker_sha256': hashlib.sha256(b'worker').hexdigest()}
+            verify_archive_worker(payload, manifest)
+            (payload / 'suisuiview-archive-worker.exe').write_bytes(b'other')
+            with self.assertRaises(ValueError):
+                verify_archive_worker(payload, manifest)
+            with self.assertRaises(ValueError):
+                verify_archive_worker(payload, {**manifest, 'archive_worker': '../worker.exe'})
 
     def test_payload_verification_uses_full_relative_license_paths(self):
         import shutil

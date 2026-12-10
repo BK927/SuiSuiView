@@ -1,0 +1,22 @@
+[package]
+name = "suisuiview-archive-worker"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "Read-only RAR/RAR5 reader process for SuiSuiView"
+
+# Statically links the read-only libarchive subset vendored in
+# third_party/libarchive (BSD-2-Clause). It ships next to suisuiview.exe and
+# runs one process per open RAR book, so a crash or hang in the decoder
+# cannot take the viewer down. It has no archive-writing code.
+
+[dependencies]
+
+[build-dependencies]
+cc = "1.2"
+
+# The tests drive the viewer's RarSource against this binary, and kill its
+# processes (only this test process's own children).
+[dev-dependencies]
+suisuiview-source.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }

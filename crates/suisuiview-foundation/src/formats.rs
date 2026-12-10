@@ -260,8 +260,8 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
         name: "RAR / CBR",
         extensions: &["rar", "cbr"],
         policy: FormatPolicy::RestrictedReadOnly,
-        current_decode: false,
-        note: "read-only restricted candidate; RAR creation is forbidden",
+        current_decode: cfg!(feature = "format-rar"),
+        note: "read-only books through libarchive in a separate worker process (format-rar); RAR creation is forbidden",
     },
     FormatDescriptor {
         name: "BPG",
@@ -294,11 +294,15 @@ pub const BUILT_IN_ARCHIVE_EXTENSIONS: &[&str] = &["zip", "cbz", "7z", "cb7"];
 #[cfg(not(feature = "format-7z"))]
 pub const BUILT_IN_ARCHIVE_EXTENSIONS: &[&str] = &["zip", "cbz"];
 
+/// Whether the extension names an archive book the core opens itself:
+/// ZIP/CBZ, 7Z/CB7 (`format-7z`) and RAR/CBR (`format-rar`, listed as a
+/// restricted read-only format in `FORMAT_DESCRIPTORS`).
 pub fn is_built_in_archive_extension(extension: &str) -> bool {
     let extension = extension.trim_start_matches('.');
     BUILT_IN_ARCHIVE_EXTENSIONS
         .iter()
         .any(|candidate| candidate.eq_ignore_ascii_case(extension))
+        || is_rar_book_extension(extension)
 }
 
 /// Whether the core handles this extension itself, which also means a plugin
@@ -312,6 +316,16 @@ pub fn is_built_in_extension(extension: &str) -> bool {
                 FormatPolicy::BuiltIn | FormatPolicy::ExperimentalBuiltIn
             )
         })
+}
+
+/// `.rar`/`.cbr` in builds that read them (`format-rar`). They open as
+/// books like ZIP/CBZ, read-only, through the archive worker.
+pub fn is_rar_book_extension(extension: &str) -> bool {
+    descriptor_for_extension(extension).is_some_and(|descriptor| {
+        descriptor.policy == FormatPolicy::RestrictedReadOnly
+            && descriptor.current_decode
+            && descriptor.extensions.contains(&"rar")
+    })
 }
 
 pub fn descriptor_for_extension(extension: &str) -> Option<&'static FormatDescriptor> {
@@ -351,14 +365,17 @@ pub fn unsupported_format_for_extension(
         FormatPolicy::SystemCodecOnly if !descriptor.current_decode => {
             UnsupportedFormat::SystemCodecOnly
         }
-        FormatPolicy::RestrictedReadOnly => UnsupportedFormat::RestrictedReadOnly,
+        FormatPolicy::RestrictedReadOnly if !descriptor.current_decode => {
+            UnsupportedFormat::RestrictedReadOnly
+        }
         FormatPolicy::Blocked => UnsupportedFormat::Blocked,
         FormatPolicy::ExperimentalBuiltIn if !descriptor.current_decode => {
             UnsupportedFormat::NoValidatedDecoder
         }
         FormatPolicy::BuiltIn
         | FormatPolicy::ExperimentalBuiltIn
-        | FormatPolicy::SystemCodecOnly => return None,
+        | FormatPolicy::SystemCodecOnly
+        | FormatPolicy::RestrictedReadOnly => return None,
     };
     Some((descriptor, reason))
 }
@@ -544,6 +561,36 @@ mod tests {
         for extension in ["jpg", "jxl", "zip", "rar"] {
             assert!(!super::is_system_codec_extension(extension), "{extension}");
         }
+    }
+
+    #[test]
+    fn rar_books_are_built_in_only_with_the_reader() {
+        let reader = cfg!(feature = "format-rar");
+        for extension in ["rar", "CBR", ".cbr"] {
+            assert_eq!(
+                super::is_rar_book_extension(extension),
+                reader,
+                "{extension}"
+            );
+            assert_eq!(
+                super::is_built_in_extension(extension),
+                reader,
+                "{extension}"
+            );
+            // An archive book like ZIP/CBZ and 7Z/CB7 (`SourceKind::ZipCbz`).
+            assert_eq!(
+                super::is_built_in_archive_extension(extension),
+                reader,
+                "{extension}"
+            );
+            assert_eq!(
+                unsupported_message_for_extension(extension).is_none(),
+                reader,
+                "{extension}"
+            );
+        }
+        assert!(!super::is_rar_book_extension("zip"));
+        assert!(!is_image_page_name("book.rar"));
     }
 
     #[test]

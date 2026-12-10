@@ -1540,6 +1540,54 @@ is compiled into the app to store settings, reading positions and bookmarks.
 The exact upstream texts, including native vendor notices, are retained under
 licenses/ in Windows packages and in the corresponding-source archive.
 
+RAR/CBR Reader (libarchive)
+---------------------------
+
+suisuiview-archive-worker.exe, shipped beside suisuiview.exe, reads RAR and
+CBR books with a read-only subset of libarchive 3.8.11 compiled into it: the
+RAR 1.5-4.x and RAR 5 readers and their helpers. It contains no UnRAR code and
+no archive writer, so it cannot create RAR or any other archives.
+Source: https://www.libarchive.org/ and https://github.com/libarchive/libarchive
+(the exact files are under third_party/libarchive/ in the corresponding source).
+License: BSD-2-Clause, except as noted below.
+Copyright holders of the included files: Tim Kientzle; Andres Mejia;
+Grzegorz Antoniak; Michihiro NAKAJIMA; Joerg Sonnenberger; Thomas Moestl;
+Kees Zeelenberg; Martin Matuska; Tobias Stoeckmann; ARJANEN Loïc Jean David;
+the libarchive Project.
+BLAKE2 (archive_blake2*): Copyright 2012, Samuel Neves, offered under CC0 1.0,
+the OpenSSL License or Apache-2.0; SuiSuiView uses it under CC0 1.0 (text
+below).
+PPMd (archive_ppmd7*): Igor Pavlov, based on PPMd var.H by Dmitry Shkarin;
+public domain.
+The worker's tests use RAR test archives from libarchive's test suite under
+the same BSD-2-Clause license; they are in the source, not in the application.
+
+libarchive license text:
+
+Copyright (c) 2003-2018 <author(s)>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer
+   in this position and unchanged.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR(S) ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR(S) BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
 Optional Native Codecs
 ----------------------
 

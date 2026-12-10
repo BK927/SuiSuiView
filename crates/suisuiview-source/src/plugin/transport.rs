@@ -39,37 +39,61 @@ impl Launcher for CommandLauncher {
         command
             .args(&self.args)
             .current_dir(&self.current_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-        }
-        let mut child = command.spawn()?;
-        #[cfg(windows)]
-        let job = job::JobGuard::attach(&child);
-        let (Some(stdin), Some(stdout), stderr) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            #[cfg(windows)]
-            drop(job);
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io::Error::other("plugin stdio pipes were not created"));
-        };
-        Ok(LaunchedPlugin {
-            stdin: Box::new(stdin),
-            stdout: Box::new(stdout),
-            stderr: stderr.map(|stderr| Box::new(stderr) as Box<dyn Read + Send>),
-            process: Box::new(ChildProcess {
-                child,
-                #[cfg(windows)]
-                job,
-            }),
-        })
+        launch_contained(&mut command, ProcessLimits::default())
     }
+}
+
+/// Job Object limits beyond kill-on-close, for a process that reads
+/// untrusted data and needs nothing else (the RAR worker).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProcessLimits {
+    /// Committed memory the process may use, in bytes.
+    pub memory: Option<usize>,
+    /// The process may not start processes of its own.
+    pub single_process: bool,
+    /// An unhandled exception ends the process at once, without Windows
+    /// Error Reporting.
+    pub fail_fast: bool,
+}
+
+/// Starts `command` with piped stdin and stdout (stderr as the caller set
+/// it) and, on Windows, without a console window and inside a kill-on-close
+/// Job Object with `limits`.
+pub fn launch_contained(
+    command: &mut Command,
+    limits: ProcessLimits,
+) -> io::Result<LaunchedPlugin> {
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = limits;
+    let mut child = command.spawn()?;
+    #[cfg(windows)]
+    let job = job::JobGuard::attach(&child, limits);
+    let (Some(stdin), Some(stdout), stderr) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        #[cfg(windows)]
+        drop(job);
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(io::Error::other("child stdio pipes were not created"));
+    };
+    Ok(LaunchedPlugin {
+        stdin: Box::new(stdin),
+        stdout: Box::new(stdout),
+        stderr: stderr.map(|stderr| Box::new(stderr) as Box<dyn Read + Send>),
+        process: Box::new(ChildProcess {
+            child,
+            #[cfg(windows)]
+            job,
+        }),
+    })
 }
 
 struct ChildProcess {
@@ -101,6 +125,7 @@ impl PluginProcess for ChildProcess {
 
 #[cfg(windows)]
 mod job {
+    use super::ProcessLimits;
     use std::mem::{size_of, zeroed};
     use std::os::windows::io::AsRawHandle;
     use std::process::Child;
@@ -109,7 +134,8 @@ mod job {
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
         SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
     };
 
     pub(super) struct JobGuard(HANDLE);
@@ -119,7 +145,7 @@ mod job {
     unsafe impl Send for JobGuard {}
 
     impl JobGuard {
-        pub(super) fn attach(child: &Child) -> Option<Self> {
+        pub(super) fn attach(child: &Child, limits: ProcessLimits) -> Option<Self> {
             // SAFETY: null security attributes and name create an unnamed job.
             let handle = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
             if handle.is_null() {
@@ -129,6 +155,18 @@ mod job {
             // SAFETY: JOBOBJECT_EXTENDED_LIMIT_INFORMATION is a plain C struct.
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if let Some(memory) = limits.memory {
+                info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+                info.ProcessMemoryLimit = memory;
+            }
+            if limits.single_process {
+                info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+                info.BasicLimitInformation.ActiveProcessLimit = 1;
+            }
+            if limits.fail_fast {
+                info.BasicLimitInformation.LimitFlags |=
+                    JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+            }
             // SAFETY: `guard.0` is a valid job handle and `info` has the exact
             // layout and size required for JobObjectExtendedLimitInformation.
             let configured = unsafe {

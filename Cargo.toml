@@ -11,10 +11,13 @@ default-run = "suisuiview"
 # The windowless core lives in the layered crates under `crates/`; each
 # feature below is forwarded to the crates that test it.
 [features]
-default = ["native-webp", "format-7z", "format-jxl", "format-svg", "format-wic"]
+default = ["native-webp", "format-7z", "format-rar", "format-jxl", "format-svg", "format-wic"]
 dev-bench = ["dep:suisuiview-bench"]
 # Read-only 7Z/CB7 books (sevenz-rust2, decode-only).
 format-7z = ["suisuiview-foundation/format-7z", "suisuiview-source/format-7z"]
+# Read-only RAR/CBR books through suisuiview-archive-worker, which runs
+# libarchive in its own process and ships beside the app.
+format-rar = ["suisuiview-foundation/format-rar"]
 # JPEG XL pages (jxl-oxide, pure Rust; color conversion reuses Little CMS).
 format-jxl = ["suisuiview-foundation/format-jxl", "suisuiview-render/format-jxl"]
 # SVG/SVGZ pages (resvg/usvg/tiny-skia). Text uses installed system fonts;
@@ -69,15 +72,16 @@ winresource = "0.1"
 
 [workspace]
 members = ["crates/*"]
-# Plain `cargo build`/`cargo test` at the root cover the app and every core
-# layer. The bench crate builds only with `--features dev-bench` or
-# `--workspace`.
+# Plain `cargo build`/`cargo test` at the root cover the app, every core
+# layer and the RAR worker that ships beside the app. The bench crate builds
+# only with `--features dev-bench` or `--workspace`.
 default-members = [
   ".",
   "crates/suisuiview-foundation",
   "crates/suisuiview-source",
   "crates/suisuiview-state",
   "crates/suisuiview-render",
+  "crates/suisuiview-archive-worker",
 ]
 
 # Dependencies of the core crates; the root package uses them from here too.

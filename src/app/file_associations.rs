@@ -427,6 +427,8 @@ impl SuiSuiViewApp {
                         "zip" => i18n.text("settings.file_associations.zip_label"),
                         "cb7" => i18n.text("settings.file_associations.cb7_label"),
                         "7z" => i18n.text("settings.file_associations.sevenz_label"),
+                        "cbr" => i18n.text("settings.file_associations.cbr_label"),
+                        "rar" => i18n.text("settings.file_associations.rar_label"),
                         _ => target.label.to_owned(),
                     })
                     .on_hover_text(&extension_text)
@@ -782,6 +784,25 @@ fn extend_optional_targets(targets: &mut Vec<FileAssociationTarget>) {
             default_selected: false,
         },
     ]);
+    // Comic RAR like CBZ; generic RAR like ZIP, opt-in because most RAR
+    // files are not comics.
+    #[cfg(feature = "format-rar")]
+    targets.extend([
+        FileAssociationTarget {
+            id: "cbr",
+            label: "Comic book RAR",
+            extensions: &[".cbr"],
+            category: FileAssociationCategory::Comics,
+            default_selected: true,
+        },
+        FileAssociationTarget {
+            id: "rar",
+            label: "Generic RAR archive",
+            extensions: &[".rar"],
+            category: FileAssociationCategory::GenericArchives,
+            default_selected: false,
+        },
+    ]);
 }
 
 /// Formats decoded by the user's Windows codecs (`format-wic`).
@@ -1004,6 +1025,8 @@ mod tests {
         assert!(!extensions.contains(&".zip"));
         assert_eq!(extensions.contains(&".cb7"), cfg!(feature = "format-7z"));
         assert!(!extensions.contains(&".7z"));
+        assert_eq!(extensions.contains(&".cbr"), cfg!(feature = "format-rar"));
+        assert!(!extensions.contains(&".rar"));
         assert_eq!(extensions.contains(&".jxl"), cfg!(feature = "format-jxl"));
         assert_eq!(extensions.contains(&".svg"), cfg!(feature = "format-svg"));
         // Windows-codec formats wait for the codec probe.
@@ -1058,6 +1081,7 @@ mod tests {
 
         assert!(extensions.contains(&".zip"));
         assert_eq!(extensions.contains(&".7z"), cfg!(feature = "format-7z"));
+        assert_eq!(extensions.contains(&".rar"), cfg!(feature = "format-rar"));
     }
 
     #[test]

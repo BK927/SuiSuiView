@@ -203,6 +203,7 @@ fn is_sibling_book_entry(entry: &fs::DirEntry, path: &Path) -> bool {
                 .extension()
                 .and_then(|extension| extension.to_str())
                 .unwrap_or_default();
+            // ZIP/CBZ, 7Z/CB7 and RAR/CBR books.
             if is_built_in_archive_extension(ext) {
                 return true;
             }

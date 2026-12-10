@@ -15,6 +15,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = 'x86_64-pc-windows-msvc'
+# Reads RAR/CBR books in its own process; found beside suisuiview.exe.
+WORKER = 'suisuiview-archive-worker.exe'
 # Windows inbox DLLs only. New imports require an explicit packaging review.
 SYSTEM_DLLS = set('''advapi32 bcrypt bcryptprimitives cfgmgr32 comctl32 comdlg32 crypt32 d3d11
 d3d12 d3dcompiler_47 dbghelp dwmapi dxgi gdi32 imm32 kernel32 msimg32 msvcrt
@@ -47,6 +49,7 @@ def verify_receipt(receipt: dict, commit: str, root: Path) -> None:
         raise RuntimeError('No successful build/test receipt for this source commit')
     required = {f'target/{TARGET}/release/suisuiview.exe',
                 f'target/{TARGET}/release/suisuiview-cli.exe',
+                f'target/{TARGET}/release/{WORKER}',
                 'target/release-validation/cargo-test.txt',
                 'target/release-validation/build-artifacts.jsonl',
                 'target/release-validation/licenses.json',
@@ -133,8 +136,11 @@ def main() -> None:
     file_version = executable_file_version(exe)
     if file_version != version + '.0':
         raise RuntimeError(f'Executable resource version {file_version} differs from package {version}')
+    worker = ROOT / 'target' / TARGET / 'release' / WORKER
     imports = check_imports(run(str(dumpbin()), '/DEPENDENTS', str(exe)))
-    (validation / 'imports.json').write_text(json.dumps(imports, indent=2), encoding='utf-8')
+    worker_imports = check_imports(run(str(dumpbin()), '/DEPENDENTS', str(worker)))
+    (validation / 'imports.json').write_text(json.dumps(
+        {'suisuiview.exe': imports, WORKER: worker_imports}, indent=2), encoding='utf-8')
     dist = ROOT / 'dist'
     dist.mkdir(exist_ok=True)
     # TemporaryDirectory owns only a freshly created directory under target.
@@ -202,6 +208,7 @@ def main() -> None:
         if (rust_docs / 'COPYRIGHT-library.html').exists():
             shutil.copyfile(rust_docs / 'COPYRIGHT-library.html', rust_licenses / 'COPYRIGHT-library.html')
         shutil.copyfile(exe, bundle / 'suisuiview.exe')
+        shutil.copyfile(worker, bundle / WORKER)
         shutil.copyfile(validation / 'file-associations.json', bundle / 'file-associations.json')
         (bundle / 'THIRD_PARTY_LICENSES.txt').write_text(licenses, encoding='utf-8')
         (bundle / 'dependency-inventory.json').write_text(json.dumps(inventory, indent=2), encoding='utf-8')
@@ -240,10 +247,12 @@ def main() -> None:
             tar.add(source, arcname=source_name)
         manifest = {
             'version': version, 'commit': commit, 'target': TARGET,
-            'features': ['default', 'native-webp'], 'rustflags': os.environ['RUSTFLAGS'],
+            'features': ['default', 'native-webp', 'format-7z', 'format-rar', 'format-jxl', 'format-svg', 'format-wic'], 'rustflags': os.environ['RUSTFLAGS'],
             'rustc': run('rustc', '-Vv').strip(), 'cargo': run('cargo', '-V').strip(),
             'cargo_lock_sha256': sha256(ROOT / 'Cargo.lock'),
             'executable_sha256': sha256(exe), 'executable_file_version': file_version, 'dll_imports': imports,
+            'archive_worker': WORKER, 'archive_worker_sha256': sha256(worker),
+            'archive_worker_dll_imports': worker_imports,
             'source_archive': source_archive.name, 'source_sha256': sha256(source_archive),
             'ci_run': os.environ.get('GITHUB_RUN_ID'), 'signed': False,
             'release_ready': False,

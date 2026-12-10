@@ -13,6 +13,7 @@ class PackagingGates(unittest.TestCase):
             root = Path(directory)
             filenames = [f'target/{TARGET}/release/suisuiview.exe',
                          f'target/{TARGET}/release/suisuiview-cli.exe',
+                         f'target/{TARGET}/release/suisuiview-archive-worker.exe',
                          'target/release-validation/cargo-test.txt',
                          'target/release-validation/build-artifacts.jsonl',
                          'target/release-validation/licenses.json',

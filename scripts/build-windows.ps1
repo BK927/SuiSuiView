@@ -39,14 +39,16 @@ try {
     cargo build --release --locked --target $target --features dev-bench --bin suisuiview-cli
     if ($LASTEXITCODE -ne 0) { throw 'Decoder probe build failed.' }
     Copy-Item -LiteralPath "target/$target/release/suisuiview-cli.exe" -Destination target/release-validation/decoder-probe.exe
-    cargo build --release --locked --target $target --bin suisuiview --bin suisuiview-cli --message-format=json-render-diagnostics > target/release-validation/build-artifacts.jsonl
+    # The RAR worker ships beside the app (suisuiview-archive-worker).
+    cargo build --release --locked --target $target --bin suisuiview --bin suisuiview-cli --bin suisuiview-archive-worker --message-format=json-render-diagnostics > target/release-validation/build-artifacts.jsonl
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
     $shippedHelp = & "target/$target/release/suisuiview-cli.exe" --help | Out-String
     if ($LASTEXITCODE -ne 0 -or $shippedHelp -match '--perf-scan') { throw 'The shipped CLI is not the default-feature build.' }
     $env:SUISUIVIEW_ASSOCIATIONS_MANIFEST = Join-Path $repo 'target/release-validation/file-associations.json'
     # --workspace: the core lives in the crates under crates/. The dev-bench
-    # probes are not part of the shipped build.
-    cargo test --release --locked --target $target --workspace --exclude suisuiview-bench --lib --bin suisuiview --bin suisuiview-cli 2>&1 |
+    # probes are not part of the shipped build. The RAR worker's tests run the
+    # shipped worker binary against its test archives.
+    cargo test --release --locked --target $target --workspace --exclude suisuiview-bench --lib --bin suisuiview --bin suisuiview-cli --bin suisuiview-archive-worker --test worker --test source --test kill 2>&1 |
         Tee-Object target/release-validation/cargo-test.txt
     if ($LASTEXITCODE -ne 0) { throw 'Regression tests failed.' }
     cargo about generate --locked --target $target --fail --format json -o target/release-validation/licenses.json
@@ -60,6 +62,7 @@ try {
     $receiptFiles = @(
         "target/$target/release/suisuiview.exe",
         "target/$target/release/suisuiview-cli.exe",
+        "target/$target/release/suisuiview-archive-worker.exe",
         'target/release-validation/cargo-test.txt',
         'target/release-validation/build-artifacts.jsonl',
         'target/release-validation/licenses.json',

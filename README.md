@@ -12,11 +12,12 @@
 </div>
 
 Image and comic viewer for Windows with Anime4K and other GPU upscalers,
-customizable controls, smart two-page reading, and ZIP/CBZ and 7Z/CB7 support.
+customizable controls, smart two-page reading, and ZIP/CBZ, 7Z/CB7 and RAR/CBR
+support.
 Open image folders and read in single-page, two-page or continuous vertical view.
 
 **한국어:** 화질부터 조작까지, 내 취향대로 보는 Windows 이미지·만화 뷰어.
-SuiSuiView는 폴더·ZIP·CBZ·7Z·CB7을 열어 한 페이지·두 페이지·세로 연속 보기로 읽고,
+SuiSuiView는 폴더·ZIP·CBZ·7Z·CB7·RAR·CBR을 열어 한 페이지·두 페이지·세로 연속 보기로 읽고,
 Anime4K·CuNNy·ACNet 등의 확대 방식과 단축키·마우스 동작을 고를 수 있습니다.
 GPU 가속은 기본으로 켜져 있으며, GPU 업스케일링은 업스케일러를 고른 뒤
 화면 맞춤 모드에서 사용합니다. 앱 UI는 영어·한국어를 지원합니다.
@@ -59,8 +60,8 @@ The reading samples were made for this project and opened in the actual app.
 | --- | --- |
 | Choose the enlargement | Use Anime4K v3.2 CNN x2 S/M, CuNNy or ACNet variants for fit-mode display enlargement with GPU acceleration. CPU upscale filters are also selectable. |
 | Make the controls yours | Set keyboard and mouse bindings, choose top-bar scaler quick picks, and adjust scrolling and page-turn behavior. |
-| Read local files | Open image folders, `.zip`, `.cbz`, `.7z` and `.cb7` without unpacking them yourself; switch between single-page, two-page and vertical reading. |
-| Keep your place | Reading progress and manual bookmarks use the contents of a ZIP/CBZ or 7Z/CB7 as its identity, so renaming or moving the same archive keeps them. |
+| Read local files | Open image folders, `.zip`, `.cbz`, `.7z`, `.cb7`, `.rar` and `.cbr` without unpacking them yourself; switch between single-page, two-page and vertical reading. |
+| Keep your place | Reading progress and manual bookmarks use the contents of a ZIP/CBZ, 7Z/CB7 or RAR/CBR as its identity, so renaming or moving the same archive keeps them. |
 
 GPU acceleration (WGPU) is on by default; turning it off selects the
 low-memory OpenGL renderer, and switching requires an app restart. GPU
@@ -137,8 +138,10 @@ Output goes to `dist/`. The production executable is built at
 `target/x86_64-pc-windows-msvc/release/suisuiview.exe`. Packaging uses the static
 MSVC runtime and rejects unreviewed DLL imports. WebP, Little CMS and archive
 libraries are built from source; no downloaded codec DLLs or external model
-weights are included. The ZIP carries `LICENSE`, `THIRD_PARTY_NOTICES.txt`,
-generated `THIRD_PARTY_LICENSES.txt`, upstream notice files and build provenance.
+weights are included. The ZIP carries `suisuiview-archive-worker.exe` (the
+RAR reader, which must stay beside `suisuiview.exe`), `LICENSE`,
+`THIRD_PARTY_NOTICES.txt`, generated `THIRD_PARTY_LICENSES.txt`, upstream
+notice files and build provenance.
 The source archive includes the locked dependencies and patched winit source.
 
 Before making a free GitHub Release public, test the exact ZIP and MSI on a Windows
@@ -169,13 +172,13 @@ instructions; the application offers Korean, English, and automatic selection.
 MSI and portable copies use separate per-user file registrations. Registering
 formats makes SuiSuiView available in Open with / Default apps; Windows still
 asks you to choose the default application (see File Associations And Default
-Apps below). Generic ZIP and 7Z remain opt-in. Keep a portable folder in a
+Apps below). Generic ZIP, 7Z and RAR remain opt-in. Keep a portable folder in a
 permanent location after registering it, and unregister that copy before moving
 or deleting it.
 
 The Microsoft Store edition is an MSIX package built from the same verified ZIP
 (`scripts/build_msix.py`; the Store signs it). Its manifest declares the image,
-CBZ and CB7 file types, so Settings > File associations only shows the
+CBZ, CB7 and CBR file types, so Settings > File associations only shows the
 default-app guidance there. It keeps its own settings and bookmarks, and Windows removes them
 when the app is uninstalled. On its first start, if the PC already has ZIP or
 MSI data, it copies that data once (settings, reading positions, bookmarks and
@@ -243,15 +246,26 @@ stops it; while it runs, `Esc` stops the slideshow instead of quitting.
 
 | Tier | Formats |
 | --- | --- |
-| Built in | Folders, single images, `.zip`, `.cbz`, `.7z`, `.cb7`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.png`, `.apng`, `.webp`, `.bmp`, `.dib`, `.gif`, `.tif`, `.tiff`, `.tga`, `.pnm`, `.pbm`, `.pgm`, `.ppm`, `.ico`, `.qoi`, `.psd` |
+| Built in | Folders, single images, `.zip`, `.cbz`, `.7z`, `.cb7`, `.rar`, `.cbr`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.png`, `.apng`, `.webp`, `.bmp`, `.dib`, `.gif`, `.tif`, `.tiff`, `.tga`, `.pnm`, `.pbm`, `.pgm`, `.ppm`, `.ico`, `.qoi`, `.psd` |
 | Experimental decoders included | `.dds`, `.exr`, `.hdr`, `.rgbe`, `.jxl`, `.svg`, `.svgz`; compatibility varies and HDR display output is not supported |
 | Optional builds only | `.avif` with `native-avif`; PDF-compatible `.ai` first-page preview with `native-ai` and an app-local PDFium library |
 | Through Windows codecs | `.heic`, `.heif`, `.hif` (needs "HEIF Image Extensions" and "HEVC Video Extensions" from the Microsoft Store), `.jxr`, `.wdp`, `.hdp` (JPEG XR, part of Windows), camera RAW `.dng`, `.cr2`, `.cr3`, `.crw`, `.nef`, `.nrw`, `.orf`, `.rw2`, `.pef`, `.sr2`, `.arw`, `.raf`, `.raw` (needs "Raw Image Extension" from the Microsoft Store) |
-| Not currently supported | `.pdf`, `.rar`, `.cbr`, `.clip`, `.bpg` |
+| Not currently supported | `.pdf`, `.clip`, `.bpg` |
 
 Formats outside the built-in tiers can be opened through a plugin (see
 Plugins below), and so can the Windows-codec formats on a PC without their
-codec; SuiSuiView itself still bundles no RAR or other restricted backend.
+codec.
+
+RAR and CBR books (RAR 1.5-4.x and RAR 5) are read by
+`suisuiview-archive-worker.exe`, a separate program beside `suisuiview.exe`
+that uses libarchive. If a damaged archive crashes or stalls it, only the page
+being read fails and the book reads on with a fresh worker. SuiSuiView cannot
+create or change RAR archives and contains no UnRAR code. Not supported:
+password-protected pages or archives, multi-volume (split) archives, solid
+RAR 4 archives, and RAR 5 archives that need a dictionary over 64 MB (RAR 7's
+large dictionaries); each reports why. A `.cbz` holding RAR or 7z data and a
+`.cbr` holding ZIP data open too. Builds without the default `format-rar`
+feature do not open RAR/CBR.
 
 PSD shows a flattened composite preview, not layers or Photoshop effects.
 7Z/CB7 archives are read-only; password-protected archives and entries are
@@ -357,8 +371,8 @@ technical names such as JPEG and ZIP/CBZ stay in English.
 ## File Associations And Default Apps
 
 SuiSuiView never changes which app opens your files: Windows lets only you
-choose default apps. The MSI registers SuiSuiView for the image types, CBZ and
-CB7 so it appears in Open with; a portable copy registers only when you select
+choose default apps. The MSI registers SuiSuiView for the image types, CBZ,
+CB7 and CBR so it appears in Open with; a portable copy registers only when you select
 Register and open Default Apps in Settings > File associations; the Microsoft
 Store edition declares the same types in its manifest.
 
@@ -389,8 +403,8 @@ default.
 
 A plugin is a separate program that SuiSuiView starts and talks to over its
 standard input and output (JSON-RPC 2.0). It can open file types the app does
-not support itself (for example a RAR reader that wraps your own unrar) or
-books from a remote source. Each plugin lives in its own folder,
+not support itself (for example an ACE reader that wraps a tool you installed)
+or books from a remote source. Each plugin lives in its own folder,
 `plugins/<id>/`, next to `suisuiview.db`, with a `plugin.json` manifest that names
 its program and declares its sources, settings and permissions.
 
@@ -398,8 +412,8 @@ its program and declares its sources, settings and permissions.
   Settings but are not enforced, so install only plugins you trust.
 - A plugin starts when a book first needs it, and stops when you turn it off or
   quit. A plugin that keeps crashing is turned off for the rest of the session.
-- Plugins cannot take over formats SuiSuiView opens itself, such as ZIP/CBZ, 7Z/CB7 or
-  JPEG. A plugin may claim HEIC/HEIF, JPEG XR or camera RAW extensions, but
+- Plugins cannot take over formats SuiSuiView opens itself, such as ZIP/CBZ,
+  7Z/CB7, RAR/CBR or JPEG. A plugin may claim HEIC/HEIF, JPEG XR or camera RAW extensions, but
   SuiSuiView still opens such a file itself when Windows has the codec for
   it; the plugin opens it only on a PC without that codec.
 - SuiSuiView does not download, update or bundle plugins.
@@ -516,7 +530,7 @@ Two things are remembered per book:
 - Manual page bookmarks are toggled explicitly and listed in the bookmark
   popover.
 
-For ZIP, CBZ, 7Z and CB7 files, the per-book key is based on archive contents, not the
+For ZIP, CBZ, 7Z, CB7, RAR and CBR files, the per-book key is based on archive contents, not the
 archive path, so moving or renaming the same archive keeps your place and its
 bookmarks.
 
@@ -537,7 +551,7 @@ Opening or closing a book resets only rotation and flips.
 - `Ctrl+Alt+C`: copy the visible spread image.
 - `Ctrl+Alt+Shift+C`: copy the page path.
 
-Delete actions operate on real files only. For ZIP, CBZ, 7Z and CB7, the delete target is
+Delete actions operate on real files only. For ZIP, CBZ, 7Z, CB7, RAR and CBR, the delete target is
 the whole archive file, never an internal page. For folders and single images,
 the target is the current image file.
 
@@ -573,7 +587,7 @@ the job runs.
 - [x] Display effects, fit-mode upscaling, and user-selectable decoders.
 - [x] Current-page EXIF, file, and color information.
 - [x] 7Z/CB7 read-only archive support.
-- [ ] CBR/RAR read-only archive support.
+- [x] CBR/RAR read-only archive support.
 - [x] Webtoon-style continuous vertical reading mode.
 - [ ] Folder and page thumbnail overview for faster navigation.
 - [x] Smarter Auto upscaler selection for content-aware fit-mode enlargement

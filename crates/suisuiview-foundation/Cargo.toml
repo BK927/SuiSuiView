@@ -18,6 +18,8 @@ format-wic = []
 native-webp = ["dep:webp"]
 native-avif = ["dep:libavif"]
 native-ai = ["dep:pdfium-render"]
+# RAR/CBR books open through the archive worker (suisuiview-source).
+format-rar = []
 perf-dev = []
 perf-diagnostics = []
 stall-diagnostics = []

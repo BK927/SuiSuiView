@@ -437,6 +437,8 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("settings.file_associations.zip_label", "Generic ZIP archive"),
     ("settings.file_associations.cb7_label", "Comic book 7Z (CB7)"),
     ("settings.file_associations.sevenz_label", "Generic 7Z archive"),
+    ("settings.file_associations.cbr_label", "Comic book RAR (CBR)"),
+    ("settings.file_associations.rar_label", "Generic RAR archive"),
     ("settings.file_associations.comics.desc", "Archive formats treated as comic books."),
     ("settings.file_associations.archives.title", "Generic Archives"),
     ("settings.file_associations.archives.desc", "Archive formats such as ZIP that are often used for other purposes. They are not selected by default."),
