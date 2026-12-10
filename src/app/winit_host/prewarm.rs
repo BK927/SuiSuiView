@@ -5,27 +5,27 @@ use egui_wgpu::wgpu;
 
 use super::elapsed_ms;
 
-pub(super) struct PrewarmedWgpu {
-    pub(super) instance: wgpu::Instance,
-    pub(super) adapter: wgpu::Adapter,
-    pub(super) device: wgpu::Device,
-    pub(super) queue: wgpu::Queue,
+pub(in crate::app) struct PrewarmedWgpu {
+    pub(in crate::app) instance: wgpu::Instance,
+    pub(in crate::app) adapter: wgpu::Adapter,
+    pub(in crate::app) device: wgpu::Device,
+    pub(in crate::app) queue: wgpu::Queue,
 }
 
-pub(super) struct PrewarmReport {
-    pub(super) ready_ms: f64,
-    pub(super) init_ms: f64,
-    pub(super) adapter_name: Option<String>,
-    pub(super) backend: Option<String>,
-    pub(super) device_type: Option<String>,
-    pub(super) result: Result<PrewarmedWgpu, String>,
+pub(in crate::app) struct PrewarmReport {
+    pub(in crate::app) ready_ms: f64,
+    pub(in crate::app) init_ms: f64,
+    pub(in crate::app) adapter_name: Option<String>,
+    pub(in crate::app) backend: Option<String>,
+    pub(in crate::app) device_type: Option<String>,
+    pub(in crate::app) result: Result<PrewarmedWgpu, String>,
 }
 
-pub(super) fn run_wgpu_prewarm(started_at: Instant) -> PrewarmReport {
+pub(in crate::app) fn run_wgpu_prewarm(started_at: Instant) -> PrewarmReport {
     pollster::block_on(run_wgpu_prewarm_async(started_at))
 }
 
-pub(super) fn recv_prewarm_report(
+pub(in crate::app) fn recv_prewarm_report(
     receiver: &mpsc::Receiver<PrewarmReport>,
     timeout: Duration,
 ) -> Result<PrewarmReport, String> {

@@ -275,6 +275,18 @@ struct NativeWindowState {
     outer_position_px: Option<[i32; 2]>,
 }
 
+/// The main window's handle once known: set by a host that creates the
+/// window itself, otherwise found by winit's class name on first use.
+#[cfg(windows)]
+static MAIN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Lets a host that owns window creation name its main window, so the native
+/// state reads below do not depend on winit's window class. `0` forgets it.
+#[cfg(windows)]
+pub(in crate::app) fn set_main_window_handle(hwnd: isize) {
+    MAIN_HWND.store(hwnd, std::sync::atomic::Ordering::Relaxed);
+}
+
 // egui/winit (0.32) leaves `ViewportInfo` geometry and minimized/maximized
 // flags as `None` on Windows here, so the egui-blessed read path cannot observe
 // the window. Read the live state from Win32 instead, reproducing the same
@@ -289,7 +301,7 @@ struct NativeWindowState {
 // while maximized.
 #[cfg(windows)]
 fn native_window_state(ppp: f32) -> Option<NativeWindowState> {
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::Ordering;
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassNameW, GetWindowPlacement, GetWindowThreadProcessId, IsWindowVisible,
@@ -297,7 +309,6 @@ fn native_window_state(ppp: f32) -> Option<NativeWindowState> {
     };
 
     const MAIN_WINDOW_CLASS: &str = "Window Class";
-    static HWND_CACHE: AtomicIsize = AtomicIsize::new(0);
 
     unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> i32 {
         let found = &mut *(lparam as *mut (u32, HWND));
@@ -319,7 +330,7 @@ fn native_window_state(ppp: f32) -> Option<NativeWindowState> {
         1
     }
 
-    let mut hwnd = HWND_CACHE.load(Ordering::Relaxed) as HWND;
+    let mut hwnd = MAIN_HWND.load(Ordering::Relaxed) as HWND;
     if hwnd.is_null() {
         let mut found: (u32, HWND) = (std::process::id(), std::ptr::null_mut());
         unsafe {
@@ -329,7 +340,7 @@ fn native_window_state(ppp: f32) -> Option<NativeWindowState> {
         if hwnd.is_null() {
             return None;
         }
-        HWND_CACHE.store(hwnd as isize, Ordering::Relaxed);
+        MAIN_HWND.store(hwnd as isize, Ordering::Relaxed);
     }
 
     let mut placement = unsafe { std::mem::zeroed::<WINDOWPLACEMENT>() };

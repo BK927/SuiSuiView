@@ -14,8 +14,10 @@ mod clipboard_keys;
 mod dpi_guard;
 mod glow_stage;
 mod glow_window;
-mod prewarm;
+pub(in crate::app) mod prewarm;
 mod wgpu_stage;
+
+pub(in crate::app) use wgpu_stage::tuned_wgpu_configuration;
 
 use dpi_guard::DpiSizeGuard;
 use glow_window::GlutinWindowContext;
@@ -27,8 +29,8 @@ use prewarm::{recv_prewarm_report, run_wgpu_prewarm, PrewarmReport, PrewarmedWgp
 const FORCE_GLOW_ENV: &str = "SUISUIVIEW_FORCE_GLOW";
 /// Opt-in startup timing line on stdout for the lifecycle benchmark. Without
 /// it the app prints nothing, as the diagnostics rules require.
-const SUMMARY_LOG_ENV: &str = "SUISUIVIEW_HANDOFF_LOG";
-const WGPU_PREWARM_TIMEOUT: Duration = Duration::from_secs(10);
+pub(in crate::app) const SUMMARY_LOG_ENV: &str = "SUISUIVIEW_HANDOFF_LOG";
+pub(in crate::app) const WGPU_PREWARM_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) struct WinitHostOptions {
     pub(crate) store: StateStore,
@@ -76,7 +78,7 @@ pub(crate) struct HostFailure {
 }
 
 impl HostFailure {
-    fn new(stage: HostFailureStage, error: String) -> Self {
+    pub(in crate::app) fn new(stage: HostFailureStage, error: String) -> Self {
         Self {
             stage,
             error: error.clone(),
@@ -87,7 +89,11 @@ impl HostFailure {
         }
     }
 
-    fn with_metrics(stage: HostFailureStage, error: String, mut metrics: WinitHostMetrics) -> Self {
+    pub(in crate::app) fn with_metrics(
+        stage: HostFailureStage,
+        error: String,
+        mut metrics: WinitHostMetrics,
+    ) -> Self {
         metrics.error = Some(error.clone());
         Self {
             stage,
@@ -385,27 +391,35 @@ impl WinitHostApp {
             return;
         }
         self.summary_printed = true;
-        println!(
+        println!("{}", self.metrics.summary_line());
+    }
+}
+
+impl WinitHostMetrics {
+    /// The `SUISUIVIEW_HANDOFF_LOG` line both hosts print; field names keep
+    /// their historical handoff-era spelling for the lifecycle benchmark.
+    pub(in crate::app) fn summary_line(&self) -> String {
+        format!(
             "app_handoff_preview glow_first_visible_ms={:.3} last_glow_present_ms={:.3} handoff_started_ms={:.3} glow_destroy_ms={:.3} gl_context_destroy_ms={:.3} wgpu_painter_new_ms={:.3} wgpu_set_window_ms={:.3} first_wgpu_present_ms={:.3} handoff_gap_ms={:.3} prewarm_started_ms={:.3} prewarm_ready_ms={:.3} prewarm_init_ms={:.3} prewarm_adapter={} prewarm_backend={} prewarm_device_type={} used_prewarmed_wgpu={} prewarm_error={} error={}",
-            self.metrics.first_glow_present_ms.unwrap_or(-1.0),
-            self.metrics.last_glow_present_ms.unwrap_or(-1.0),
-            self.metrics.handoff_started_ms.unwrap_or(-1.0),
-            self.metrics.glow_destroy_ms.unwrap_or(-1.0),
-            self.metrics.gl_context_destroy_ms.unwrap_or(-1.0),
-            self.metrics.wgpu_painter_new_ms.unwrap_or(-1.0),
-            self.metrics.wgpu_set_window_ms.unwrap_or(-1.0),
-            self.metrics.first_wgpu_present_ms.unwrap_or(-1.0),
-            self.metrics.handoff_gap_ms.unwrap_or(-1.0),
-            self.metrics.prewarm_started_ms.unwrap_or(-1.0),
-            self.metrics.prewarm_ready_ms.unwrap_or(-1.0),
-            self.metrics.prewarm_init_ms.unwrap_or(-1.0),
-            self.metrics.prewarm_adapter_name.as_deref().unwrap_or("unknown"),
-            self.metrics.prewarm_backend.as_deref().unwrap_or("unknown"),
-            self.metrics.prewarm_device_type.as_deref().unwrap_or("unknown"),
-            self.metrics.used_prewarmed_wgpu,
-            self.metrics.prewarm_error.as_deref().unwrap_or("none"),
-            self.metrics.error.as_deref().unwrap_or("none"),
-        );
+            self.first_glow_present_ms.unwrap_or(-1.0),
+            self.last_glow_present_ms.unwrap_or(-1.0),
+            self.handoff_started_ms.unwrap_or(-1.0),
+            self.glow_destroy_ms.unwrap_or(-1.0),
+            self.gl_context_destroy_ms.unwrap_or(-1.0),
+            self.wgpu_painter_new_ms.unwrap_or(-1.0),
+            self.wgpu_set_window_ms.unwrap_or(-1.0),
+            self.first_wgpu_present_ms.unwrap_or(-1.0),
+            self.handoff_gap_ms.unwrap_or(-1.0),
+            self.prewarm_started_ms.unwrap_or(-1.0),
+            self.prewarm_ready_ms.unwrap_or(-1.0),
+            self.prewarm_init_ms.unwrap_or(-1.0),
+            self.prewarm_adapter_name.as_deref().unwrap_or("unknown"),
+            self.prewarm_backend.as_deref().unwrap_or("unknown"),
+            self.prewarm_device_type.as_deref().unwrap_or("unknown"),
+            self.used_prewarmed_wgpu,
+            self.prewarm_error.as_deref().unwrap_or("none"),
+            self.error.as_deref().unwrap_or("none"),
+        )
     }
 }
 
@@ -533,7 +547,7 @@ impl winit::application::ApplicationHandler<()> for WinitHostApp {
     }
 }
 
-fn elapsed_ms(duration: Duration) -> f64 {
+pub(in crate::app) fn elapsed_ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 

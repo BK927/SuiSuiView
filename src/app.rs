@@ -57,6 +57,8 @@ mod ui;
 mod update_loop;
 mod upscale_probe;
 mod viewer;
+#[cfg(target_os = "windows")]
+pub(crate) mod win32_host;
 mod window;
 pub(crate) mod winit_host;
 mod worker_events;

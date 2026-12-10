@@ -1,7 +1,6 @@
 //! Optional final-scene SDR color management for the WGPU host.
 //! No worker, LUT, or offscreen scene is created while the setting is disabled.
 use egui_wgpu::winit::Painter;
-use egui_winit::winit;
 
 mod gpu;
 mod loader;
@@ -141,6 +140,43 @@ fn set_status(ctx: &egui::Context, value: MonitorColorStatus) {
     }
 }
 
+/// The window painter the final output stage draws through: egui-wgpu's
+/// winit `Painter`, or the native host's surface.
+pub(crate) trait ColorPainter {
+    fn render_state(&self) -> Option<egui_wgpu::RenderState>;
+    fn paint_and_update_textures(
+        &mut self,
+        pixels_per_point: f32,
+        clear_color: [f32; 4],
+        clipped_primitives: &[egui::ClippedPrimitive],
+        textures_delta: &egui::TexturesDelta,
+    );
+}
+
+impl ColorPainter for Painter {
+    fn render_state(&self) -> Option<egui_wgpu::RenderState> {
+        Painter::render_state(self)
+    }
+
+    fn paint_and_update_textures(
+        &mut self,
+        pixels_per_point: f32,
+        clear_color: [f32; 4],
+        clipped_primitives: &[egui::ClippedPrimitive],
+        textures_delta: &egui::TexturesDelta,
+    ) {
+        Painter::paint_and_update_textures(
+            self,
+            egui::ViewportId::ROOT,
+            pixels_per_point,
+            clear_color,
+            clipped_primitives,
+            textures_delta,
+            Vec::new(),
+        );
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct MonitorColor {
     loader: Option<loader::ProfileLoader>,
@@ -158,8 +194,8 @@ impl MonitorColor {
     fn update_profile(
         &mut self,
         ctx: &egui::Context,
-        window: &winit::window::Window,
-        painter: &Painter,
+        display: Option<String>,
+        painter: &impl ColorPainter,
     ) {
         let Some(state) = painter.render_state() else {
             return;
@@ -173,7 +209,6 @@ impl MonitorColor {
                 }
             }
         }
-        let display = window.current_monitor().and_then(|monitor| monitor.name());
         if display != self.display {
             self.display = display;
             self.ready = None;
@@ -223,15 +258,16 @@ impl MonitorColor {
 
     /// Choose the attachment before the app creates format-specific callbacks.
     /// UI setting changes take effect at the next frame boundary.
+    /// `display` is the monitor's device name (winit's `MonitorHandle::name`)
+    /// and `size` the window's client size in pixels.
     pub(crate) fn prepare(
         &mut self,
         ctx: &egui::Context,
-        window: &winit::window::Window,
-        painter: &Painter,
+        display: Option<String>,
+        size: [u32; 2],
+        painter: &impl ColorPainter,
     ) -> bool {
-        self.update_profile(ctx, window, painter);
-        let size = window.inner_size();
-        let size = [size.width, size.height];
+        self.update_profile(ctx, display, painter);
         let Some(ready) = &self.ready else {
             return false;
         };
@@ -305,7 +341,7 @@ impl MonitorColor {
     /// resources stay owned by the normal renderer so fallback never reuploads.
     pub(crate) fn paint(
         &mut self,
-        painter: &mut Painter,
+        painter: &mut impl ColorPainter,
         pixels_per_point: f32,
         clear: [f32; 4],
         primitives: &mut [egui::ClippedPrimitive],
@@ -394,7 +430,6 @@ impl MonitorColor {
             },
         );
         painter.paint_and_update_textures(
-            egui::ViewportId::ROOT,
             pixels_per_point,
             clear,
             &[egui::ClippedPrimitive {
@@ -405,7 +440,6 @@ impl MonitorColor {
                 set: Vec::new(),
                 free: delta.free.clone(),
             },
-            Vec::new(),
         );
     }
 }

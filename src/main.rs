@@ -44,7 +44,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let _stall_session = crate::core::stall_trace::start_session();
     let store = StateStore::load();
     panic_notice::set_language(store.settings().language);
-    let _startup_flash_guard = startup_window::start_flash_guard(startup_window_guard_mode(&store));
+    let host = HostKind::selected();
+    // The native host creates its window hidden and shows it itself, so only
+    // the winit host needs the flash guard's hook.
+    let _startup_flash_guard = (host == HostKind::Winit)
+        .then(|| startup_window::start_flash_guard(startup_window_guard_mode(&store)));
     // Manifests only, and only when a plugin is enabled; no process starts.
     // It precedes `startup_open_path` so plugin files classify correctly.
     crate::core::plugin::runtime::install_at_startup(
@@ -93,7 +97,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // notice in this process, even if the best-effort disk cleanup raced or
         // temporarily failed. A new failure writes its own notice before restart.
         handoff_store.hide_fast_start_failure_notice_for_session();
-        match run_host(handoff_store, true, ipc_listener, startup_open_path.clone()) {
+        match run_host(
+            host,
+            handoff_store,
+            true,
+            ipc_listener,
+            startup_open_path.clone(),
+        ) {
             Ok(()) => Ok(()),
             Err(failure) => {
                 eprintln!(
@@ -143,7 +153,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     } else {
         // renderer_mode = LowMemoryGlow: the Glow-only host is the runtime.
-        if let Err(failure) = run_host(store, false, ipc_listener, startup_open_path) {
+        if let Err(failure) = run_host(host, store, false, ipc_listener, startup_open_path) {
             eprintln!(
                 "SuiSuiView Glow host failed at {}: {}",
                 failure.stage.key(),
@@ -163,8 +173,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
+/// Which window host runs the app. winit is the default; the native Win32
+/// host is opt-in with `SUISUIVIEW_HOST=win32` until it has had daily use.
+/// A GPU-demotion relaunch inherits the environment, so it keeps the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostKind {
+    Winit,
+    #[cfg(target_os = "windows")]
+    Win32,
+}
+
+impl HostKind {
+    fn selected() -> Self {
+        #[cfg(target_os = "windows")]
+        if app::win32_host::selected() {
+            return Self::Win32;
+        }
+        Self::Winit
+    }
+}
+
 #[allow(clippy::result_large_err)] // mirrors winit_host::run's return type
 fn run_host(
+    host: HostKind,
     store: StateStore,
     handoff_enabled: bool,
     ipc_listener: Option<single_instance::IpcListener>,
@@ -173,18 +204,20 @@ fn run_host(
     let startup_open = startup_open_path
         .as_ref()
         .and_then(|path| app::start_startup_open_loader(path.clone(), &store));
-    app::winit_host::run(
-        app::winit_host::WinitHostOptions {
-            store,
-            ipc_listener,
-            startup_open_path,
-            startup_open,
-            icon: window_icon(),
-            default_window_size: DEFAULT_WINDOW_SIZE,
-            min_window_size: MIN_WINDOW_SIZE,
-        },
-        handoff_enabled,
-    )
+    let options = app::winit_host::WinitHostOptions {
+        store,
+        ipc_listener,
+        startup_open_path,
+        startup_open,
+        icon: window_icon(),
+        default_window_size: DEFAULT_WINDOW_SIZE,
+        min_window_size: MIN_WINDOW_SIZE,
+    };
+    match host {
+        HostKind::Winit => app::winit_host::run(options, handoff_enabled),
+        #[cfg(target_os = "windows")]
+        HostKind::Win32 => app::win32_host::run(options, handoff_enabled),
+    }
 }
 
 fn show_cli_redirect_message() {
