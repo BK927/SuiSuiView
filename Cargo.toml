@@ -13,11 +13,11 @@ default-run = "suisuiview"
 [features]
 default = ["native-webp"]
 dev-bench = []
-native-webp = ["dep:libwebp-sys", "dep:webp", "suisuiview-foundation/native-webp"]
-native-avif = ["suisuiview-foundation/native-avif"]
-native-ai = ["dep:pdfium-render", "suisuiview-foundation/native-ai", "suisuiview-source/native-ai"]
-perf-dev = ["suisuiview-foundation/perf-dev", "suisuiview-state/perf-dev"]
-perf-diagnostics = ["suisuiview-foundation/perf-diagnostics", "suisuiview-state/perf-diagnostics"]
+native-webp = ["dep:webp", "suisuiview-foundation/native-webp", "suisuiview-render/native-webp"]
+native-avif = ["suisuiview-foundation/native-avif", "suisuiview-render/native-avif"]
+native-ai = ["suisuiview-foundation/native-ai", "suisuiview-source/native-ai", "suisuiview-render/native-ai"]
+perf-dev = ["suisuiview-foundation/perf-dev", "suisuiview-state/perf-dev", "suisuiview-render/perf-dev"]
+perf-diagnostics = ["suisuiview-foundation/perf-diagnostics", "suisuiview-state/perf-diagnostics", "suisuiview-render/perf-diagnostics"]
 stall-diagnostics = ["suisuiview-foundation/stall-diagnostics"]
 
 [dependencies]
@@ -29,34 +29,28 @@ egui.workspace = true
 egui-wgpu = { version = "0.32.3", default-features = false, features = ["winit"] }
 egui-winit = "0.32.3"
 egui_glow = { version = "0.32.3", features = ["winit"] }
-fast_image_resize.workspace = true
 glow = "0.16"
 glutin = "0.32.3"
 glutin-winit = "0.5.0"
 image.workspace = true
 gif.workspace = true
-jpeg-decoder.workspace = true
-kamadak-exif.workspace = true
 lcms2.workspace = true
 lru.workspace = true
 png.workspace = true
 pollster.workspace = true
-pdfium-render = { workspace = true, optional = true }
 rfd = "0.15"
 serde.workspace = true
 serde_json.workspace = true
 sysinfo = "0.37"
 trash = "5.2"
 webp = { workspace = true, optional = true }
-libwebp-sys = { workspace = true, optional = true }
 wgpu.workspace = true
 windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Packaging", "Win32_Storage_Packaging_Appx", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_ColorSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 zip.workspace = true
-zune-core.workspace = true
-zune-jpeg.workspace = true
 suisuiview-foundation.workspace = true
 suisuiview-source.workspace = true
 suisuiview-state.workspace = true
+suisuiview-render.workspace = true
 
 [build-dependencies]
 winresource = "0.1"
@@ -71,6 +65,7 @@ default-members = [
   "crates/suisuiview-foundation",
   "crates/suisuiview-source",
   "crates/suisuiview-state",
+  "crates/suisuiview-render",
 ]
 
 # Dependencies of the core crates; the root package uses them from here too.
@@ -79,6 +74,7 @@ default-members = [
 suisuiview-foundation = { path = "crates/suisuiview-foundation" }
 suisuiview-source = { path = "crates/suisuiview-source" }
 suisuiview-state = { path = "crates/suisuiview-state" }
+suisuiview-render = { path = "crates/suisuiview-render" }
 blake3 = "1.5"
 bytemuck = { version = "1.24", features = ["derive"] }
 crossbeam-channel = "0.5"

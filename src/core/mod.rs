@@ -5,6 +5,7 @@ pub use suisuiview_foundation::{
     artcnn, deband, decoder_backend, effects, formats, generation_info, i18n, monitor_color,
     natural, perf_trace, stall_trace,
 };
+pub use suisuiview_render::{gpu_effect, image_info, upscale_bench, upscale_quality, worker};
 pub use suisuiview_source::{package, plugin, profile, source};
 pub use suisuiview_state::state;
 
@@ -14,12 +15,7 @@ pub mod cunny_probe;
 pub mod cunny_stage_stats;
 #[cfg(feature = "dev-bench")]
 pub mod effect_bench;
-pub mod gpu_effect;
-pub mod image_info;
 #[cfg(feature = "dev-bench")]
 pub mod perf;
 #[cfg(feature = "dev-bench")]
 pub mod quality;
-pub mod upscale_bench;
-pub mod upscale_quality;
-pub mod worker;

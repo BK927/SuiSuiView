@@ -1184,7 +1184,7 @@ fn wgpu_output_dither_mixes_levels_and_tracks_ramp() {
 
 #[test]
 fn output_dither_hash_is_stable_and_unbiased() {
-    // Rust mirror of DITHER_SALT + the integer hash in src/core/gpu_effect.wgsl
+    // Rust mirror of DITHER_SALT + the integer hash in the render crate's gpu_effect.wgsl
     // (u32 arithmetic wraps by spec; same convention as the deband reference).
     // Pins coordinate-stability and the zero-mean property without a GPU adapter.
     const DITHER_SALT: u32 = 0x27D4_EB2F;

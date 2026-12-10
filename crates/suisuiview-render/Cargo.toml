@@ -1,0 +1,40 @@
+[package]
+name = "suisuiview-render"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+# Enabled through the root package's features of the same names.
+[features]
+native-webp = ["dep:libwebp-sys", "suisuiview-foundation/native-webp"]
+native-avif = ["suisuiview-foundation/native-avif"]
+native-ai = ["dep:pdfium-render", "suisuiview-foundation/native-ai", "suisuiview-source/native-ai"]
+perf-dev = ["suisuiview-foundation/perf-dev", "suisuiview-state/perf-dev"]
+perf-diagnostics = ["suisuiview-foundation/perf-diagnostics", "suisuiview-state/perf-diagnostics"]
+
+[dependencies]
+bytemuck.workspace = true
+crossbeam-channel.workspace = true
+egui.workspace = true
+fast_image_resize.workspace = true
+gif.workspace = true
+image.workspace = true
+jpeg-decoder.workspace = true
+kamadak-exif.workspace = true
+lcms2.workspace = true
+libwebp-sys = { workspace = true, optional = true }
+lru.workspace = true
+pdfium-render = { workspace = true, optional = true }
+png.workspace = true
+pollster.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+suisuiview-foundation.workspace = true
+suisuiview-source.workspace = true
+suisuiview-state.workspace = true
+wgpu.workspace = true
+zune-core.workspace = true
+zune-jpeg.workspace = true
+
+[dev-dependencies]
+zip.workspace = true

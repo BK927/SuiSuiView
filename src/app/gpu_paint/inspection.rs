@@ -102,7 +102,9 @@ impl GpuPaintResources {
         let pipeline = self.inspection_pipeline.get_or_insert_with(|| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("suisuiview-inspection-shader"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("../../core/gpu_effect.wgsl").into()),
+                source: wgpu::ShaderSource::Wgsl(
+                    include_str!("../../../crates/suisuiview-render/src/gpu_effect.wgsl").into(),
+                ),
             });
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("suisuiview-inspection-layout"),

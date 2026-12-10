@@ -24,7 +24,7 @@ impl GpuPaintResources {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("suisuiview-gpu-effect-shader"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!(
-                "../../core/gpu_effect.wgsl"
+                "../../../crates/suisuiview-render/src/gpu_effect.wgsl"
             ))),
         });
         let texture_bind_group_layout =
@@ -182,7 +182,7 @@ impl GpuPaintResources {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("suisuiview-display-format-shader"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!(
-                "../../core/gpu_effect.wgsl"
+                "../../../crates/suisuiview-render/src/gpu_effect.wgsl"
             ))),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

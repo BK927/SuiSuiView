@@ -5,8 +5,10 @@ use wgpu::util::DeviceExt;
 const FEATURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 // Share the existing embedded models with the background builder.
-pub(super) static S_SHADER: &str = include_str!("../../core/anime4k_v32_cnn_x2_s.wgsl");
-pub(super) static M_SHADER: &str = include_str!("../../core/anime4k_v32_cnn_x2_m.wgsl");
+pub(super) static S_SHADER: &str =
+    include_str!("../../../crates/suisuiview-render/src/anime4k_v32_cnn_x2_s.wgsl");
+pub(super) static M_SHADER: &str =
+    include_str!("../../../crates/suisuiview-render/src/anime4k_v32_cnn_x2_m.wgsl");
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]

@@ -3321,24 +3321,20 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "egui_glow",
- "fast_image_resize",
  "gif",
  "glow",
  "glutin",
  "glutin-winit",
  "image",
- "jpeg-decoder",
- "kamadak-exif",
  "lcms2",
- "libwebp-sys",
  "lru",
- "pdfium-render",
  "png",
  "pollster",
  "rfd",
  "serde",
  "serde_json",
  "suisuiview-foundation",
+ "suisuiview-render",
  "suisuiview-source",
  "suisuiview-state",
  "sysinfo",
@@ -3348,8 +3344,6 @@ dependencies = [
  "windows-sys 0.60.2",
  "winresource",
  "zip",
- "zune-core",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -3376,6 +3370,35 @@ dependencies = [
  "zune-jpeg",
  "zune-png",
  "zune-psd",
+]
+
+[[package]]
+name = "suisuiview-render"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "crossbeam-channel",
+ "egui",
+ "fast_image_resize",
+ "gif",
+ "image",
+ "jpeg-decoder",
+ "kamadak-exif",
+ "lcms2",
+ "libwebp-sys",
+ "lru",
+ "pdfium-render",
+ "png",
+ "pollster",
+ "serde",
+ "serde_json",
+ "suisuiview-foundation",
+ "suisuiview-source",
+ "suisuiview-state",
+ "wgpu",
+ "zip",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
