@@ -589,7 +589,7 @@ the job runs.
 - [x] 7Z/CB7 read-only archive support.
 - [x] CBR/RAR read-only archive support.
 - [x] Webtoon-style continuous vertical reading mode.
-- [ ] Folder and page thumbnail overview for faster navigation.
+- [x] Folder and page thumbnail overview for faster navigation.
 - [x] Smarter Auto upscaler selection for content-aware fit-mode enlargement
   (per-book round-trip probe: each book's own pixels pick the winner once,
   cached in the book record).
@@ -604,7 +604,7 @@ the job runs.
   without changing the overall fit or zoom.
 - [x] Global brightness and contrast adjustment for dark or aged
   scans, alongside the existing gamma, sharpen, and smooth effects.
-- [ ] Printing, slideshow, and external editor workflows.
+- [x] Printing, slideshow, and external editor workflows.
 - [ ] Long-term: HDR in two steps. First, show HDR images (PQ/HLG AVIF, JPEG XL,
   HEIF) correctly on ordinary screens; then HDR output on HDR monitors with the
   GPU renderer.
