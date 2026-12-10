@@ -55,6 +55,9 @@ fn inverse_orientation(value: u32) -> Option<Orientation> {
 }
 
 #[cfg(test)]
+mod fixture_tests;
+
+#[cfg(test)]
 mod tests {
     use super::inverse_orientation;
     use crate::codecs::jxl::JXL_240X135;
