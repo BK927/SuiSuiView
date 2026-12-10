@@ -150,12 +150,11 @@ impl SuiSuiViewApp {
                 &label,
             );
         }
-        if !self.can_paint_wgsl_effects() {
-            label_at(
-                painter,
-                viewport.center(),
-                &self.i18n().text("compare.gpu_unavailable"),
-            );
+        if let Some(reason) = self.compare_blocked_reason() {
+            // The expanded compare panel already states it.
+            if !self.debug_compare.reason_in_panel {
+                label_at(painter, viewport.center(), &reason);
+            }
             return;
         }
         let Some(page) = self.debug_compare.loupe_page.take() else {

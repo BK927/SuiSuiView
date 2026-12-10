@@ -667,8 +667,10 @@ controls panel shows A (left) and B (right) side by side: select existing
 Anime4K, CuNNy, ACNet, ArtCNN, or other available methods and corrections for
 each independently; missing or unsupported choices show a reason. Below them,
 choose split wipe or synchronized side-by-side viewing, the wipe position and the
-cached-result loupe. The panel can be moved or collapsed; the top-bar toggle
-turns comparison off.
+cached-result loupe. Each side's corrections and quality settings start
+collapsed. Without WGPU effects the panel shows only that reason. The panel
+can be moved or collapsed; closing it or the top-bar toggle turns comparison
+off.
 
 ### Mouse
 

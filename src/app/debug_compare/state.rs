@@ -97,6 +97,9 @@ pub(in crate::app) struct DebugCompareState {
     pub loupe: bool,
     pub loupe_zoom: f32,
     pub(super) loupe_page: Option<super::paint::LoupePage>,
+    /// Whether the expanded compare panel showed this frame why comparison
+    /// cannot paint, so the viewer does not print the same reason again.
+    pub(super) reason_in_panel: bool,
 }
 
 impl Default for DebugCompareState {
@@ -111,6 +114,7 @@ impl Default for DebugCompareState {
             loupe: false,
             loupe_zoom: 4.0,
             loupe_page: None,
+            reason_in_panel: false,
         }
     }
 }

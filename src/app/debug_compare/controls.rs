@@ -7,7 +7,10 @@ use crate::core::i18n::I18n;
 use crate::core::state::{GpuDownscaleChoice, WgpuUpscaleMethod};
 use egui::{Align, Layout, RichText};
 
-const COMPARE_PANEL_WIDTH: f32 = 600.0;
+/// Narrow enough that, at its top-right spot, the panel usually sits in the
+/// empty margin beside a portrait page instead of over it. Opening a side's
+/// adjustments widens it to fit.
+const COMPARE_PANEL_WIDTH: f32 = 440.0;
 const COMPARE_PANEL_MARGIN: f32 = 16.0;
 /// The title bar and frame margins around the content. Keeping the whole
 /// window inside the screen stops egui from shifting it up over the top bar.
@@ -15,14 +18,17 @@ const COMPARE_PANEL_TITLE_ALLOWANCE: f32 = 56.0;
 
 impl SuiSuiViewApp {
     /// The comparison controls, a sibling of the adjustments window shown
-    /// while comparison is on. Only the top bar toggle (or hiding it in the
-    /// settings) turns comparison off, so the panel has no close button; it
-    /// can still be moved and collapsed.
+    /// while comparison is on. Like that window and its top bar button, the
+    /// panel's close button and the compare toggle both end comparison; the
+    /// panel can also be moved and collapsed.
     pub(in crate::app) fn show_compare_panel(&mut self, ctx: &egui::Context) {
+        self.debug_compare.reason_in_panel = false;
         if !self.debug_compare.enabled {
             return;
         }
         let i18n = self.i18n();
+        let blocked = self.compare_blocked_reason();
+        let mut open = true;
         let screen = ctx.screen_rect();
         // The auto-hiding top bar is an overlay rather than a panel, so the
         // available rect does not keep the title bar clear of it.
@@ -36,8 +42,9 @@ impl SuiSuiViewApp {
                 .max(160.0);
         // Opens at the right edge, clear of the adjustments window's spot at
         // the left, so both panels can stay open together.
-        egui::Window::new(i18n.text("compare.options"))
+        let shown = egui::Window::new(i18n.text("compare.options"))
             .id(egui::Id::new("compare-panel"))
+            .open(&mut open)
             .resizable(false)
             .default_width(COMPARE_PANEL_WIDTH)
             // Gives the scroll area below the screen-bounded room; a window
@@ -48,25 +55,32 @@ impl SuiSuiViewApp {
             .pivot(egui::Align2::RIGHT_TOP)
             .default_pos(egui::pos2(screen.right() - COMPARE_PANEL_MARGIN, top))
             .show(ctx, |ui| {
+                // When nothing can paint, no control would have an effect:
+                // the reason is the whole panel.
+                if let Some(reason) = &blocked {
+                    compare_notice(ui, reason);
+                    return;
+                }
                 egui::ScrollArea::vertical()
                     .max_height(content_height)
                     .auto_shrink([false, true])
                     .show(ui, |ui| self.show_compare_panel_contents(ui, i18n));
             });
+        // A collapsed panel shows only its title, so the viewer keeps its own
+        // copy of the reason then.
+        self.debug_compare.reason_in_panel =
+            blocked.is_some() && shown.is_some_and(|window| window.inner.is_some());
+        if !open {
+            self.set_debug_compare_enabled(false);
+        }
     }
 
     fn show_compare_panel_contents(&mut self, ui: &mut egui::Ui, i18n: I18n) {
-        // Without WGPU effects nothing in the panel can paint, which applies
-        // to both sides alike: say so once, above them.
-        let gpu_unavailable = !self.can_paint_wgsl_effects();
-        if gpu_unavailable {
-            compare_notice(ui, &i18n.text("compare.gpu_unavailable"));
-        }
         ui.columns(2, |columns| {
             for (index, column) in columns.iter_mut().enumerate() {
                 column.push_id(("compare-side", index), |ui| {
                     ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                        self.show_compare_side(ui, index == 0, !gpu_unavailable, i18n);
+                        self.show_compare_side(ui, index == 0, i18n);
                     });
                 });
             }
@@ -75,7 +89,7 @@ impl SuiSuiViewApp {
         self.show_compare_view_options(ui, i18n);
     }
 
-    fn show_compare_side(&mut self, ui: &mut egui::Ui, left: bool, show_reason: bool, i18n: I18n) {
+    fn show_compare_side(&mut self, ui: &mut egui::Ui, left: bool, i18n: I18n) {
         let snapshot = self.debug_compare.snapshot;
         let mut side = if left {
             self.debug_compare.left
@@ -128,13 +142,14 @@ impl SuiSuiViewApp {
                     }
                 }
             });
-        if show_reason {
-            if let Some(reason) = self.compare_unavailable_reason(side.target) {
-                ui.label(reason);
-            }
+        if let Some(reason) = self.compare_unavailable_reason(side.target) {
+            ui.label(reason);
         }
-        ui.add_space(4.0);
-        edit_effects(ui, &mut side.effects, i18n);
+        // Collapsed like the quality sections below, so the panel opens short
+        // and leaves the page visible.
+        ui.collapsing(i18n.text("adjust.title"), |ui| {
+            edit_effects(ui, &mut side.effects, i18n);
+        });
         edit_side_quality(ui, &mut side, i18n);
         if ui.button(i18n.text("compare.reset")).clicked() {
             side.effects = self.session.effects;
@@ -196,15 +211,20 @@ impl SuiSuiViewApp {
         &self,
         target: DebugCompareTarget,
     ) -> Option<String> {
-        let i18n = self.i18n();
-        if !self.can_paint_wgsl_effects() {
-            return Some(i18n.text("compare.gpu_unavailable"));
+        if let Some(reason) = self.compare_blocked_reason() {
+            return Some(reason);
         }
         let method = target.resolved(self.debug_compare.snapshot);
         if method == WgpuUpscaleMethod::NvidiaNis {
-            return Some(i18n.text("compare.vendor_unavailable"));
+            return Some(self.i18n().text("compare.vendor_unavailable"));
         }
         None
+    }
+
+    /// Why neither side can paint at all, whatever its target: the renderer
+    /// or its GPU effects are unavailable.
+    pub(super) fn compare_blocked_reason(&self) -> Option<String> {
+        (!self.can_paint_wgsl_effects()).then(|| self.i18n().text("compare.gpu_unavailable"))
     }
 }
 
@@ -218,7 +238,6 @@ fn compare_notice(ui: &mut egui::Ui, text: &str) {
             ui.set_width(ui.available_width());
             ui.label(icons::icon_text(icons::INFO, text));
         });
-    ui.add_space(6.0);
 }
 
 fn edit_side_quality(ui: &mut egui::Ui, side: &mut CompareSide, i18n: I18n) {
