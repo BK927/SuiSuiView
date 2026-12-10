@@ -60,6 +60,23 @@ enum DeleteDialogKeyboardAction {
 }
 
 impl SuiSuiViewApp {
+    /// While a delete runs, an invisible layer over the whole window takes
+    /// every click, drag and wheel turn, so none reaches the book being
+    /// deleted (`keyboard_layer` holds the keys back the same way).
+    pub(in crate::app) fn block_pointer_while_deleting(&self, ctx: &egui::Context) {
+        if !self.delete_in_progress() {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        let blocker = egui::Area::new(egui::Id::new("delete_in_progress_blocker"))
+            .fixed_pos(screen.min)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
+            });
+        ctx.move_to_top(blocker.response.layer_id);
+    }
+
     pub(in crate::app) fn show_delete_confirmation_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut pending) = self.session.pending_delete_dialog.take() else {
             return;

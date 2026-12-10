@@ -172,8 +172,12 @@ impl SuiSuiViewApp {
 
     /// Applies completed folder-refresh rebuilds. Mirrors the frame-loop drain
     /// of loader events. Stale tickets are dropped; matching outcomes swap the
-    /// snapshot in, preserving reading position by page identity.
+    /// snapshot in, preserving reading position by page identity. While a
+    /// delete runs they wait, since a swap would reload the book it acts on.
     pub(in crate::app) fn drain_refresh_outcomes(&mut self) {
+        if self.delete_in_progress() {
+            return;
+        }
         while let Ok(outcome) = self.refresh_rx.try_recv() {
             let current_instance = self
                 .session

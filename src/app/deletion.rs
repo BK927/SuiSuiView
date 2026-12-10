@@ -1,3 +1,14 @@
+//! Deleting the current file (Delete / Shift+Delete).
+//!
+//! A request is planned on the UI thread from the open book alone, without
+//! touching the disk, so the confirmation dialog can check it again cheaply.
+//! The parts that do touch the disk — listing the folder for the book or image
+//! to open next, and the delete itself — run once, on a short-lived thread;
+//! the result comes back to the UI thread, which opens the next book or
+//! restores the current one. While it runs, the viewer takes no input and
+//! defers forwarded opens and folder refreshes, so nothing else acts on the
+//! book being deleted.
+
 use super::{
     commands::DeleteMode, opening::OpenViewFallback, perf, OpenOrigin, PendingDeleteDialog,
     SuiSuiViewApp,
@@ -5,14 +16,20 @@ use super::{
 use crate::core::natural::cmp_natural;
 use crate::core::source::{classify_path, BookSource, SourceKind};
 use crate::core::worker::NavigationDirection;
+use crossbeam_channel::{bounded, Receiver, TryRecvError};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long closing the app waits for a delete still running, so a quit does
+/// not cut it off.
+const DELETE_EXIT_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::app) struct DeleteAfterPlan {
     pub(in crate::app) target: PathBuf,
     subject: DeleteSubject,
-    success: Option<DeleteOpenPlan>,
+    successor: DeleteSuccessor,
     restore: DeleteOpenPlan,
 }
 
@@ -23,11 +40,50 @@ struct DeleteSubject {
     source_instance_id: u64,
 }
 
+/// What to open after a successful delete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DeleteSuccessor {
+    /// Known from the open book: the same folder at the shifted page, or
+    /// nothing when its only page went.
+    Known(Option<DeleteOpenPlan>),
+    /// The archive or folder beside the deleted one.
+    AdjacentBook,
+    /// The image beside the deleted one.
+    AdjacentImage,
+}
+
+impl DeleteSuccessor {
+    /// Lists the target's folder for the adjacent kinds, so it runs on the
+    /// delete thread, before the target is gone.
+    fn resolve(self, target: &Path) -> Option<DeleteOpenPlan> {
+        match self {
+            Self::Known(plan) => plan,
+            Self::AdjacentBook => adjacent_book_after_delete(target),
+            Self::AdjacentImage => adjacent_image_after_delete(target),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::app) struct DeleteOpenPlan {
     path: PathBuf,
     direction: NavigationDirection,
     explicit_page: Option<usize>,
+}
+
+/// A delete running on its own thread, with what applying its result needs.
+pub(in crate::app) struct DeleteJob {
+    receiver: Receiver<DeleteOutcome>,
+    mode: DeleteMode,
+    target: PathBuf,
+    restore: DeleteOpenPlan,
+    view_fallback: OpenViewFallback,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct DeleteOutcome {
+    result: Result<(), String>,
+    successor: Option<DeleteOpenPlan>,
 }
 
 impl DeleteOpenPlan {
@@ -80,6 +136,9 @@ impl DeleteOpenPlan {
 
 impl SuiSuiViewApp {
     pub(in crate::app) fn delete_current_file(&mut self, mode: DeleteMode) {
+        if self.delete_in_progress() {
+            return;
+        }
         if !can_begin_delete(self.loader_pending) {
             self.notify(self.i18n().text("status.delete_opening"));
             return;
@@ -98,9 +157,11 @@ impl SuiSuiViewApp {
             return;
         }
 
-        self.execute_delete_plan(mode, plan);
+        self.start_delete(mode, plan);
     }
 
+    /// Runs a delete the confirmation dialog accepted, if the book and file are
+    /// still the ones it named.
     pub(in crate::app) fn execute_delete_plan(&mut self, mode: DeleteMode, plan: DeleteAfterPlan) {
         let Some(live_plan) = self.current_delete_after_plan() else {
             self.notify(self.i18n().text("status.delete_target_changed"));
@@ -110,11 +171,23 @@ impl SuiSuiViewApp {
             self.notify(self.i18n().text("status.delete_target_changed"));
             return;
         }
-        // The target is unchanged, but sibling/successor state may have changed
-        // while the confirmation dialog was open. Execute the freshly rebuilt
-        // plan so recovery never follows stale navigation data.
-        let plan = live_plan;
+        // The target is unchanged, but the page shown may have changed while
+        // the dialog was open: restore to the live one. The successor is looked
+        // up when the delete runs, so recovery never follows stale navigation.
+        self.start_delete(mode, live_plan);
+    }
 
+    pub(in crate::app) fn delete_in_progress(&self) -> bool {
+        self.delete_job.is_some()
+    }
+
+    fn start_delete(&mut self, mode: DeleteMode, plan: DeleteAfterPlan) {
+        // Nothing may act on the book while it is deleted: drop what was
+        // waiting to, and `delete_in_progress` holds off the rest.
+        self.session.edge_prompt = None;
+        self.close_bookmark_popover();
+        self.clear_pending_page_turns();
+        self.clear_pending_sibling_book_turns();
         if !self.worker.clear_book_blocking() {
             // ClearBook is still queued after a timeout. Restore the source
             // behind it so later SetPage commands can resume normal reading.
@@ -123,14 +196,74 @@ impl SuiSuiViewApp {
             return;
         }
 
-        let view_fallback = self.open_view_fallback();
-        let result = delete_file(mode, &plan.target);
-        let message = delete_result_message(self.i18n(), mode, &plan.target, &result);
-        match result {
+        let DeleteAfterPlan {
+            target,
+            successor,
+            restore,
+            ..
+        } = plan;
+        let (sender, receiver) = bounded(1);
+        let ctx = self.egui_ctx.clone();
+        let thread_target = target.clone();
+        let spawned = std::thread::Builder::new()
+            .name("suisuiview-delete".to_owned())
+            .spawn(move || {
+                let _ = sender.send(run_delete(mode, &thread_target, successor));
+                ctx.request_repaint();
+            });
+        let job = DeleteJob {
+            receiver,
+            mode,
+            target,
+            restore,
+            view_fallback: self.open_view_fallback(),
+        };
+        match spawned {
+            Ok(_) => self.delete_job = Some(job),
+            Err(error) => {
+                let outcome = DeleteOutcome {
+                    result: Err(error.to_string()),
+                    successor: None,
+                };
+                self.finish_delete(job, outcome);
+            }
+        }
+    }
+
+    /// Applies a finished delete: open what comes next, or put the book back.
+    pub(in crate::app) fn poll_delete_job(&mut self) {
+        let Some(job) = self.delete_job.as_ref() else {
+            return;
+        };
+        let outcome = match job.receiver.try_recv() {
+            Ok(outcome) => outcome,
+            Err(TryRecvError::Empty) => return,
+            // The thread ended without a word; nothing says the file went.
+            Err(TryRecvError::Disconnected) => DeleteOutcome {
+                result: Err(self.i18n().text("state.unknown")),
+                successor: None,
+            },
+        };
+        if let Some(job) = self.delete_job.take() {
+            self.finish_delete(job, outcome);
+        }
+    }
+
+    /// On exit, give a running delete a moment to finish instead of cutting it
+    /// off with the process.
+    pub(in crate::app) fn wait_for_delete_before_exit(&mut self) {
+        if let Some(job) = self.delete_job.take() {
+            let _ = job.receiver.recv_timeout(DELETE_EXIT_WAIT);
+        }
+    }
+
+    fn finish_delete(&mut self, job: DeleteJob, outcome: DeleteOutcome) {
+        let message = delete_result_message(self.i18n(), job.mode, &job.target, &outcome.result);
+        match outcome.result {
             Ok(()) => {
                 super::sibling_books::invalidate_sibling_book_cache();
-                if let Some(next) = plan.success {
-                    next.open_after_successful_delete(self, view_fallback);
+                if let Some(next) = outcome.successor {
+                    next.open_after_successful_delete(self, job.view_fallback);
                     self.notify(message);
                 } else {
                     self.clear_local_book_state(message);
@@ -138,11 +271,13 @@ impl SuiSuiViewApp {
             }
             Err(_) => {
                 if !self.reload_current_book_after_delete_failure() {
-                    plan.restore.open(self, view_fallback);
+                    job.restore.open(self, job.view_fallback);
                 }
                 self.notify(message);
             }
         }
+        // Forwarded opens and folder refreshes held back meanwhile go next.
+        self.egui_ctx.request_repaint();
     }
 
     fn current_delete_after_plan(&self) -> Option<DeleteAfterPlan> {
@@ -174,6 +309,16 @@ fn can_begin_delete(loader_pending: bool) -> bool {
     !loader_pending
 }
 
+/// The delete thread's work: find what to open next while the target is still
+/// listed beside its siblings, then delete it.
+fn run_delete(mode: DeleteMode, target: &Path, successor: DeleteSuccessor) -> DeleteOutcome {
+    let successor = successor.resolve(target);
+    DeleteOutcome {
+        result: delete_file(mode, target),
+        successor,
+    }
+}
+
 pub(in crate::app) fn delete_target_for(
     origin: OpenOrigin,
     source: &dyn BookSource,
@@ -187,6 +332,7 @@ pub(in crate::app) fn delete_target_for(
     }
 }
 
+/// Plans a delete from the open book alone; nothing here reads the disk.
 fn delete_after_plan_for(
     origin: OpenOrigin,
     source: &dyn BookSource,
@@ -194,11 +340,13 @@ fn delete_after_plan_for(
 ) -> Option<DeleteAfterPlan> {
     let target = delete_target_for(origin, source, current_page)?;
     let restore = restore_plan_for(origin, source, current_page, &target);
-    let success = match origin {
-        OpenOrigin::ZipCbz | OpenOrigin::PluginFile => adjacent_book_after_delete(&target),
-        OpenOrigin::Folder => folder_after_page_delete(source, current_page),
-        OpenOrigin::SingleImage => adjacent_image_after_delete(&target),
-        OpenOrigin::PluginRemote => None,
+    let successor = match origin {
+        OpenOrigin::ZipCbz | OpenOrigin::PluginFile => DeleteSuccessor::AdjacentBook,
+        OpenOrigin::Folder => {
+            DeleteSuccessor::Known(folder_after_page_delete(source, current_page))
+        }
+        OpenOrigin::SingleImage => DeleteSuccessor::AdjacentImage,
+        OpenOrigin::PluginRemote => DeleteSuccessor::Known(None),
     };
     Some(DeleteAfterPlan {
         subject: DeleteSubject {
@@ -207,7 +355,7 @@ fn delete_after_plan_for(
             source_instance_id: source.source_instance_id(),
         },
         target,
-        success,
+        successor,
         restore,
     })
 }
@@ -330,11 +478,19 @@ fn adjacent_entry_after_delete(
         .map(|path| (path, NavigationDirection::Backward))
 }
 
+/// The listing joins each name onto the target's own parent, so the target
+/// usually matches verbatim; canonicalizing (a file open per entry) is only
+/// the fallback for another spelling of the same path.
 fn current_index(entries: &[PathBuf], current: &Path) -> Option<usize> {
     entries
         .iter()
-        .position(|path| same_path(path, current))
-        .or_else(|| entries.iter().position(|path| path == current))
+        .position(|path| path == current)
+        .or_else(|| {
+            let current = current.canonicalize().ok()?;
+            entries
+                .iter()
+                .position(|path| path.canonicalize().is_ok_and(|path| path == current))
+        })
         .or_else(|| {
             let current_name = current.file_name()?;
             entries
@@ -344,9 +500,12 @@ fn current_index(entries: &[PathBuf], current: &Path) -> Option<usize> {
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
     match (left.canonicalize(), right.canonicalize()) {
         (Ok(left), Ok(right)) => left == right,
-        _ => left == right,
+        _ => false,
     }
 }
 
@@ -387,8 +546,8 @@ fn delete_result_message(
 mod tests {
     use super::{
         adjacent_book_after_delete, adjacent_entry_after_delete, adjacent_image_after_delete,
-        can_begin_delete, delete_after_plan_for, delete_target_for, same_delete_subject,
-        should_confirm_delete, DeleteOpenPlan,
+        can_begin_delete, current_index, delete_after_plan_for, delete_target_for, run_delete,
+        same_delete_subject, should_confirm_delete, DeleteOpenPlan, DeleteOutcome, DeleteSuccessor,
     };
     use crate::app::{commands::DeleteMode, OpenOrigin};
     use crate::core::source::{BookSource, SourceError};
@@ -503,12 +662,12 @@ mod tests {
 
         assert_eq!(plan.target, path("002.jpg"));
         assert_eq!(
-            plan.success,
-            Some(DeleteOpenPlan {
+            plan.successor,
+            DeleteSuccessor::Known(Some(DeleteOpenPlan {
                 path: path("folder"),
                 direction: NavigationDirection::Forward,
                 explicit_page: Some(1),
-            })
+            }))
         );
     }
 
@@ -522,12 +681,12 @@ mod tests {
         let plan = delete_after_plan_for(OpenOrigin::Folder, &source, 2).unwrap();
 
         assert_eq!(
-            plan.success,
-            Some(DeleteOpenPlan {
+            plan.successor,
+            DeleteSuccessor::Known(Some(DeleteOpenPlan {
                 path: path("folder"),
                 direction: NavigationDirection::Backward,
                 explicit_page: Some(1),
-            })
+            }))
         );
     }
 
@@ -540,7 +699,7 @@ mod tests {
 
         let plan = delete_after_plan_for(OpenOrigin::Folder, &source, 0).unwrap();
 
-        assert_eq!(plan.success, None);
+        assert_eq!(plan.successor, DeleteSuccessor::Known(None));
     }
 
     #[test]
@@ -625,10 +784,93 @@ mod tests {
         };
         let confirmed = delete_after_plan_for(OpenOrigin::Folder, &source, 0).unwrap();
         let mut live = confirmed.clone();
-        live.success = None;
+        live.successor = DeleteSuccessor::Known(None);
 
         assert!(same_delete_subject(&confirmed, &live));
-        assert_ne!(confirmed.success, live.success);
+        assert_ne!(confirmed.successor, live.successor);
+    }
+
+    #[test]
+    fn delete_plan_leaves_sibling_lookups_to_the_delete_thread() {
+        let source = FakeSource {
+            source_path: path("folder"),
+            page_files: vec![path("001.jpg"), path("002.jpg")],
+        };
+
+        assert_eq!(
+            delete_after_plan_for(OpenOrigin::ZipCbz, &source, 0)
+                .unwrap()
+                .successor,
+            DeleteSuccessor::AdjacentBook
+        );
+        assert_eq!(
+            delete_after_plan_for(OpenOrigin::SingleImage, &source, 0)
+                .unwrap()
+                .successor,
+            DeleteSuccessor::AdjacentImage
+        );
+    }
+
+    #[test]
+    fn delete_thread_finds_the_next_book_before_deleting_the_target() {
+        let dir = temp_test_dir("delete-thread-next-book");
+        for name in ["book-1.cbz", "book-2.cbz", "book-10.cbz"] {
+            fs::write(dir.join(name), b"").unwrap();
+        }
+        let target = dir.join("book-2.cbz");
+
+        let outcome = run_delete(
+            DeleteMode::Permanent,
+            &target,
+            DeleteSuccessor::AdjacentBook,
+        );
+
+        assert_eq!(
+            outcome,
+            DeleteOutcome {
+                result: Ok(()),
+                successor: Some(DeleteOpenPlan {
+                    path: dir.join("book-10.cbz"),
+                    direction: NavigationDirection::Forward,
+                    explicit_page: None,
+                }),
+            }
+        );
+        assert!(!target.exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_delete_thread_reports_the_error_and_keeps_the_file() {
+        let dir = temp_test_dir("delete-thread-failure");
+        let missing = dir.join("gone.cbz");
+
+        let outcome = run_delete(
+            DeleteMode::Permanent,
+            &missing,
+            DeleteSuccessor::Known(None),
+        );
+
+        assert!(outcome.result.is_err());
+        assert_eq!(outcome.successor, None);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn current_index_matches_verbatim_first_and_falls_back_to_canonical_paths() {
+        let dir = temp_test_dir("delete-current-index");
+        for folder in ["a", "b"] {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+            fs::write(dir.join(folder).join("002.jpg"), b"").unwrap();
+        }
+        let entries = vec![dir.join("a").join("002.jpg"), dir.join("b").join("002.jpg")];
+
+        assert_eq!(current_index(&entries, &entries[1]), Some(1));
+        // Another spelling of the second file: only canonicalizing tells it
+        // from the first, which has the same name.
+        let respelled = dir.join("a").join("..").join("b").join("002.jpg");
+        assert_eq!(current_index(&entries, &respelled), Some(1));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

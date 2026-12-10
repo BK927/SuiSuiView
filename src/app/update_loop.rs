@@ -24,6 +24,9 @@ impl SuiSuiViewApp {
             }};
         }
 
+        // First, so the opens and refreshes a running delete held back can
+        // follow its result in the same frame.
+        self.poll_delete_job();
         self.drain_ipc_open_requests(ctx);
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("drain_ipc_open_requests");
@@ -130,6 +133,7 @@ impl SuiSuiViewApp {
         self.show_catalog_window(ctx);
         self.show_edge_prompt(ctx);
         self.show_delete_confirmation_dialog(ctx);
+        self.block_pointer_while_deleting(ctx);
         self.drive_queued_page_turn_after_paint(ctx);
         self.drive_queued_sibling_book_turn(ctx);
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]

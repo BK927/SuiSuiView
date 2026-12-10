@@ -111,7 +111,9 @@ impl SuiSuiViewApp {
             self.fast_start_failure_notice
                 .as_ref()
                 .is_some_and(|notice| !notice.shown),
-            self.session.pending_delete_dialog.is_some(),
+            // A running delete holds the keys like its confirmation dialog:
+            // nothing may act on the book until the result is applied.
+            self.session.pending_delete_dialog.is_some() || self.delete_in_progress(),
             self.pending_gpu_acceleration.is_some(),
             self.bookmark_delete_dialog.is_some(),
             self.session.edge_prompt.is_some(),

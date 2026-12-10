@@ -264,6 +264,8 @@ pub struct SuiSuiViewApp {
     external_open: Option<Receiver<Result<(), String>>>,
     /// The print dialog and job, while open; the slideshow waits for it.
     print_job: Option<print::PrintJob>,
+    /// A delete of the current file still running; input waits for it.
+    delete_job: Option<deletion::DeleteJob>,
     gpu_effects_available: bool,
     gpu_target_format: Option<wgpu::TextureFormat>,
     /// Lazily compiled Glow draw-time kernel-upscale program, shared with the
@@ -421,6 +423,7 @@ impl SuiSuiViewApp {
             slideshow: None,
             external_open: None,
             print_job: None,
+            delete_job: None,
             // Both stages start on Glow; the WGPU stage patches these in
             // `begin_handoff` once its render state is available.
             gpu_effects_available: false,
@@ -690,6 +693,11 @@ impl SuiSuiViewApp {
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        // A drop is not queued, so one made while a delete runs is ignored
+        // like a click.
+        if self.delete_in_progress() {
+            return;
+        }
         let dropped_files = ctx.input(|input| input.raw.dropped_files.clone());
         for dropped in dropped_files {
             if let Some(path) = dropped.path {
@@ -875,6 +883,7 @@ impl Drop for SuiSuiViewApp {
             .bookmark_thumbnails
             .as_mut()
             .is_none_or(BookmarkThumbnails::request_shutdown);
+        self.wait_for_delete_before_exit();
         self.flush_deferred_state_save();
         perf::record_app_shutdown(
             shutdown_started,
@@ -889,6 +898,11 @@ impl Drop for SuiSuiViewApp {
 
 impl SuiSuiViewApp {
     fn drain_ipc_open_requests(&mut self, ctx: &egui::Context) {
+        // A forwarded open waits in the queue while a delete runs; the delete's
+        // result requests the repaint that resumes it.
+        if self.delete_in_progress() {
+            return;
+        }
         // Consume exactly one request per frame. This preserves FIFO order and
         // prevents a later focus-only request (`None`) from erasing a file open.
         // The repaint below advances any requests still queued behind it.
