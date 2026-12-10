@@ -7,10 +7,13 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 pub const PROFILE_DIR_ENV: &str = "SUISUIVIEW_PROFILE_DIR";
+/// The profile's state database (`suisuiview-state`), in the data folder.
+/// SQLite keeps `-wal` and `-shm` files beside it while the app runs.
+pub const STATE_DATABASE_FILE: &str = "suisuiview.db";
 static PROFILE_OVERRIDE: OnceLock<Result<Option<PathBuf>, ProfileError>> = OnceLock::new();
 
-/// The folders of one profile: `data` holds `state.json`, `books\` and
-/// `plugins\`; `cache` holds regenerable files such as bookmark thumbnails.
+/// The folders of one profile: `data` holds the state database (and the 1.0
+/// `state.json` and `books\` it was imported from) and `plugins\`; `cache` holds regenerable files such as bookmark thumbnails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileDirs {
     pub data: PathBuf,
@@ -114,6 +117,11 @@ fn validate_override(value: &OsStr, protected: &[PathBuf]) -> Result<PathBuf, Pr
     // Existing links must not redirect a nominally isolated profile's state or
     // write locks back into another directory. Missing entries remain lazy.
     for entry in [
+        STATE_DATABASE_FILE,
+        "suisuiview.db-wal",
+        "suisuiview.db-shm",
+        "suisuiview.db-journal",
+        "suisuiview.db.write.lock",
         "state.json",
         "state.json.write.lock",
         "books",
