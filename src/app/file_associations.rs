@@ -284,6 +284,8 @@ impl SuiSuiViewApp {
                     .checkbox(&mut selected, match target.id {
                         "cbz" => i18n.text("settings.file_associations.cbz_label"),
                         "zip" => i18n.text("settings.file_associations.zip_label"),
+                        "cb7" => i18n.text("settings.file_associations.cb7_label"),
+                        "7z" => i18n.text("settings.file_associations.sevenz_label"),
                         _ => target.label.to_owned(),
                     })
                     .on_hover_text(&extension_text)
@@ -394,6 +396,41 @@ fn extend_optional_targets(targets: &mut Vec<FileAssociationTarget>) {
         category: FileAssociationCategory::Images,
         default_selected: true,
     });
+    #[cfg(feature = "format-jxl")]
+    targets.push(FileAssociationTarget {
+        id: "jxl",
+        label: "JPEG XL",
+        extensions: &[".jxl"],
+        category: FileAssociationCategory::Images,
+        default_selected: true,
+    });
+    #[cfg(feature = "format-svg")]
+    targets.push(FileAssociationTarget {
+        id: "svg",
+        label: "SVG",
+        extensions: &[".svg", ".svgz"],
+        category: FileAssociationCategory::Images,
+        default_selected: true,
+    });
+    // Comic 7z like CBZ; generic 7z like ZIP, opt-in because most 7z files
+    // are not comics.
+    #[cfg(feature = "format-7z")]
+    targets.extend([
+        FileAssociationTarget {
+            id: "cb7",
+            label: "Comic book 7Z",
+            extensions: &[".cb7"],
+            category: FileAssociationCategory::Comics,
+            default_selected: true,
+        },
+        FileAssociationTarget {
+            id: "7z",
+            label: "Generic 7Z archive",
+            extensions: &[".7z"],
+            category: FileAssociationCategory::GenericArchives,
+            default_selected: false,
+        },
+    ]);
 }
 
 fn all_known_extensions(targets: &[FileAssociationTarget]) -> Vec<&'static str> {
@@ -531,6 +568,10 @@ mod tests {
         assert!(extensions.contains(&".jpg"));
         assert!(extensions.contains(&".cbz"));
         assert!(!extensions.contains(&".zip"));
+        assert_eq!(extensions.contains(&".cb7"), cfg!(feature = "format-7z"));
+        assert!(!extensions.contains(&".7z"));
+        assert_eq!(extensions.contains(&".jxl"), cfg!(feature = "format-jxl"));
+        assert_eq!(extensions.contains(&".svg"), cfg!(feature = "format-svg"));
     }
 
     #[test]
@@ -538,7 +579,7 @@ mod tests {
         let targets = available_targets();
         let all = super::all_known_extensions(&targets);
         for extension in &all {
-            assert!(*extension == ".zip" || *extension == ".cbz" ||
+            assert!(crate::core::formats::is_built_in_archive_extension(extension) ||
                 crate::core::formats::descriptor_for_extension(extension.trim_start_matches('.'))
                     .is_some_and(|f| f.is_image_page()), "unsupported association {extension}");
         }
@@ -558,6 +599,7 @@ mod tests {
         let extensions = selection.selected_extensions(&targets);
 
         assert!(extensions.contains(&".zip"));
+        assert_eq!(extensions.contains(&".7z"), cfg!(feature = "format-7z"));
     }
 
     #[test]

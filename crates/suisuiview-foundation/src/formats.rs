@@ -203,10 +203,11 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
 ];
 
 pub const OPENABLE_FILE_EXTENSIONS: &[&str] = &[
-    "zip", "cbz", "rar", "cbr", "jpg", "jpeg", "jpe", "jfif", "png", "apng", "webp", "bmp", "dib",
-    "gif", "tif", "tiff", "tga", "pnm", "pbm", "pgm", "ppm", "ico", "qoi", "dds", "exr", "hdr",
-    "rgbe", "avif", "psd", "ai", "jxl", "svg", "svgz", "heic", "heif", "hif", "jxr", "wdp", "hdp",
-    "dng", "cr2", "cr3", "crw", "nef", "nrw", "orf", "rw2", "pef", "sr2", "arw", "raf", "raw",
+    "zip", "cbz", "7z", "cb7", "rar", "cbr", "jpg", "jpeg", "jpe", "jfif", "png", "apng", "webp",
+    "bmp", "dib", "gif", "tif", "tiff", "tga", "pnm", "pbm", "pgm", "ppm", "ico", "qoi", "dds",
+    "exr", "hdr", "rgbe", "avif", "psd", "ai", "jxl", "svg", "svgz", "heic", "heif", "hif", "jxr",
+    "wdp", "hdp", "dng", "cr2", "cr3", "crw", "nef", "nrw", "orf", "rw2", "pef", "sr2", "arw",
+    "raf", "raw",
 ];
 
 /// Archive containers the core opens itself (`source.rs`). They are not in

@@ -406,6 +406,8 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("settings.file_associations.comics.title", "만화"),
     ("settings.file_associations.cbz_label", "만화책 ZIP (CBZ)"),
     ("settings.file_associations.zip_label", "일반 ZIP 압축 파일"),
+    ("settings.file_associations.cb7_label", "만화책 7Z (CB7)"),
+    ("settings.file_associations.sevenz_label", "일반 7Z 압축 파일"),
     ("settings.file_associations.comics.desc", "만화책으로 취급할 압축 포맷입니다."),
     ("settings.file_associations.archives.title", "범용 압축"),
     ("settings.file_associations.archives.desc", "ZIP처럼 다른 용도로도 자주 쓰이는 압축 포맷입니다. 기본 선택에서는 제외됩니다."),

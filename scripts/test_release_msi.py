@@ -48,6 +48,10 @@ class InstallerAuthoring(unittest.TestCase):
             with self.assertRaises(ValueError):
                 make_xml(root, {'known_extensions': ['.cbz', '.bad\\key'],
                                'default_extensions': ['.cbz']}, '0.1.0', root / 'test.wxs')
+            # Generic 7Z, like ZIP, may not be a default association.
+            with self.assertRaises(ValueError):
+                make_xml(root, {'known_extensions': ['.cbz', '.cb7', '.7z'],
+                               'default_extensions': ['.cbz', '.cb7', '.7z']}, '0.1.0', root / 'test.wxs')
 
     def test_payload_verification_uses_full_relative_license_paths(self):
         import shutil
