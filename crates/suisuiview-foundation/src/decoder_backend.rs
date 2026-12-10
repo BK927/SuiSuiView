@@ -36,6 +36,10 @@ pub enum DecoderFormat {
     Svg,
     Psd,
     AiPdf,
+    /// Decoded by a Windows codec (`format-wic`).
+    Heif,
+    JpegXr,
+    CameraRaw,
 }
 
 pub struct DecodedRgba {
@@ -83,6 +87,15 @@ pub fn detect_format(bytes: &[u8]) -> Option<DecoderFormat> {
     }
     if is_avif_signature(bytes) {
         return Some(DecoderFormat::Avif);
+    }
+    if crate::formats::is_heif_container(bytes) {
+        return Some(DecoderFormat::Heif);
+    }
+    if is_jpeg_xr_signature(bytes) {
+        return Some(DecoderFormat::JpegXr);
+    }
+    if is_camera_raw_signature(bytes) {
+        return Some(DecoderFormat::CameraRaw);
     }
     if bytes.starts_with(b"8BPS") {
         return Some(DecoderFormat::Psd);
@@ -782,6 +795,70 @@ fn is_pdf_signature(bytes: &[u8]) -> bool {
     bytes.starts_with(b"%PDF-")
 }
 
+/// JPEG XR (HD Photo): little-endian TIFF-like header with 0xBC.
+fn is_jpeg_xr_signature(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x49, 0x49, 0xBC])
+}
+
+/// Camera RAW files by their own signatures, or TIFF-structured RAW (DNG,
+/// NEF, ARW, PEF, SR2, ...) by an IFD0 that names a DNG version, or a camera
+/// make together with sub-IFDs that hold the sensor data. Such files would
+/// otherwise reach the TIFF decoder, which shows the small IFD0 preview.
+fn is_camera_raw_signature(bytes: &[u8]) -> bool {
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && &bytes[8..12] == b"crx " {
+        return true; // CR3
+    }
+    if bytes.starts_with(b"FUJIFILMCCD-RAW")
+        || bytes.starts_with(b"IIRO")
+        || bytes.starts_with(b"IIRS")
+        || bytes.starts_with(b"MMOR")
+        || bytes.starts_with(b"IIU\0")
+        || bytes.get(6..14) == Some(b"HEAPCCDR".as_slice())
+    {
+        return true; // RAF, ORF, RW2/RAW, CRW
+    }
+    let little = bytes.starts_with(b"II*\0");
+    if !little && !bytes.starts_with(b"MM\0*") {
+        return false;
+    }
+    if little && bytes.get(8..10) == Some(b"CR".as_slice()) {
+        return true; // CR2
+    }
+    let u16_at = |offset: usize| {
+        let pair: [u8; 2] = bytes.get(offset..offset + 2)?.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(pair)
+        } else {
+            u16::from_be_bytes(pair)
+        })
+    };
+    let Some(ifd) = bytes.get(4..8).and_then(|quad| {
+        let quad: [u8; 4] = quad.try_into().ok()?;
+        usize::try_from(if little {
+            u32::from_le_bytes(quad)
+        } else {
+            u32::from_be_bytes(quad)
+        })
+        .ok()
+    }) else {
+        return false;
+    };
+    let Some(count) = u16_at(ifd) else {
+        return false;
+    };
+    let (mut make, mut sub_ifds) = (false, false);
+    for entry in 0..usize::from(count.min(512)) {
+        match u16_at(ifd + 2 + entry * 12) {
+            Some(0xC612) => return true, // DNGVersion
+            Some(0x010F) => make = true,
+            Some(0x014A) => sub_ifds = true,
+            Some(_) => {}
+            None => break,
+        }
+    }
+    make && sub_ifds
+}
+
 /// Prolog, comments and a DOCTYPE can come before `<svg`; SVGZ is probed
 /// through a bounded inflate of its start.
 const SVG_PROBE_BYTES: usize = 4096;
@@ -807,3 +884,6 @@ fn is_svg_text(bytes: &[u8]) -> bool {
     };
     text.contains("<svg")
 }
+
+#[cfg(test)]
+mod detect_tests;

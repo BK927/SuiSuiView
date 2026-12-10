@@ -6,3 +6,5 @@
 pub(crate) mod jxl;
 #[cfg(feature = "format-svg")]
 pub(crate) mod svg;
+#[cfg(all(windows, feature = "format-wic"))]
+pub(crate) mod wic;

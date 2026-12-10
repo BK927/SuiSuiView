@@ -2,7 +2,7 @@ use super::{
     refresh, should_allow_cpu_display_upscale, OpenOrigin, PageCacheKey, PageMetrics,
     SuiSuiViewApp, ViewMode, TEXTURE_PRESENT_REPAINT_DELAY,
 };
-use crate::core::formats::UnsupportedContent;
+use crate::core::formats::{SystemCodec, UnsupportedContent};
 use crate::core::i18n::I18n;
 use crate::core::source::{BookSource, PageId};
 use crate::core::state::{AppSettings, DecodeMode, DecoderPreferences, FitMode, WgpuUpscaleMethod};
@@ -64,6 +64,11 @@ pub(in crate::app) fn page_error_text(error: &PageError, i18n: I18n) -> String {
             UnsupportedContent::Heif => "viewer.page_error.unsupported_heif",
             UnsupportedContent::Bpg => "viewer.page_error.unsupported_bpg",
             UnsupportedContent::PostScript => "viewer.page_error.unsupported_postscript",
+        }),
+        PageError::MissingSystemCodec(codec) => i18n.text(match codec {
+            SystemCodec::Heif => "viewer.page_error.missing_codec_heif",
+            SystemCodec::JpegXr => "viewer.page_error.missing_codec_jpeg_xr",
+            SystemCodec::CameraRaw => "viewer.page_error.missing_codec_camera_raw",
         }),
         PageError::FallbackFailed(failure) => i18n.with_vars(
             "viewer.page_error.fallback_failed",
@@ -456,6 +461,9 @@ mod tests {
             PageError::Unsupported(UnsupportedContent::Heif),
             PageError::Unsupported(UnsupportedContent::Bpg),
             PageError::Unsupported(UnsupportedContent::PostScript),
+            PageError::MissingSystemCodec(SystemCodec::Heif),
+            PageError::MissingSystemCodec(SystemCodec::JpegXr),
+            PageError::MissingSystemCodec(SystemCodec::CameraRaw),
         ];
         for error in &typed {
             // English keeps the worker's own wording; Korean is translated.

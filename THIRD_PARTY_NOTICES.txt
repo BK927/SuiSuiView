@@ -1392,6 +1392,13 @@ pages that contain text are drawn with installed system fonts. Those system
 fonts are read from the user's operating system and are not redistributed by
 SuiSuiView.
 
+HEIC/HEIF, JPEG XR and camera RAW pages are decoded by Windows Imaging
+Component codecs that are part of Windows or that the user installs from the
+Microsoft Store (HEIF Image Extensions, HEVC Video Extensions, Raw Image
+Extension). SuiSuiView calls them through the operating system and bundles or
+redistributes none of them. The Rust `windows` crate it uses for the calls is
+listed above.
+
 Archive and Image Format Libraries
 ----------------------------------
 

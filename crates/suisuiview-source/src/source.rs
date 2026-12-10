@@ -327,7 +327,13 @@ pub fn classify_path(path: &Path) -> SourceKind {
     }
 
     let descriptor = descriptor_for_extension(extension);
-    if descriptor.is_some_and(|descriptor| descriptor.is_image_page()) {
+    let image_page = descriptor.is_some_and(|descriptor| descriptor.is_image_page());
+    // Formats read through the user's Windows codecs stay claimable by
+    // plugins (a plugin may decode them without the codec); an enabled
+    // plugin that claims one opens it instead.
+    let system_codec =
+        descriptor.is_some_and(|descriptor| descriptor.policy == FormatPolicy::SystemCodecOnly);
+    if image_page && !system_codec {
         return SourceKind::SingleImage;
     }
     // Plugins may claim only non-built-in extensions, so image-heavy folders
@@ -336,6 +342,9 @@ pub fn classify_path(path: &Path) -> SourceKind {
         .is_some_and(|runtime| runtime.file_source_for_path(path).is_some())
     {
         return SourceKind::PluginFile;
+    }
+    if image_page {
+        return SourceKind::SingleImage;
     }
     match descriptor {
         Some(descriptor) if descriptor.policy == FormatPolicy::RestrictedReadOnly => {

@@ -200,7 +200,7 @@ fn requires_specialized_decoder(format: Option<DecoderFormat>) -> bool {
     matches!(
         format,
         Some(DecoderFormat::Jxl | DecoderFormat::Svg | DecoderFormat::Psd | DecoderFormat::AiPdf)
-    )
+    ) || decodes_through_wic(format)
 }
 
 /// Formats whose decoder applies its own color and orientation metadata.
@@ -208,7 +208,15 @@ fn skips_image_metadata_probe(format: Option<DecoderFormat>) -> bool {
     matches!(
         format,
         Some(DecoderFormat::Jxl | DecoderFormat::Svg | DecoderFormat::Psd | DecoderFormat::AiPdf)
-    )
+    ) || decodes_through_wic(format)
+}
+
+fn decodes_through_wic(format: Option<DecoderFormat>) -> bool {
+    suisuiview_foundation::formats::WIC_DECODE
+        && matches!(
+            format,
+            Some(DecoderFormat::Heif | DecoderFormat::JpegXr | DecoderFormat::CameraRaw)
+        )
 }
 
 pub(in crate::worker) fn reject_oversized_original(

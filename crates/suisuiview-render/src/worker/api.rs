@@ -3,7 +3,7 @@ use crossbeam_channel::Sender;
 use egui::{Color32, ColorImage};
 use std::fmt;
 use std::sync::{Arc, Weak};
-use suisuiview_foundation::formats::UnsupportedContent;
+use suisuiview_foundation::formats::{SystemCodec, UnsupportedContent};
 use suisuiview_source::source::{PageId, SharedSource};
 use suisuiview_state::state::{CpuScaleFilter, DecoderPreferences, FastPrepareOverrides};
 
@@ -122,6 +122,7 @@ pub enum DecodeBackend {
     LibAvifDav1d,
     JxlOxide,
     Resvg,
+    Wic,
     ZunePsd,
     PdfiumAi,
 }
@@ -158,6 +159,7 @@ impl DecodeBackend {
             Self::LibAvifDav1d => "libavif dav1d",
             Self::JxlOxide => "jxl-oxide",
             Self::Resvg => "resvg",
+            Self::Wic => "Windows Imaging Component",
             Self::ZunePsd => "zune PSD",
             Self::PdfiumAi => "pdfium AI",
         }
@@ -183,6 +185,7 @@ impl DecodeBackend {
             Self::LibAvifDav1d => "libavif-dav1d",
             Self::JxlOxide => "jxl-oxide",
             Self::Resvg => "resvg",
+            Self::Wic => "wic",
             Self::ZunePsd => "zune-psd",
             Self::PdfiumAi => "pdfium-ai",
         }
@@ -297,6 +300,8 @@ pub enum PageError {
     DecoderPanicked,
     /// The bytes are a format this build cannot decode.
     Unsupported(UnsupportedContent),
+    /// The page needs a Windows codec this PC does not have.
+    MissingSystemCodec(SystemCodec),
     /// The selected decoder failed and so did the image-crate fallback.
     /// Boxed so a page error stays as small as the `String` it replaced.
     FallbackFailed(Box<FallbackFailure>),
@@ -335,6 +340,7 @@ impl fmt::Display for PageError {
             ),
             Self::DecoderPanicked => f.write_str("The image decoder failed on this page"),
             Self::Unsupported(content) => f.write_str(content.message()),
+            Self::MissingSystemCodec(codec) => f.write_str(codec.message()),
             Self::FallbackFailed(failure) => write!(
                 f,
                 "{} failed: {}; image fallback failed: {}",

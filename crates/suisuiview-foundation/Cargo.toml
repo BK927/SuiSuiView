@@ -12,6 +12,9 @@ format-7z = []
 format-jxl = []
 # Marks SVG pages decodable (the renderer is in suisuiview-render).
 format-svg = []
+# Marks HEIC/HEIF, JPEG XR and camera RAW pages decodable through Windows
+# Imaging Component (the decoder is in suisuiview-render).
+format-wic = []
 native-webp = ["dep:webp"]
 native-avif = ["dep:libavif"]
 native-ai = ["dep:pdfium-render"]

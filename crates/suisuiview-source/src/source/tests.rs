@@ -147,10 +147,14 @@ fn zip_source_filters_metadata_and_non_images() {
 
 #[test]
 fn system_codec_formats_are_not_indexed_without_backend() {
-    assert_eq!(
-        classify_path(Path::new("photo.heic")),
+    // With WIC, HEIC opens as an image and the Windows codec decides per page.
+    let heic = if suisuiview_foundation::formats::WIC_DECODE {
+        SourceKind::SingleImage
+    } else {
         SourceKind::Unsupported
-    );
+    };
+    assert_eq!(classify_path(Path::new("photo.heic")), heic);
+    assert_eq!(classify_path(Path::new("photo.nef")), heic);
     assert_eq!(
         classify_path(Path::new("candidate.avif")),
         SourceKind::Unsupported

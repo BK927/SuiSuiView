@@ -11,7 +11,7 @@ default-run = "suisuiview"
 # The windowless core lives in the layered crates under `crates/`; each
 # feature below is forwarded to the crates that test it.
 [features]
-default = ["native-webp", "format-7z", "format-jxl", "format-svg"]
+default = ["native-webp", "format-7z", "format-jxl", "format-svg", "format-wic"]
 dev-bench = ["dep:suisuiview-bench"]
 # Read-only 7Z/CB7 books (sevenz-rust2, decode-only).
 format-7z = ["suisuiview-foundation/format-7z", "suisuiview-source/format-7z"]
@@ -20,6 +20,10 @@ format-jxl = ["suisuiview-foundation/format-jxl", "suisuiview-render/format-jxl"
 # SVG/SVGZ pages (resvg/usvg/tiny-skia). Text uses installed system fonts;
 # no fonts are bundled.
 format-svg = ["suisuiview-foundation/format-svg", "suisuiview-render/format-svg"]
+# HEIC/HEIF, JPEG XR and camera RAW through the user's Windows Imaging
+# Component codecs; nothing is bundled. One feature: the three share one
+# decoder and no library, and which codecs exist is known only at run time.
+format-wic = ["suisuiview-foundation/format-wic", "suisuiview-render/format-wic"]
 native-webp = ["dep:webp", "suisuiview-foundation/native-webp", "suisuiview-render/native-webp"]
 native-avif = ["suisuiview-foundation/native-avif", "suisuiview-render/native-avif"]
 native-ai = ["suisuiview-foundation/native-ai", "suisuiview-source/native-ai", "suisuiview-render/native-ai"]
@@ -117,6 +121,7 @@ flate2 = { version = "1.1", default-features = false, features = ["rust_backend"
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["bzip2", "ppmd", "zstd"] }
 jxl-oxide = { version = "0.12.6", features = ["lcms2"] }
 resvg = "0.51"
+windows = "0.61"
 zune-core = "0.5"
 zune-jpeg = "0.5"
 zune-png = "0.5"

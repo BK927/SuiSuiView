@@ -46,6 +46,11 @@ pub(in crate::app) struct FileAssociationSelection {
     selected_target_ids: BTreeSet<&'static str>,
     /// Whether the selection was read back from this copy's registration.
     synced_with_registration: bool,
+    /// Whether that registration held anything.
+    registration_found: bool,
+    /// Whether Windows-codec formats were added to the defaults once their
+    /// codecs were known.
+    codec_defaults_applied: bool,
 }
 
 impl Default for FileAssociationSelection {
@@ -57,6 +62,8 @@ impl Default for FileAssociationSelection {
                 .map(|target| target.id)
                 .collect(),
             synced_with_registration: false,
+            registration_found: false,
+            codec_defaults_applied: false,
         }
     }
 }
@@ -77,7 +84,25 @@ impl FileAssociationSelection {
         if registered.is_empty() {
             return;
         }
+        self.registration_found = true;
         self.select_registered(targets, &registered);
+    }
+
+    /// Windows-codec formats join the defaults where their codec is installed,
+    /// once that is known, unless an earlier registration already decided.
+    fn apply_system_codec_defaults(
+        &mut self,
+        targets: &[FileAssociationTarget],
+        installed: &[String],
+    ) {
+        if std::mem::replace(&mut self.codec_defaults_applied, true) || self.registration_found {
+            return;
+        }
+        for target in targets.iter().copied() {
+            if needs_system_codec(target) && system_codec_installed(target, installed) {
+                self.selected_target_ids.insert(target.id);
+            }
+        }
     }
 
     fn select_registered(&mut self, targets: &[FileAssociationTarget], registered: &[String]) {
@@ -161,11 +186,25 @@ impl SuiSuiViewApp {
             self.show_packaged_file_association_note(ui, i18n);
             return;
         }
-        let targets = available_targets();
+        let all_targets = available_targets();
         self.file_association_selection
-            .sync_with_registration(&targets);
+            .sync_with_registration(&all_targets);
         self.file_association_selection
-            .retain_available_targets(&targets);
+            .retain_available_targets(&all_targets);
+        // Windows-codec formats are listed only where the codec is installed.
+        let installed = installed_system_codecs(ui.ctx());
+        if let Some(installed) = installed {
+            self.file_association_selection
+                .apply_system_codec_defaults(&all_targets, installed);
+        }
+        let targets: Vec<_> = all_targets
+            .iter()
+            .copied()
+            .filter(|target| {
+                !needs_system_codec(*target)
+                    || installed.is_some_and(|installed| system_codec_installed(*target, installed))
+            })
+            .collect();
 
         setting_group(
             ui,
@@ -193,7 +232,7 @@ impl SuiSuiViewApp {
                         )
                         .clicked()
                     {
-                        self.register_selected_file_associations(&targets, i18n);
+                        self.register_selected_file_associations(&all_targets, i18n);
                     }
                     if ui
                         .button(i18n.text("settings.file_associations.open_default_apps"))
@@ -205,7 +244,7 @@ impl SuiSuiViewApp {
                         .button(i18n.text("settings.file_associations.unregister"))
                         .clicked()
                     {
-                        self.unregister_file_associations(&targets, i18n);
+                        self.unregister_file_associations(&all_targets, i18n);
                     }
                 });
                 ui.add_space(4.0);
@@ -396,6 +435,35 @@ fn extend_optional_targets(targets: &mut Vec<FileAssociationTarget>) {
         category: FileAssociationCategory::Images,
         default_selected: true,
     });
+    // Offered where the Windows codec is installed; see
+    // `apply_system_codec_defaults`.
+    #[cfg(all(windows, feature = "format-wic"))]
+    targets.extend([
+        FileAssociationTarget {
+            id: "heic",
+            label: "HEIC / HEIF",
+            extensions: &[".heic", ".heif", ".hif"],
+            category: FileAssociationCategory::Images,
+            default_selected: false,
+        },
+        FileAssociationTarget {
+            id: "jxr",
+            label: "JPEG XR",
+            extensions: &[".jxr", ".wdp", ".hdp"],
+            category: FileAssociationCategory::Images,
+            default_selected: false,
+        },
+        FileAssociationTarget {
+            id: "camera-raw",
+            label: "Camera RAW",
+            extensions: &[
+                ".dng", ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".orf", ".rw2", ".pef", ".sr2",
+                ".arw", ".raf", ".raw",
+            ],
+            category: FileAssociationCategory::Images,
+            default_selected: false,
+        },
+    ]);
     #[cfg(feature = "format-jxl")]
     targets.push(FileAssociationTarget {
         id: "jxl",
@@ -431,6 +499,47 @@ fn extend_optional_targets(targets: &mut Vec<FileAssociationTarget>) {
             default_selected: false,
         },
     ]);
+}
+
+/// Formats decoded by the user's Windows codecs (`format-wic`).
+fn needs_system_codec(target: FileAssociationTarget) -> bool {
+    matches!(target.id, "heic" | "jxr" | "camera-raw")
+}
+
+fn system_codec_installed(target: FileAssociationTarget, installed: &[String]) -> bool {
+    target
+        .extensions
+        .iter()
+        .any(|extension| installed.iter().any(|candidate| candidate == extension))
+}
+
+/// Extensions of the installed Windows image decoders, probed once on a
+/// background thread (it reads the registry); None until it finishes.
+fn installed_system_codecs(ctx: &egui::Context) -> Option<&'static [String]> {
+    #[cfg(all(windows, feature = "format-wic"))]
+    {
+        use std::sync::{Once, OnceLock};
+        static INSTALLED: OnceLock<Vec<String>> = OnceLock::new();
+        static PROBE: Once = Once::new();
+        if let Some(installed) = INSTALLED.get() {
+            return Some(installed);
+        }
+        let ctx = ctx.clone();
+        PROBE.call_once(move || {
+            let _ = std::thread::Builder::new()
+                .name("suisuiview-codec-probe".to_owned())
+                .spawn(move || {
+                    let _ = INSTALLED.set(crate::core::worker::installed_system_codec_extensions());
+                    ctx.request_repaint();
+                });
+        });
+        None
+    }
+    #[cfg(not(all(windows, feature = "format-wic")))]
+    {
+        let _ = ctx;
+        Some(&[])
+    }
 }
 
 fn all_known_extensions(targets: &[FileAssociationTarget]) -> Vec<&'static str> {
@@ -572,6 +681,30 @@ mod tests {
         assert!(!extensions.contains(&".7z"));
         assert_eq!(extensions.contains(&".jxl"), cfg!(feature = "format-jxl"));
         assert_eq!(extensions.contains(&".svg"), cfg!(feature = "format-svg"));
+        // Windows-codec formats wait for the codec probe.
+        assert!(!extensions.contains(&".heic"));
+        assert!(!extensions.contains(&".nef"));
+    }
+
+    #[cfg(all(windows, feature = "format-wic"))]
+    #[test]
+    fn windows_codec_formats_join_the_defaults_only_where_installed() {
+        let targets = available_targets();
+        let installed = [".heic".to_owned(), ".heif".to_owned(), ".png".to_owned()];
+        let mut selection = FileAssociationSelection::default();
+        selection.apply_system_codec_defaults(&targets, &installed);
+        let extensions = selection.selected_extensions(&targets);
+        assert!(extensions.contains(&".heic"));
+        assert!(!extensions.contains(&".jxr"));
+        assert!(!extensions.contains(&".nef"));
+
+        // An existing registration is kept as it is.
+        let mut registered = FileAssociationSelection {
+            registration_found: true,
+            ..FileAssociationSelection::default()
+        };
+        registered.apply_system_codec_defaults(&targets, &installed);
+        assert!(!registered.selected_extensions(&targets).contains(&".heic"));
     }
 
     #[test]

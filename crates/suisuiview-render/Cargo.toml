@@ -8,6 +8,7 @@ publish = false
 [features]
 format-jxl = ["dep:jxl-oxide", "suisuiview-foundation/format-jxl"]
 format-svg = ["dep:flate2", "dep:resvg", "suisuiview-foundation/format-svg"]
+format-wic = ["dep:windows", "suisuiview-foundation/format-wic"]
 native-webp = ["dep:libwebp-sys", "suisuiview-foundation/native-webp"]
 native-avif = ["suisuiview-foundation/native-avif"]
 native-ai = ["dep:pdfium-render", "suisuiview-foundation/native-ai", "suisuiview-source/native-ai"]
@@ -40,6 +41,10 @@ suisuiview-state.workspace = true
 wgpu.workspace = true
 zune-core.workspace = true
 zune-jpeg.workspace = true
+
+# Windows Imaging Component for HEIC/HEIF, JPEG XR and camera RAW.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, optional = true, features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
 
 [dev-dependencies]
 zip.workspace = true

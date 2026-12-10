@@ -37,6 +37,8 @@ mod source_bytes;
 mod svg;
 #[cfg(feature = "native-webp")]
 mod webp;
+#[cfg(all(windows, feature = "format-wic"))]
+mod wic;
 
 pub use api::*;
 pub use delivery::PendingWorkerEvent;
@@ -49,6 +51,8 @@ pub use prepare::{
 pub use prepare::is_original_inspection_target;
 pub use region::{prepare_original_region_with_options, OriginalRegion, PreparedRegion};
 pub use resize::{color_image_within_texture_limit, fit_size_within_limit};
+#[cfg(all(windows, feature = "format-wic"))]
+pub use wic::installed_system_codec_extensions;
 
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use prepare::record_prepare_stage;

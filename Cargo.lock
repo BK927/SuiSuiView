@@ -3920,6 +3920,7 @@ dependencies = [
  "suisuiview-source",
  "suisuiview-state",
  "wgpu",
+ "windows 0.61.3",
  "zip",
  "zune-core",
  "zune-jpeg",

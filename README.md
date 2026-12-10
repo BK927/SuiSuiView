@@ -225,7 +225,8 @@ that book does not already have a saved reading position.
 | Built in | Folders, single images, `.zip`, `.cbz`, `.7z`, `.cb7`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.png`, `.apng`, `.webp`, `.bmp`, `.dib`, `.gif`, `.tif`, `.tiff`, `.tga`, `.pnm`, `.pbm`, `.pgm`, `.ppm`, `.ico`, `.qoi`, `.psd` |
 | Experimental decoders included | `.dds`, `.exr`, `.hdr`, `.rgbe`, `.jxl`, `.svg`, `.svgz`; compatibility varies and HDR display output is not supported |
 | Optional builds only | `.avif` with `native-avif`; PDF-compatible `.ai` first-page preview with `native-ai` and an app-local PDFium library |
-| Not currently supported | `.heic`, `.heif`, `.hif`, `.jxr`, `.wdp`, `.hdp`, RAW/DNG camera formats, `.pdf`, `.rar`, `.cbr`, `.clip`, `.bpg` |
+| Through Windows codecs | `.heic`, `.heif`, `.hif` (needs "HEIF Image Extensions" and "HEVC Video Extensions" from the Microsoft Store), `.jxr`, `.wdp`, `.hdp` (JPEG XR, part of Windows), camera RAW `.dng`, `.cr2`, `.cr3`, `.crw`, `.nef`, `.nrw`, `.orf`, `.rw2`, `.pef`, `.sr2`, `.arw`, `.raf`, `.raw` (needs "Raw Image Extension" from the Microsoft Store) |
+| Not currently supported | `.pdf`, `.rar`, `.cbr`, `.clip`, `.bpg` |
 
 Formats outside the built-in tiers can be opened through a plugin (see
 Plugins below); SuiSuiView itself still bundles no RAR or other restricted
@@ -240,9 +241,13 @@ of an animation; HDR JPEG XL is tone-mapped to SDR. SVG is drawn at the
 display size without scripts, animation or external files or links (embedded
 images still show); text uses fonts installed on Windows, and documents too
 heavy to render quickly or safely show a page error instead.
+HEIC/HEIF, JPEG XR and camera RAW are decoded by the codecs installed in
+Windows (Windows Imaging Component); SuiSuiView bundles none and does not open
+the Microsoft Store itself. A page whose codec is missing says which Store
+extension to install. These pages decode at full size before scaling, so large
+RAW files take longer than JPEGs; HDR JPEG XR and HEIC are clipped to SDR.
 Optional `.ai` support does not add general PDF reading. Some unsupported file
-extensions are recognized to explain why they cannot be opened; installing a
-system codec does not currently enable HEIC or RAW viewing. Animated APNG, GIF,
+extensions are recognized to explain why they cannot be opened. Animated APNG, GIF,
 and WebP files open as still previews; animation playback is not supported.
 
 ## Decoder Settings
@@ -256,7 +261,9 @@ default. AVIF and PDF-compatible `.ai` preview backends are optional and off by
 default. 7Z/CB7 (sevenz-rust2), JPEG XL (jxl-oxide) and SVG (resvg) are pure
 Rust, on by default, and can be left out of a build through the `format-7z`,
 `format-jxl` and `format-svg` Cargo features. JPEG XL follows the EXIF
-orientation and embedded ICC settings; SVG ignores both.
+orientation and embedded ICC settings; SVG ignores both. The `format-wic`
+feature (on by default) reads HEIC/HEIF, JPEG XR and camera RAW through Windows
+codecs; they follow the EXIF orientation and embedded ICC settings too.
 
 ## Settings
 
@@ -303,7 +310,10 @@ per-book file.
   decoder and preparation path.
 - File associations: on Windows, add SuiSuiView to Open with and Default Apps
   for selected image and comic file types. Windows still asks you to choose the
-  default app. The section shows what this copy has registered.
+  default app. The section shows what this copy has registered. HEIC/HEIF,
+  JPEG XR and camera RAW are listed, and selected by default, only when the
+  Windows codec for them is installed; the MSI does not register them by
+  default and the Store edition does not declare them.
 - Plugins: lists the plugins installed in the profile's `plugins` folder, what
   each one opens and the permissions it declares, and turns them on or off.
   Installed plugins stay off until you enable them. A plugin's own settings
@@ -479,8 +489,7 @@ standalone files.
   (per-book round-trip probe: each book's own pixels pick the winner once,
   cached in the book record).
 - [x] JPEG XL and SVG support.
-- [ ] Modern format expansion: HEIC/HEIF, JPEG XR, and broader RAW preview
-  support.
+- [x] HEIC/HEIF, JPEG XR and camera RAW through Windows codecs.
 - [ ] Clip Studio Paint (`.clip`) flattened preview, reusing the same
   embedded-preview path as PSD.
 - [x] Show AI generation metadata in the current-page info panel when present:

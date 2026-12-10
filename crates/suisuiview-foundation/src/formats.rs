@@ -23,10 +23,18 @@ impl FormatDescriptor {
         self.current_decode
             && matches!(
                 self.policy,
-                FormatPolicy::BuiltIn | FormatPolicy::ExperimentalBuiltIn
+                FormatPolicy::BuiltIn
+                    | FormatPolicy::ExperimentalBuiltIn
+                    | FormatPolicy::SystemCodecOnly
             )
     }
 }
+
+/// Whether this build decodes the system-codec formats (HEIC/HEIF, JPEG XR,
+/// camera RAW) through Windows Imaging Component (`format-wic`). Nothing is
+/// bundled: whether the user's Windows has the codec shows only when a page
+/// decodes.
+pub const WIC_DECODE: bool = cfg!(all(windows, feature = "format-wic"));
 
 pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
@@ -159,15 +167,15 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
         name: "HEIC / HEIF",
         extensions: &["heic", "heif", "hif"],
         policy: FormatPolicy::SystemCodecOnly,
-        current_decode: false,
-        note: "Windows WIC/system codec only; no bundled HEVC decoder",
+        current_decode: WIC_DECODE,
+        note: "Windows WIC with the user's HEIF/HEVC Store extensions; no bundled HEVC decoder",
     },
     FormatDescriptor {
         name: "JPEG XR",
         extensions: &["jxr", "wdp", "hdp"],
         policy: FormatPolicy::SystemCodecOnly,
-        current_decode: false,
-        note: "Windows WIC/system codec preferred",
+        current_decode: WIC_DECODE,
+        note: "Windows WIC JPEG XR codec, part of Windows",
     },
     FormatDescriptor {
         name: "RAW / DNG",
@@ -176,8 +184,8 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
             "raw",
         ],
         policy: FormatPolicy::SystemCodecOnly,
-        current_decode: false,
-        note: "Windows WIC/system RAW codec only; LibRaw is not bundled",
+        current_decode: WIC_DECODE,
+        note: "Windows WIC with the user's Raw Image Extension; LibRaw is not bundled",
     },
     FormatDescriptor {
         name: "RAR / CBR",
@@ -271,13 +279,17 @@ pub fn unsupported_format_for_extension(
 ) -> Option<(&'static FormatDescriptor, UnsupportedFormat)> {
     let descriptor = descriptor_for_extension(extension)?;
     let reason = match descriptor.policy {
-        FormatPolicy::SystemCodecOnly => UnsupportedFormat::SystemCodecOnly,
+        FormatPolicy::SystemCodecOnly if !descriptor.current_decode => {
+            UnsupportedFormat::SystemCodecOnly
+        }
         FormatPolicy::RestrictedReadOnly => UnsupportedFormat::RestrictedReadOnly,
         FormatPolicy::Blocked => UnsupportedFormat::Blocked,
         FormatPolicy::ExperimentalBuiltIn if !descriptor.current_decode => {
             UnsupportedFormat::NoValidatedDecoder
         }
-        FormatPolicy::BuiltIn | FormatPolicy::ExperimentalBuiltIn => return None,
+        FormatPolicy::BuiltIn
+        | FormatPolicy::ExperimentalBuiltIn
+        | FormatPolicy::SystemCodecOnly => return None,
     };
     Some((descriptor, reason))
 }
@@ -324,8 +336,28 @@ impl UnsupportedContent {
     }
 }
 
+/// A Windows codec a page needs and this PC lacks. The app layer turns it
+/// into a localized message; `message` is the English text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemCodec {
+    Heif,
+    JpegXr,
+    CameraRaw,
+}
+
+impl SystemCodec {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Heif => "This HEIC/HEIF page needs Windows codecs that are not installed: get \"HEIF Image Extensions\" and \"HEVC Video Extensions\" from the Microsoft Store.",
+            Self::JpegXr => "This JPEG XR page needs the Windows JPEG XR codec, which is missing or turned off on this PC.",
+            Self::CameraRaw => "This camera RAW page needs a Windows codec that is not installed: get \"Raw Image Extension\" from the Microsoft Store.",
+        }
+    }
+}
+
 pub fn unsupported_content_for_bytes(bytes: &[u8]) -> Option<UnsupportedContent> {
-    if is_heif_container(bytes) {
+    // With WIC, HEIF goes to the user's Windows codec instead.
+    if !WIC_DECODE && is_heif_container(bytes) {
         return Some(UnsupportedContent::Heif);
     }
     if bytes.starts_with(b"BPG") {
@@ -337,7 +369,7 @@ pub fn unsupported_content_for_bytes(bytes: &[u8]) -> Option<UnsupportedContent>
     None
 }
 
-fn is_heif_container(bytes: &[u8]) -> bool {
+pub(crate) fn is_heif_container(bytes: &[u8]) -> bool {
     if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
         return false;
     }
@@ -360,7 +392,7 @@ fn is_heif_container(bytes: &[u8]) -> bool {
 mod tests {
     use super::{
         descriptor_for_extension, is_image_page_name, unsupported_content_for_bytes,
-        unsupported_message_for_extension, FormatPolicy, UnsupportedContent,
+        unsupported_message_for_extension, FormatPolicy, UnsupportedContent, WIC_DECODE,
     };
 
     #[test]
@@ -401,7 +433,13 @@ mod tests {
         assert!(is_image_page_name("texture.dds"));
         assert!(is_image_page_name("plate.exr"));
         assert!(is_image_page_name("preview.psd"));
-        assert!(!is_image_page_name("iphone.heic"));
+        assert_eq!(is_image_page_name("iphone.heic"), WIC_DECODE);
+        assert_eq!(is_image_page_name("photo.nef"), WIC_DECODE);
+        assert_eq!(is_image_page_name("scan.jxr"), WIC_DECODE);
+        assert_eq!(
+            unsupported_message_for_extension("heic").is_none(),
+            WIC_DECODE
+        );
         assert!(!is_image_page_name("candidate.avif"));
         assert_eq!(
             is_image_page_name("candidate.ai"),
@@ -428,9 +466,10 @@ mod tests {
     fn risky_containers_have_specific_messages() {
         let mut heic = b"\0\0\0\x18ftypheic".to_vec();
         heic.extend_from_slice(&[0; 12]);
+        // With WIC the page goes to the Windows codec instead.
         assert_eq!(
             unsupported_content_for_bytes(&heic),
-            Some(UnsupportedContent::Heif)
+            (!WIC_DECODE).then_some(UnsupportedContent::Heif)
         );
         let mut avif = b"\0\0\0\x20ftypavif\0\0\0\0mif1".to_vec();
         avif.extend_from_slice(&[0; 12]);
