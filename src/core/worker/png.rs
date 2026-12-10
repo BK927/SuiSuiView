@@ -1,7 +1,8 @@
 use super::{
     clamp_target_long_edge, decoded_byte_size, display_dimensions, prepared_page_from_luma,
     prepared_page_from_rgba, reject_oversized_dimensions, reject_oversized_original,
-    sampled_index_map, DecodeBackend, PreparedPage, MAX_TARGET_LONG_EDGE, PNG_SAMPLED_MIN_RATIO,
+    sampled_index_map, DecodeBackend, PageError, PreparedPage, MAX_TARGET_LONG_EDGE,
+    PNG_SAMPLED_MIN_RATIO,
 };
 use png::{
     BitDepth as PngBitDepth, ColorType as PngColorType, Decoder as PngDecoder, Reader as PngReader,
@@ -40,7 +41,7 @@ pub(super) fn prepare_exact_original_region_with_png_rows(
     decoder.set_transformations(PngTransformations::normalize_to_color8());
     let mut reader = decoder
         .read_info()
-        .map_err(|error| PngRowError::ExactOriginal(error.to_string()))?;
+        .map_err(|error| PngRowError::exact(error.to_string()))?;
     let info = reader.info();
     if info.interlaced || info.is_animated() {
         return Ok(None);
@@ -49,22 +50,22 @@ pub(super) fn prepare_exact_original_region_with_png_rows(
     let width = info.width;
     let height = info.height;
     reject_oversized_dimensions(width, height).map_err(PngRowError::ExactOriginal)?;
-    validate_png_region(region, width, height).map_err(PngRowError::ExactOriginal)?;
+    validate_png_region(region, width, height).map_err(PngRowError::exact)?;
     reject_oversized_original(region.width, region.height).map_err(PngRowError::ExactOriginal)?;
 
     let (color_type, bit_depth) = reader.output_color_type();
     if bit_depth != PngBitDepth::Eight {
         return Ok(None);
     }
-    let channels = png_channel_count(color_type).map_err(PngRowError::ExactOriginal)?;
+    let channels = png_channel_count(color_type).map_err(PngRowError::exact)?;
     let line_size = reader
         .output_line_size(width)
         .ok_or_else(|| "PNG output row size exceeds platform limits".to_owned())
-        .map_err(PngRowError::ExactOriginal)?;
+        .map_err(PngRowError::exact)?;
     let mut row = vec![0u8; line_size];
     let raw =
         copy_png_region_rows_to_rgba(&mut reader, &mut row, color_type, channels, width, region)
-            .map_err(PngRowError::ExactOriginal)?;
+            .map_err(PngRowError::exact)?;
     let byte_size = raw.len();
 
     Ok(Some(PngRegionImage {
@@ -91,7 +92,7 @@ fn prepare_image_with_png_rows_for_mode(
     decoder.set_transformations(PngTransformations::normalize_to_color8());
     let mut reader = decoder
         .read_info()
-        .map_err(|error| PngRowError::FallbackAllowed(error.to_string()))?;
+        .map_err(|error| PngRowError::fallback(error.to_string()))?;
     let info = reader.info();
     if info.interlaced || info.is_animated() {
         return Ok(PngRowResult::Unsupported);
@@ -101,8 +102,8 @@ fn prepare_image_with_png_rows_for_mode(
     let height = info.height;
     reject_oversized_dimensions(width, height).map_err(PngRowError::FallbackAllowed)?;
 
-    let (display_width, display_height) = display_dimensions(width, height, target_long_edge)
-        .map_err(PngRowError::FallbackAllowed)?;
+    let (display_width, display_height) =
+        display_dimensions(width, height, target_long_edge).map_err(PngRowError::fallback)?;
     let exact_original_target = target_long_edge > MAX_TARGET_LONG_EDGE
         && display_width == width
         && display_height == height;
@@ -119,7 +120,7 @@ fn prepare_image_with_png_rows_for_mode(
     if bit_depth != PngBitDepth::Eight {
         return Ok(PngRowResult::Unsupported);
     }
-    let channels = png_channel_count(color_type).map_err(PngRowError::FallbackAllowed)?;
+    let channels = png_channel_count(color_type).map_err(PngRowError::fallback)?;
     let line_size = reader
         .output_line_size(width)
         .ok_or_else(|| "PNG output row size exceeds platform limits".to_owned())
@@ -176,13 +177,14 @@ fn prepare_image_with_png_rows_for_mode(
         )
     };
 
-    page.map_err(map_row_error).map(|page| {
-        if exact_original_target {
-            PngRowResult::ExactOriginal(page)
-        } else {
-            PngRowResult::Sampled(page)
-        }
-    })
+    page.map_err(|error| png_row_error(exact_original_target, error))
+        .map(|page| {
+            if exact_original_target {
+                PngRowResult::ExactOriginal(page)
+            } else {
+                PngRowResult::Sampled(page)
+            }
+        })
 }
 
 pub(super) enum PngRowResult {
@@ -193,8 +195,18 @@ pub(super) enum PngRowResult {
 
 #[derive(Debug)]
 pub(super) enum PngRowError {
-    ExactOriginal(String),
-    FallbackAllowed(String),
+    ExactOriginal(PageError),
+    FallbackAllowed(PageError),
+}
+
+impl PngRowError {
+    fn exact(error: impl Into<PageError>) -> Self {
+        Self::ExactOriginal(error.into())
+    }
+
+    fn fallback(error: impl Into<PageError>) -> Self {
+        Self::FallbackAllowed(error.into())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,11 +235,11 @@ enum PngRowMode {
     ExactOnly,
 }
 
-fn png_row_error(exact_original_target: bool, error: String) -> PngRowError {
+fn png_row_error(exact_original_target: bool, error: impl Into<PageError>) -> PngRowError {
     if exact_original_target {
-        PngRowError::ExactOriginal(error)
+        PngRowError::exact(error)
     } else {
-        PngRowError::FallbackAllowed(error)
+        PngRowError::fallback(error)
     }
 }
 
@@ -647,7 +659,7 @@ fn sample_png_row_to_rgba(
 #[cfg(test)]
 mod tests {
     use crate::core::worker::{
-        prepare_image_with_strategy, DecodeBackend, DecodeStrategy, MAX_TARGET_LONG_EDGE,
+        prepare_image_with_strategy, DecodeBackend, DecodeStrategy, PageError, MAX_TARGET_LONG_EDGE,
     };
     use image::{ImageBuffer, ImageFormat, Rgba};
     use std::io::Cursor;
@@ -678,8 +690,12 @@ mod tests {
             Err(error) => error,
         };
 
-        assert!(error.contains("Decoded page is too large"), "{error}");
-        assert!(!error.contains("png-crate failed"), "{error}");
+        assert_eq!(
+            error,
+            PageError::DecodedTooLarge {
+                bytes: 8192 * 8193 * 4
+            }
+        );
     }
 
     #[test]
@@ -690,7 +706,13 @@ mod tests {
             Err(error) => error,
         };
 
-        assert!(error.contains("png-crate failed"), "{error}");
+        assert!(
+            matches!(
+                &error,
+                PageError::FallbackFailed(failure) if failure.backend == DecodeBackend::PngCrate
+            ),
+            "{error}"
+        );
     }
 
     #[test]
@@ -750,7 +772,10 @@ mod tests {
             _ => panic!("out-of-bounds PNG region unexpectedly decoded"),
         };
 
-        assert!(error.contains("outside image bounds"), "{error}");
+        assert!(
+            error.to_string().contains("outside image bounds"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -767,7 +792,12 @@ mod tests {
             _ => panic!("oversized PNG region unexpectedly decoded"),
         };
 
-        assert!(error.contains("Decoded page is too large"), "{error}");
+        assert_eq!(
+            error,
+            PageError::DecodedTooLarge {
+                bytes: 10_000 * 10_000 * 4
+            }
+        );
     }
 
     #[test]

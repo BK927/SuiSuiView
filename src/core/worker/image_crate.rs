@@ -2,7 +2,7 @@ use super::metadata::apply_embedded_icc_to_rgba;
 use super::{
     clamp_target_long_edge, display_dimensions_with_upscale, image_filter_type, image_reader,
     prepared_page_from_luma, prepared_page_from_rgba, reject_oversized_original, resize_luma,
-    resize_rgba, DecodeBackend, DecodeOptions, PageNotice, PreparedPage,
+    resize_rgba, DecodeBackend, DecodeOptions, PageError, PageNotice, PreparedPage,
 };
 use image::DynamicImage;
 
@@ -10,7 +10,7 @@ pub(super) fn prepare_image_with_image_crate(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     prepare_image_with_image_crate_and_icc(
         bytes,
         target_long_edge,
@@ -26,7 +26,7 @@ pub(super) fn prepare_image_with_image_crate_and_icc(
     options: DecodeOptions,
     allow_display_upscale: bool,
     icc_profile: Option<&[u8]>,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     let target_long_edge = clamp_target_long_edge(target_long_edge);
     let (width, height) = image_reader(bytes)?
         .into_dimensions()

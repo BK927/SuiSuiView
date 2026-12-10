@@ -296,19 +296,35 @@ pub fn unsupported_message_for_extension(extension: &str) -> Option<String> {
     })
 }
 
-pub fn unsupported_message_for_bytes(bytes: &[u8]) -> Option<&'static str> {
+/// Page content recognized by its bytes that this build cannot decode. The
+/// app layer turns it into a localized message; `message` is the English
+/// text for logs and tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsupportedContent {
+    Heif,
+    Bpg,
+    PostScript,
+}
+
+impl UnsupportedContent {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Heif => "HEIC/HEIF requires an installed system HEIF/HEVC codec; SuiSuiView does not bundle an HEVC decoder.",
+            Self::Bpg => "BPG is blocked because it is HEVC-based.",
+            Self::PostScript => "AI/PostScript content requires saving the file with PDF-compatible content before SuiSuiView can preview it.",
+        }
+    }
+}
+
+pub fn unsupported_content_for_bytes(bytes: &[u8]) -> Option<UnsupportedContent> {
     if is_heif_container(bytes) {
-        return Some(
-            "HEIC/HEIF requires an installed system HEIF/HEVC codec; SuiSuiView does not bundle an HEVC decoder.",
-        );
+        return Some(UnsupportedContent::Heif);
     }
     if bytes.starts_with(b"BPG") {
-        return Some("BPG is blocked because it is HEVC-based.");
+        return Some(UnsupportedContent::Bpg);
     }
     if bytes.starts_with(b"%!PS-Adobe") {
-        return Some(
-            "AI/PostScript content requires saving the file with PDF-compatible content before SuiSuiView can preview it.",
-        );
+        return Some(UnsupportedContent::PostScript);
     }
     None
 }
@@ -335,8 +351,8 @@ fn is_heif_container(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        descriptor_for_extension, is_image_page_name, unsupported_message_for_bytes,
-        unsupported_message_for_extension, FormatPolicy,
+        descriptor_for_extension, is_image_page_name, unsupported_content_for_bytes,
+        unsupported_message_for_extension, FormatPolicy, UnsupportedContent,
     };
 
     #[test]
@@ -394,17 +410,23 @@ mod tests {
     fn risky_containers_have_specific_messages() {
         let mut heic = b"\0\0\0\x18ftypheic".to_vec();
         heic.extend_from_slice(&[0; 12]);
-        assert!(unsupported_message_for_bytes(&heic)
-            .unwrap()
-            .contains("HEIC/HEIF"));
+        assert_eq!(
+            unsupported_content_for_bytes(&heic),
+            Some(UnsupportedContent::Heif)
+        );
         let mut avif = b"\0\0\0\x20ftypavif\0\0\0\0mif1".to_vec();
         avif.extend_from_slice(&[0; 12]);
-        assert!(unsupported_message_for_bytes(&avif).is_none());
+        assert_eq!(unsupported_content_for_bytes(&avif), None);
         assert!(unsupported_message_for_extension("clip")
             .unwrap()
             .contains("blocked"));
-        assert!(unsupported_message_for_bytes(b"%!PS-Adobe-3.0")
-            .unwrap()
-            .contains("PDF-compatible"));
+        assert_eq!(
+            unsupported_content_for_bytes(b"BPG\xfb"),
+            Some(UnsupportedContent::Bpg)
+        );
+        assert_eq!(
+            unsupported_content_for_bytes(b"%!PS-Adobe-3.0"),
+            Some(UnsupportedContent::PostScript)
+        );
     }
 }

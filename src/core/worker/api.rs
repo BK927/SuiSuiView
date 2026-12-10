@@ -1,8 +1,10 @@
 use super::MAX_IMAGE_DIMENSION;
+use crate::core::formats::UnsupportedContent;
 use crate::core::source::{PageId, SharedSource};
 use crate::core::state::{CpuScaleFilter, DecoderPreferences, FastPrepareOverrides};
 use crossbeam_channel::Sender;
 use egui::{Color32, ColorImage};
+use std::fmt;
 use std::sync::{Arc, Weak};
 
 use super::clamp_target_long_edge;
@@ -274,6 +276,87 @@ pub enum PageNotice {
     },
 }
 
+/// Why a page could not be prepared. The app layer shows it in the UI
+/// language. `Detail` keeps a decoder's or page reader's own text; `Display`
+/// gives the English text for benchmarks and tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageError {
+    /// Width or height is over the decoder dimension limit.
+    DimensionsExceedLimit { width: u32, height: u32 },
+    /// The full-size decode would exceed the per-page pixel budget.
+    DecodedTooLarge { bytes: usize },
+    /// The display-size pixels would exceed the per-page pixel budget.
+    PreparedTooLarge { bytes: usize },
+    /// A decoder panicked on this page's bytes.
+    DecoderPanicked,
+    /// The bytes are a format this build cannot decode.
+    Unsupported(UnsupportedContent),
+    /// The selected decoder failed and so did the image-crate fallback.
+    /// Boxed so a page error stays as small as the `String` it replaced.
+    FallbackFailed(Box<FallbackFailure>),
+    /// A decoder's or page reader's own text.
+    Detail(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FallbackFailure {
+    pub backend: DecodeBackend,
+    /// The selected decoder's own text.
+    pub reason: String,
+    pub fallback: PageError,
+}
+
+/// Megabytes with one decimal, as page errors show sizes.
+pub fn page_error_megabytes(bytes: usize) -> String {
+    format!("{:.1}", bytes as f32 / (1024.0 * 1024.0))
+}
+
+impl fmt::Display for PageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DimensionsExceedLimit { width, height } => {
+                write!(f, "Image dimensions exceed limit: {width}x{height}")
+            }
+            Self::DecodedTooLarge { bytes } => write!(
+                f,
+                "Decoded page is too large: {} MB",
+                page_error_megabytes(*bytes)
+            ),
+            Self::PreparedTooLarge { bytes } => write!(
+                f,
+                "Prepared page is too large: {} MB",
+                page_error_megabytes(*bytes)
+            ),
+            Self::DecoderPanicked => f.write_str("The image decoder failed on this page"),
+            Self::Unsupported(content) => f.write_str(content.message()),
+            Self::FallbackFailed(failure) => write!(
+                f,
+                "{} failed: {}; image fallback failed: {}",
+                failure.backend.as_str(),
+                failure.reason,
+                failure.fallback
+            ),
+            Self::Detail(detail) => f.write_str(detail),
+        }
+    }
+}
+
+impl std::error::Error for PageError {}
+
+/// Decoder helpers keep returning `String`; `?` files their text as `Detail`.
+impl From<String> for PageError {
+    fn from(detail: String) -> Self {
+        Self::Detail(detail)
+    }
+}
+
+/// Callers that report `String` errors (benchmarks, thumbnails) keep using `?`.
+impl From<PageError> for String {
+    fn from(error: PageError) -> Self {
+        error.to_string()
+    }
+}
+
 impl PreparedPage {
     pub fn image_size(&self) -> [usize; 2] {
         [self.display_width, self.display_height]
@@ -508,7 +591,7 @@ pub enum WorkerEvent {
         page_id: PageId,
         target_long_edge: u32,
         decode: DecodeOptions,
-        message: String,
+        error: PageError,
     },
 }
 

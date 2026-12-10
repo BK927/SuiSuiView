@@ -1,7 +1,7 @@
 //! Actual render-chain comparison, sharing the viewer's page layout and input.
 use super::{PageCacheKey, SuiSuiViewApp};
 use crate::core::source::SharedSource;
-use crate::core::worker::{prepare_image_with_options, DecodeOptions, PreparedPage};
+use crate::core::worker::{prepare_image_with_options, DecodeOptions, PageError, PreparedPage};
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -87,7 +87,7 @@ pub(in crate::app) struct DebugCompareEvent {
     page_index: usize,
     target_long_edge: u32,
     decode: DecodeOptions,
-    result: Result<Arc<PreparedPage>, String>,
+    result: Result<Arc<PreparedPage>, PageError>,
 }
 
 enum DebugCompareCommand {
@@ -141,12 +141,13 @@ impl SuiSuiViewApp {
                     self.insert_prepared_page(key, page);
                     self.prune_decoded_cache();
                 }
-                Err(message) if self.debug_compare.enabled => {
-                    self.notify(self.i18n().with_vars(
+                Err(error) if self.debug_compare.enabled => {
+                    let i18n = self.i18n();
+                    self.notify(i18n.with_vars(
                         "status.compare_failed",
                         &[
                             ("page", (event.page_index + 1).to_string()),
-                            ("error", message),
+                            ("error", super::worker_events::page_error_text(&error, i18n)),
                         ],
                     ));
                 }
@@ -212,7 +213,7 @@ fn run_debug_compare_worker(
         let result = request
             .source
             .read_page(request.page_index)
-            .map_err(|error| error.to_string())
+            .map_err(|error| PageError::Detail(error.to_string()))
             .and_then(|bytes| {
                 prepare_image_with_options(&bytes, request.target_long_edge, request.decode)
             })

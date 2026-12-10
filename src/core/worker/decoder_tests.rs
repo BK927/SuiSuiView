@@ -1,6 +1,8 @@
 use super::{
     prepare_image, prepare_image_with_options, DecodeBackend, DecodeOptions, DecodeStrategy,
+    PageError,
 };
+use crate::core::formats::UnsupportedContent;
 
 #[test]
 fn psd_preview_decodes_with_zune_psd_backend() {
@@ -24,7 +26,11 @@ fn psd_oversized_header_fails_before_decode() {
     let bytes = encoded_test_psd_header(12_000, 12_000, 3, 8);
     let error = prepare_image(&bytes, 1024).err().unwrap();
 
-    assert!(error.contains("too large"));
+    // The PSD backend's own size check runs first and keeps its text.
+    assert!(
+        matches!(&error, PageError::Detail(detail) if detail.contains("too large")),
+        "{error}"
+    );
 }
 
 #[test]
@@ -32,7 +38,7 @@ fn psd_unsupported_color_mode_fails_before_decode() {
     let bytes = encoded_test_psd_header_with_color_mode(2, 1, 4, 8, 4);
     let error = prepare_image(&bytes, 1024).err().unwrap();
 
-    assert!(error.contains("unsupported PSD color mode"));
+    assert!(error.to_string().contains("unsupported PSD color mode"));
 }
 
 #[test]
@@ -60,7 +66,10 @@ fn postscript_ai_requires_pdf_compatible_content() {
         .err()
         .unwrap();
 
-    assert!(error.contains("PDF-compatible"));
+    assert_eq!(
+        error,
+        PageError::Unsupported(UnsupportedContent::PostScript)
+    );
 }
 
 #[cfg(feature = "native-ai")]

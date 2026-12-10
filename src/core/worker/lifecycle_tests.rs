@@ -128,7 +128,7 @@ fn receive_through(worker: &PageWorker, last: u32) -> Vec<WorkerEvent> {
         if let Some(event) = worker.try_recv() {
             let done = match &event {
                 WorkerEvent::PageReady { page_id, .. } => page_id.0 == last,
-                WorkerEvent::PageFailed { message, .. } => panic!("synthetic image: {message}"),
+                WorkerEvent::PageFailed { error, .. } => panic!("synthetic image: {error}"),
             };
             events.push(event);
             if done {

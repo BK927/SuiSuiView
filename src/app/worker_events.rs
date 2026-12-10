@@ -2,11 +2,13 @@ use super::{
     refresh, should_allow_cpu_display_upscale, OpenOrigin, PageCacheKey, PageMetrics,
     SuiSuiViewApp, ViewMode, TEXTURE_PRESENT_REPAINT_DELAY,
 };
+use crate::core::formats::UnsupportedContent;
 use crate::core::i18n::I18n;
 use crate::core::source::{BookSource, PageId};
 use crate::core::state::{AppSettings, DecodeMode, DecoderPreferences, FitMode, WgpuUpscaleMethod};
 use crate::core::worker::{
-    DecodeOptions, DecodeStrategy, PageNotice, WorkerEvent, WorkerOptions, PREVIEW_TARGET_LONG_EDGE,
+    page_error_megabytes, DecodeOptions, DecodeStrategy, PageError, PageNotice, WorkerEvent,
+    WorkerOptions, PREVIEW_TARGET_LONG_EDGE,
 };
 use std::time::{Duration, Instant};
 
@@ -38,6 +40,40 @@ pub(in crate::app) fn page_notice_text(notice: &PageNotice, i18n: I18n) -> Strin
                 ("reason", reason.clone()),
             ],
         ),
+    }
+}
+
+/// The detail line of the "Page N failed" placeholder in the UI language.
+/// Decoder and page-reader texts inside it stay as the library wrote them.
+pub(in crate::app) fn page_error_text(error: &PageError, i18n: I18n) -> String {
+    match error {
+        PageError::DimensionsExceedLimit { width, height } => i18n.with_vars(
+            "viewer.page_error.dimensions",
+            &[("width", width.to_string()), ("height", height.to_string())],
+        ),
+        PageError::DecodedTooLarge { bytes } => i18n.with_vars(
+            "viewer.page_error.decoded_too_large",
+            &[("size", page_error_megabytes(*bytes))],
+        ),
+        PageError::PreparedTooLarge { bytes } => i18n.with_vars(
+            "viewer.page_error.prepared_too_large",
+            &[("size", page_error_megabytes(*bytes))],
+        ),
+        PageError::DecoderPanicked => i18n.text("viewer.page_error.decoder_panicked"),
+        PageError::Unsupported(content) => i18n.text(match content {
+            UnsupportedContent::Heif => "viewer.page_error.unsupported_heif",
+            UnsupportedContent::Bpg => "viewer.page_error.unsupported_bpg",
+            UnsupportedContent::PostScript => "viewer.page_error.unsupported_postscript",
+        }),
+        PageError::FallbackFailed(failure) => i18n.with_vars(
+            "viewer.page_error.fallback_failed",
+            &[
+                ("backend", failure.backend.as_str().to_owned()),
+                ("reason", failure.reason.clone()),
+                ("error", page_error_text(&failure.fallback, i18n)),
+            ],
+        ),
+        PageError::Detail(detail) => detail.clone(),
     }
 }
 
@@ -260,7 +296,7 @@ impl SuiSuiViewApp {
                 page_id,
                 target_long_edge,
                 decode,
-                message,
+                error,
             } if worker_event_source_is_current(
                 self.book_id.as_deref(),
                 self.source.as_deref(),
@@ -279,7 +315,7 @@ impl SuiSuiViewApp {
                         target_long_edge,
                         decode,
                     },
-                    message,
+                    error,
                 );
                 // A folder page that failed because its file vanished (not a
                 // corrupt decode) means the snapshot is stale; rebuild it.
@@ -386,6 +422,53 @@ mod tests {
     use super::*;
     use crate::core::source::SourceError;
     use std::path::Path;
+
+    #[test]
+    fn page_errors_are_localized_and_keep_decoder_text() {
+        use crate::core::i18n::ResolvedLanguage;
+        use crate::core::worker::{DecodeBackend, FallbackFailure};
+
+        let en = I18n::resolved(ResolvedLanguage::EnUs);
+        let ko = I18n::resolved(ResolvedLanguage::KoKr);
+        let too_wide = PageError::DimensionsExceedLimit {
+            width: 30_000,
+            height: 2,
+        };
+        let typed = [
+            too_wide.clone(),
+            PageError::DecodedTooLarge {
+                bytes: 300 * 1024 * 1024,
+            },
+            PageError::PreparedTooLarge {
+                bytes: 300 * 1024 * 1024,
+            },
+            PageError::DecoderPanicked,
+            PageError::Unsupported(UnsupportedContent::Heif),
+            PageError::Unsupported(UnsupportedContent::Bpg),
+            PageError::Unsupported(UnsupportedContent::PostScript),
+        ];
+        for error in &typed {
+            // English keeps the worker's own wording; Korean is translated.
+            assert_eq!(page_error_text(error, en), error.to_string());
+            let korean = page_error_text(error, ko);
+            assert_ne!(korean, error.to_string());
+            assert!(!korean.contains('{'), "{korean}");
+        }
+
+        let nested = PageError::FallbackFailed(Box::new(FallbackFailure {
+            backend: DecodeBackend::ZuneJpeg,
+            reason: "unexpected marker".to_owned(),
+            fallback: too_wide.clone(),
+        }));
+        assert_eq!(page_error_text(&nested, en), nested.to_string());
+        let korean = page_error_text(&nested, ko);
+        assert!(korean.contains("zune-jpeg"), "{korean}");
+        assert!(korean.contains("unexpected marker"), "{korean}");
+        assert!(korean.contains(&page_error_text(&too_wide, ko)), "{korean}");
+
+        let detail = PageError::Detail("bad Huffman table".to_owned());
+        assert_eq!(page_error_text(&detail, ko), "bad Huffman table");
+    }
 
     #[test]
     fn fast_prepare_settings_are_identical_for_startup_and_live_decode() {

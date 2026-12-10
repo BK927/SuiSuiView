@@ -3,7 +3,7 @@ use super::decode_policy::DecodeAheadCandidate;
 use super::prepare::{prepare_page_with_perf, PreparedPageWithTiming};
 use super::read_ahead::{next_job, record_page_read};
 use super::scheduler::PageJob;
-use super::{DecodeOptions, PreparedPage, WorkerCommand, WorkerOptions};
+use super::{DecodeOptions, PageError, PreparedPage, WorkerCommand, WorkerOptions};
 use crate::core::source::{PageId, SharedSource};
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use crate::core::{perf_trace, perf_trace::PerfField};
@@ -30,7 +30,7 @@ pub(super) struct DecodeAhead {
 }
 
 struct DecodeAheadResult {
-    result: Result<PreparedPageWithTiming, String>,
+    result: Result<PreparedPageWithTiming, PageError>,
 }
 
 impl DecodeAhead {
@@ -53,7 +53,7 @@ impl DecodeAhead {
                 let read_started = Instant::now();
                 let result = source
                     .read_page(job.index)
-                    .map_err(|error| error.to_string());
+                    .map_err(|error| PageError::Detail(error.to_string()));
                 record_page_read(
                     job.index,
                     book_epoch,
@@ -65,7 +65,7 @@ impl DecodeAhead {
                 );
                 if cancel_for_thread.load(Ordering::Acquire) {
                     return DecodeAheadResult {
-                        result: Err(DECODE_AHEAD_CANCELLED.to_owned()),
+                        result: Err(PageError::Detail(DECODE_AHEAD_CANCELLED.to_owned())),
                     };
                 }
                 let result = result.and_then(|bytes| {
@@ -79,7 +79,7 @@ impl DecodeAhead {
                     )
                 });
                 let result = if cancel_for_thread.load(Ordering::Acquire) {
-                    Err(DECODE_AHEAD_CANCELLED.to_owned())
+                    Err(PageError::Detail(DECODE_AHEAD_CANCELLED.to_owned()))
                 } else {
                     result
                 };
@@ -116,7 +116,7 @@ impl DecodeAhead {
             && self.decode == decode
     }
 
-    fn finish(mut self, reason: &'static str) -> Result<PreparedPageWithTiming, String> {
+    fn finish(mut self, reason: &'static str) -> Result<PreparedPageWithTiming, PageError> {
         self.join(reason)
     }
 
@@ -147,15 +147,19 @@ impl DecodeAhead {
         self.page_id == page_id && self.target_long_edge == target_long_edge
     }
 
-    fn join(&mut self, reason: &'static str) -> Result<PreparedPageWithTiming, String> {
+    fn join(&mut self, reason: &'static str) -> Result<PreparedPageWithTiming, PageError> {
         let Some(handle) = self.handle.take() else {
-            return Err("Page decode-ahead thread was unavailable".to_owned());
+            return Err(PageError::Detail(
+                "Page decode-ahead thread was unavailable".to_owned(),
+            ));
         };
         let started = Instant::now();
+        // The thread only reads and decodes this page, so a panic there is
+        // reported like a decoder panic on the worker thread.
         let joined = handle
             .join()
             .map(|output| output.result)
-            .unwrap_or_else(|_| Err("Page decode-ahead thread panicked".to_owned()));
+            .unwrap_or(Err(PageError::DecoderPanicked));
         record_decode_join_wait(
             self.index,
             self.book_epoch,
@@ -244,7 +248,7 @@ pub(super) fn consume_matching_decode(
     page_id: PageId,
     target_long_edge: u32,
     decode: DecodeOptions,
-) -> Option<Result<PreparedPageWithTiming, String>> {
+) -> Option<Result<PreparedPageWithTiming, PageError>> {
     if pending.as_ref().is_some_and(|decode_ahead| {
         decode_ahead.matches(book_id, book_epoch, page_id, target_long_edge, decode)
     }) {

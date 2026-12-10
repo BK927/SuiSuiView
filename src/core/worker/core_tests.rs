@@ -200,6 +200,28 @@ fn unavailable_selected_backend_falls_back_with_notice() {
 }
 
 #[test]
+fn failed_fallback_keeps_both_decoder_errors() {
+    let error = prepare_unavailable_or_image_fallback(
+        b"not-an-image",
+        1024,
+        DecodeOptions::default(),
+        DecodeBackend::LibWebp,
+        "backend not enabled",
+    )
+    .err()
+    .unwrap();
+
+    let super::PageError::FallbackFailed(failure) = &error else {
+        panic!("unexpected page error: {error}");
+    };
+    assert_eq!(failure.backend, DecodeBackend::LibWebp);
+    assert_eq!(failure.reason, "backend not enabled");
+    assert!(matches!(failure.fallback, super::PageError::Detail(_)));
+    // Worker events carry a page error where they used to carry a String.
+    assert!(std::mem::size_of::<super::PageError>() <= std::mem::size_of::<String>());
+}
+
+#[test]
 fn auto_strategy_samples_large_uncompressed_bmps() {
     let bytes = encoded_sized_test_image(ImageFormat::Bmp, 2048, 16);
     let page = prepare_image_with_strategy(&bytes, 1024, DecodeStrategy::Auto).unwrap();
@@ -527,7 +549,7 @@ fn worker_publishes_completed_page_before_handling_queued_command() {
 
     match first_event {
         WorkerEvent::PageReady { page_id, .. } => assert_eq!(page_id, PageId(0)),
-        WorkerEvent::PageFailed { message, .. } => panic!("page failed: {message}"),
+        WorkerEvent::PageFailed { error, .. } => panic!("page failed: {error}"),
     }
 
     shutdown_requested.store(true, Ordering::Release);
@@ -588,7 +610,7 @@ fn worker_applies_new_schedule_after_reading_an_invisible_page_before_decode() {
             .into_iter()
             .map(|event| match event {
                 WorkerEvent::PageReady { page_id, .. } => page_id,
-                WorkerEvent::PageFailed { message, .. } => panic!("page failed: {message}"),
+                WorkerEvent::PageFailed { error, .. } => panic!("page failed: {error}"),
             })
             .collect();
         // Page 1's read enqueued a new schedule. The invisible page must not

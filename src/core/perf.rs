@@ -131,7 +131,7 @@ pub fn scan_path(
                     }
                     Err(error) => {
                         failures += 1;
-                        page.error = Some(error);
+                        page.error = Some(error.to_string());
                     }
                 }
             }

@@ -22,7 +22,7 @@ impl SuiSuiViewApp {
                 return PageVisual::Failed {
                     index,
                     size: None,
-                    message: error.clone(),
+                    message: crate::app::worker_events::page_error_text(error, self.i18n()),
                 };
             }
             return PageVisual::Loading { index, size: None };

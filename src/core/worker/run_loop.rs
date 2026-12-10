@@ -13,7 +13,7 @@ use super::scheduler::{
 };
 use super::session::WorkerSession;
 use super::source_bytes::read_source_bytes;
-use super::{CachedPageKey, WorkerCommand, WorkerEvent};
+use super::{CachedPageKey, PageError, WorkerCommand, WorkerEvent};
 #[cfg(test)]
 use super::{NavigationDirection, WorkerOptions};
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -176,7 +176,7 @@ pub(in crate::core::worker) fn run_worker(
                                 &command_rx,
                             );
                         }
-                        bytes.and_then(|bytes| {
+                        bytes.map_err(PageError::from).and_then(|bytes| {
                             catch_decode_panic(|| {
                                 prepare_page_with_perf(
                                     bytes.as_ref(),
@@ -224,14 +224,14 @@ pub(in crate::core::worker) fn run_worker(
                             }
                             page
                         }
-                        Err(message) => {
+                        Err(error) => {
                             let event = WorkerEvent::PageFailed {
                                 book_id: book_id.clone(),
                                 source_instance_id: source.source_instance_id(),
                                 page_id,
                                 target_long_edge: job.target_long_edge,
                                 decode: state.options.decode,
-                                message,
+                                error,
                             };
                             match publish(&mut state, &event_tx, event, &command_rx, &ctx) {
                                 Publish::Sent => continue,

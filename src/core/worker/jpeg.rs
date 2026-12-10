@@ -1,7 +1,7 @@
 use super::{
     clamp_target_long_edge, display_dimensions_with_upscale, prepared_page_from_luma,
     prepared_page_from_rgba, reject_oversized_dimensions, resize_luma, resize_rgba, DecodeBackend,
-    DecodeOptions, PreparedPage, JPEG_SCALED_MIN_RATIO,
+    DecodeOptions, PageError, PreparedPage, JPEG_SCALED_MIN_RATIO,
 };
 use image::{GrayImage, RgbaImage};
 use jpeg_decoder::{Decoder as JpegDecoder, PixelFormat};
@@ -13,7 +13,7 @@ pub(super) fn prepare_image_with_scaled_jpeg(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<Option<PreparedPage>, String> {
+) -> Result<Option<PreparedPage>, PageError> {
     if !is_jpeg(bytes) {
         return Ok(None);
     }

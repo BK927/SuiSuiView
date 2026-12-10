@@ -1,7 +1,8 @@
 use super::{
     bmp, clamp_target_long_edge, display_dimensions_with_upscale, gif, jpeg, png,
     prepare_image_with_image_crate, prepared_page_from_rgba, reject_oversized_original,
-    resize_rgba, DecodeBackend, DecodeOptions, PageNotice, PreparedPage,
+    resize_rgba, DecodeBackend, DecodeOptions, FallbackFailure, PageError, PageNotice,
+    PreparedPage,
 };
 use crate::core::decoder_backend::{self, DecodedRgba, DecoderFormat};
 use crate::core::state::DecoderPreference;
@@ -13,7 +14,7 @@ pub(super) fn prepare_image_with_selected_decoder(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     let Some(format) = decoder_backend::detect_format(bytes) else {
         return prepare_image_with_image_crate(bytes, target_long_edge, options);
     };
@@ -36,7 +37,7 @@ fn prepare_jpeg_with_preference(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     match options.decoder_preferences.jpeg {
         DecoderPreference::Default => {
             if options
@@ -76,7 +77,7 @@ fn prepare_png_with_preference(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     match options.decoder_preferences.png {
         DecoderPreference::Default => {
             if options
@@ -143,7 +144,7 @@ fn prepare_webp_with_preference(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     match options.decoder_preferences.webp {
         DecoderPreference::Default => {
             if decoder_backend::is_webp_animated(bytes) {
@@ -176,7 +177,7 @@ fn prepare_gif_with_preference(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     match options.decoder_preferences.gif {
         DecoderPreference::Default => {
             if options
@@ -215,7 +216,7 @@ fn prepare_bmp_with_preference(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     match options.decoder_preferences.bmp {
         DecoderPreference::Default => {
             if options
@@ -254,7 +255,7 @@ fn prepare_ico_with_preference(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     match options.decoder_preferences.ico {
         DecoderPreference::Default | DecoderPreference::ImageCrate => {
             prepare_image_with_image_crate(bytes, target_long_edge, options)
@@ -274,7 +275,7 @@ fn prepare_avif_with_preference(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     match options.decoder_preferences.avif {
         DecoderPreference::Default | DecoderPreference::LibAvifDav1d => {
             prepare_libavif_or_fallback(bytes, target_long_edge, options)
@@ -290,7 +291,7 @@ fn prepare_psd_with_preference(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     prepare_required_direct(
         bytes,
         target_long_edge,
@@ -304,7 +305,7 @@ fn prepare_ai_with_preference(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     prepare_pdfium_ai_or_error(bytes, target_long_edge, options)
 }
 
@@ -313,7 +314,7 @@ fn prepare_default_webp_still(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     if options
         .fast_prepare_overrides
         .webp
@@ -339,7 +340,7 @@ fn prepare_default_webp_still(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     prepare_image_with_image_crate(bytes, target_long_edge, options)
 }
 
@@ -348,7 +349,7 @@ fn prepare_libwebp_or_fallback(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     if options
         .fast_prepare_overrides
         .webp
@@ -374,7 +375,7 @@ fn prepare_libwebp_or_fallback(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     prepare_unavailable_or_image_fallback(
         bytes,
         target_long_edge,
@@ -389,7 +390,7 @@ fn prepare_libavif_or_fallback(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     prepare_direct_or_image_fallback(
         bytes,
         target_long_edge,
@@ -404,7 +405,7 @@ fn prepare_libavif_or_fallback(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     prepare_unavailable_or_image_fallback(
         bytes,
         target_long_edge,
@@ -420,7 +421,7 @@ fn prepare_direct_or_image_fallback(
     options: DecodeOptions,
     backend: DecodeBackend,
     decode: fn(&[u8]) -> Result<DecodedRgba, String>,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
     let decode_started = Instant::now();
     match decode(bytes) {
@@ -451,7 +452,7 @@ fn prepare_required_direct(
     options: DecodeOptions,
     backend: DecodeBackend,
     decode: fn(&[u8]) -> Result<DecodedRgba, String>,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     let decoded = decode(bytes)?;
     prepare_decoded_rgba(decoded, target_long_edge, options, backend, bytes.len())
 }
@@ -461,7 +462,7 @@ fn prepare_pdfium_ai_or_error(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     let decoded = decoder_backend::decode_pdfium_ai(bytes, target_long_edge)?;
     prepare_decoded_rgba(
         decoded,
@@ -477,8 +478,10 @@ fn prepare_pdfium_ai_or_error(
     _bytes: &[u8],
     _target_long_edge: u32,
     _options: DecodeOptions,
-) -> Result<PreparedPage, String> {
-    Err("PDF-compatible AI preview requires a native-ai build with bundled PDFium".to_owned())
+) -> Result<PreparedPage, PageError> {
+    Err(PageError::Detail(
+        "PDF-compatible AI preview requires a native-ai build with bundled PDFium".to_owned(),
+    ))
 }
 
 pub(super) fn prepare_unavailable_or_image_fallback(
@@ -487,7 +490,7 @@ pub(super) fn prepare_unavailable_or_image_fallback(
     options: DecodeOptions,
     backend: DecodeBackend,
     reason: &str,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     match prepare_image_with_image_crate(bytes, target_long_edge, options) {
         Ok(mut page) => {
             page.notice = Some(PageNotice::DecoderFallback {
@@ -496,10 +499,11 @@ pub(super) fn prepare_unavailable_or_image_fallback(
             });
             Ok(page)
         }
-        Err(fallback_error) => Err(format!(
-            "{} failed: {reason}; image fallback failed: {fallback_error}",
-            backend.as_str()
-        )),
+        Err(fallback_error) => Err(PageError::FallbackFailed(Box::new(FallbackFailure {
+            backend,
+            reason: reason.to_owned(),
+            fallback: fallback_error,
+        }))),
     }
 }
 
@@ -509,7 +513,7 @@ fn prepare_decoded_rgba(
     options: DecodeOptions,
     decode_backend: DecodeBackend,
     _source_bytes: usize,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     reject_oversized_original(decoded.width, decoded.height)?;
     let rgba = RgbaImage::from_raw(decoded.width, decoded.height, decoded.pixels)
         .ok_or_else(|| "Decoded RGBA buffer did not match dimensions".to_owned())?;

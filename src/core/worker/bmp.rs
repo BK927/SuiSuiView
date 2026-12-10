@@ -1,13 +1,13 @@
 use super::{
     clamp_target_long_edge, decoded_byte_size, display_dimensions, prepared_page_from_rgba,
-    reject_oversized_original, sampled_index_map, DecodeBackend, PreparedPage,
+    reject_oversized_original, sampled_index_map, DecodeBackend, PageError, PreparedPage,
     BMP_SAMPLED_MIN_RATIO,
 };
 
 pub(super) fn prepare_image_with_sampled_bmp(
     bytes: &[u8],
     target_long_edge: u32,
-) -> Result<Option<PreparedPage>, String> {
+) -> Result<Option<PreparedPage>, PageError> {
     let Some(header) = parse_bmp_header(bytes)? else {
         return Ok(None);
     };

@@ -5,7 +5,7 @@ use crate::core::state::{
     WgpuUpscaleMethod,
 };
 use crate::core::worker::{
-    NavigationDirection, PageWorker, PreparedPage, DEFAULT_TARGET_LONG_EDGE,
+    NavigationDirection, PageError, PageWorker, PreparedPage, DEFAULT_TARGET_LONG_EDGE,
 };
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use debug_compare::{DebugCompareState, DebugCompareWorker};
@@ -248,7 +248,8 @@ pub struct SuiSuiViewApp {
     /// read-only accessor can refresh it without threading `&mut` through every
     /// caller. Recomputed only when `strip_dims_revision` moves.
     strip_median_cache: std::cell::Cell<Option<(u64, Option<[u32; 2]>)>>,
-    page_errors: HashMap<PageCacheKey, String>,
+    /// Kept untranslated so the placeholder follows a UI language change.
+    page_errors: HashMap<PageCacheKey, PageError>,
     textures: LruCache<TextureCacheKey, TextureEntry>,
     debug_compare: DebugCompareState,
     debug_compare_worker: Option<DebugCompareWorker>,

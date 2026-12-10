@@ -3,12 +3,12 @@ use super::metadata::{apply_exif_orientation_to_page, read_image_metadata, Image
 use super::scheduler::PageJob;
 use super::selection;
 use super::{
-    DecodeBackend, DecodeOptions, DecodeStrategy, PageNotice, PagePixels, PreparedPage,
+    DecodeBackend, DecodeOptions, DecodeStrategy, PageError, PageNotice, PagePixels, PreparedPage,
     MAX_DECODED_PAGE_BYTES, MAX_IMAGE_DIMENSION, MAX_ORIGINAL_TARGET_LONG_EDGE,
     MAX_TARGET_LONG_EDGE, MIN_TARGET_LONG_EDGE,
 };
 use crate::core::decoder_backend::{self, DecoderFormat};
-use crate::core::formats::unsupported_message_for_bytes;
+use crate::core::formats::unsupported_content_for_bytes;
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use crate::core::{perf_trace, perf_trace::PerfField};
 use image::{ImageReader, Limits};
@@ -54,10 +54,10 @@ pub(in crate::core::worker) struct PreparedPageWithTiming {
 /// failure, so one malformed file cannot stop the page worker for every book.
 /// Decoding reads only its inputs, so nothing is left half-updated.
 pub(in crate::core::worker) fn catch_decode_panic<T>(
-    decode: impl FnOnce() -> Result<T, String>,
-) -> Result<T, String> {
+    decode: impl FnOnce() -> Result<T, PageError>,
+) -> Result<T, PageError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode))
-        .unwrap_or_else(|_| Err("The image decoder failed on this page".to_owned()))
+        .unwrap_or_else(|_| Err(PageError::DecoderPanicked))
 }
 
 pub(in crate::core::worker) fn prepare_page_with_perf(
@@ -67,7 +67,7 @@ pub(in crate::core::worker) fn prepare_page_with_perf(
     decode: DecodeOptions,
     decode_ahead: bool,
     measure_prepare_timing: bool,
-) -> Result<PreparedPageWithTiming, String> {
+) -> Result<PreparedPageWithTiming, PageError> {
     #[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
     let _ = (book_epoch, decode_ahead);
     #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -111,7 +111,7 @@ pub(in crate::core::worker) fn prepare_page_with_perf(
 }
 
 #[cfg(test)]
-pub fn prepare_image(bytes: &[u8], target_long_edge: u32) -> Result<PreparedPage, String> {
+pub fn prepare_image(bytes: &[u8], target_long_edge: u32) -> Result<PreparedPage, PageError> {
     prepare_image_with_strategy(bytes, target_long_edge, DecodeStrategy::Auto)
 }
 
@@ -119,7 +119,7 @@ pub fn prepare_image_with_strategy(
     bytes: &[u8],
     target_long_edge: u32,
     strategy: DecodeStrategy,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     prepare_image_with_options(
         bytes,
         target_long_edge,
@@ -134,11 +134,11 @@ pub fn prepare_image_with_options(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     let _stall_scope =
         crate::core::stall_trace::scope(crate::core::stall_trace::Stage::PreparePage);
-    if let Some(message) = unsupported_message_for_bytes(bytes) {
-        return Err(message.to_owned());
+    if let Some(content) = unsupported_content_for_bytes(bytes) {
+        return Err(PageError::Unsupported(content));
     }
 
     let detected_format = decoder_backend::detect_format(bytes);
@@ -181,7 +181,7 @@ fn prepare_image_without_metadata(
     target_long_edge: u32,
     options: DecodeOptions,
     detected_format: Option<DecoderFormat>,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     match options.strategy {
         DecodeStrategy::Auto => {
             selection::prepare_image_with_selected_decoder(bytes, target_long_edge, options)
@@ -206,15 +206,14 @@ fn skips_image_metadata_probe(format: Option<DecoderFormat>) -> bool {
 pub(in crate::core::worker) fn reject_oversized_original(
     width: u32,
     height: u32,
-) -> Result<(), String> {
+) -> Result<(), PageError> {
     reject_oversized_dimensions(width, height)?;
 
     let decoded_bytes = decoded_byte_size(width, height)?;
     if decoded_bytes > MAX_DECODED_PAGE_BYTES {
-        return Err(format!(
-            "Decoded page is too large: {:.1} MB",
-            decoded_bytes as f32 / (1024.0 * 1024.0)
-        ));
+        return Err(PageError::DecodedTooLarge {
+            bytes: decoded_bytes,
+        });
     }
 
     Ok(())
@@ -223,12 +222,12 @@ pub(in crate::core::worker) fn reject_oversized_original(
 pub(in crate::core::worker) fn reject_oversized_dimensions(
     width: u32,
     height: u32,
-) -> Result<(), String> {
+) -> Result<(), PageError> {
     if width <= MAX_IMAGE_DIMENSION && height <= MAX_IMAGE_DIMENSION {
         return Ok(());
     }
 
-    Err(format!("Image dimensions exceed limit: {width}x{height}"))
+    Err(PageError::DimensionsExceedLimit { width, height })
 }
 
 fn sampled_source_index(out_index: usize, out_len: usize, source_len: usize) -> usize {
@@ -249,7 +248,7 @@ pub(in crate::core::worker) fn prepared_page_from_rgba(
     display_height: u32,
     target_long_edge: u32,
     decode_backend: DecodeBackend,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     raw.shrink_to_fit();
     let rgba = Arc::new(raw);
     prepared_page_from_pixels(
@@ -274,7 +273,7 @@ pub(in crate::core::worker) fn prepared_page_from_luma(
     display_height: u32,
     target_long_edge: u32,
     decode_backend: DecodeBackend,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     raw.shrink_to_fit();
     let luma = Arc::new(raw);
     prepared_page_from_pixels(
@@ -296,7 +295,7 @@ fn prepared_page_from_pixels(
     display_height: u32,
     target_long_edge: u32,
     decode_backend: DecodeBackend,
-) -> Result<PreparedPage, String> {
+) -> Result<PreparedPage, PageError> {
     // Budget accounting tracks bytes actually retained, so a luma page counts a quarter of an RGBA
     // page of the same dimensions. The oversized-page guard uses the expanded RGBA footprint so the
     // cap still reflects the memory a consumer will transiently allocate on upload.
@@ -389,13 +388,10 @@ pub(in crate::core::worker) fn decoded_byte_size(width: u32, height: u32) -> Res
         .ok_or_else(|| "Decoded image dimensions overflow memory limits".to_owned())
 }
 
-fn prepared_page_byte_size(upload_bytes: usize) -> Result<usize, String> {
+fn prepared_page_byte_size(upload_bytes: usize) -> Result<usize, PageError> {
     let byte_size = upload_bytes;
     if byte_size > MAX_DECODED_PAGE_BYTES {
-        return Err(format!(
-            "Prepared page is too large: {:.1} MB",
-            byte_size as f32 / (1024.0 * 1024.0)
-        ));
+        return Err(PageError::PreparedTooLarge { bytes: byte_size });
     }
     Ok(byte_size)
 }
@@ -406,12 +402,13 @@ pub(in crate::core::worker) fn retained_page_byte_size(upload_bytes: usize) -> u
 
 #[cfg(test)]
 mod decode_panic_tests {
-    use super::catch_decode_panic;
+    use super::{catch_decode_panic, PageError};
 
     #[test]
     fn a_decoder_panic_becomes_a_page_failure() {
-        let failed: Result<u32, String> = catch_decode_panic(|| panic!("synthetic decoder panic"));
-        assert!(failed.is_err());
-        assert_eq!(catch_decode_panic(|| Ok::<u32, String>(7)), Ok(7));
+        let failed: Result<u32, PageError> =
+            catch_decode_panic(|| panic!("synthetic decoder panic"));
+        assert_eq!(failed, Err(PageError::DecoderPanicked));
+        assert_eq!(catch_decode_panic(|| Ok::<u32, PageError>(7)), Ok(7));
     }
 }

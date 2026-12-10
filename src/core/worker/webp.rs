@@ -1,6 +1,6 @@
 use super::{
     clamp_target_long_edge, decoded_byte_size, display_dimensions_with_upscale,
-    prepared_page_from_rgba, reject_oversized_dimensions, DecodeBackend, DecodeOptions,
+    prepared_page_from_rgba, reject_oversized_dimensions, DecodeBackend, DecodeOptions, PageError,
     PreparedPage,
 };
 use libwebp_sys::{
@@ -14,7 +14,7 @@ pub(super) fn prepare_image_with_scaled_libwebp(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
-) -> Result<Option<PreparedPage>, String> {
+) -> Result<Option<PreparedPage>, PageError> {
     let features = read_features(bytes)?;
     if features.has_animation != 0 {
         return Ok(None);
