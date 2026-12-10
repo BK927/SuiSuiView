@@ -557,3 +557,55 @@ fn crc32(bytes: &[u8]) -> u32 {
     }
     !crc
 }
+
+/// Page-read latency in a real archive, cold and warm, for any built-in
+/// archive (compare a CB7 with the same pages in a CBZ). Run with
+/// `SUISUIVIEW_BENCH_ARCHIVE=<path> cargo test --release --lib
+/// sevenz_page_access_probe -- --ignored --nocapture`.
+#[test]
+#[ignore = "manual bench; needs SUISUIVIEW_BENCH_ARCHIVE"]
+fn sevenz_page_access_probe() {
+    let Some(path) = std::env::var_os("SUISUIVIEW_BENCH_ARCHIVE") else {
+        return;
+    };
+    let timed = |label: &str, run: &mut dyn FnMut()| {
+        let started = Instant::now();
+        run();
+        eprintln!(
+            "{label}: {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    };
+    let path = PathBuf::from(path);
+    let (source, _) = open_source_from_path(&path).unwrap();
+    let last = source.page_count() - 1;
+    let middle = last / 2;
+    timed("open (fresh source)", &mut || {
+        open_source_from_path(&path).unwrap();
+    });
+    timed("cold: last page", &mut || {
+        source.read_page(last).unwrap();
+    });
+    timed("then: first page (behind the decoder)", &mut || {
+        source.read_page(0).unwrap();
+    });
+    timed("then: next page", &mut || {
+        source.read_page(1).unwrap();
+    });
+    timed("then: middle page", &mut || {
+        source.read_page(middle).unwrap();
+    });
+    let mut reads = Vec::new();
+    for index in middle + 1..=last {
+        let started = Instant::now();
+        source.read_page(index).unwrap();
+        reads.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    reads.sort_by(f64::total_cmp);
+    eprintln!(
+        "then: {} sequential reads, p50 {:.2} ms, max {:.2} ms",
+        reads.len(),
+        reads[reads.len() / 2],
+        reads[reads.len() - 1]
+    );
+}
