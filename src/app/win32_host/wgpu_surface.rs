@@ -3,6 +3,7 @@
 //! and the device comes from the startup prewarm, exactly as the winit host
 //! hands it to `Painter` through `WgpuSetupExisting`.
 
+use super::super::monitor_color::PaintOutcome;
 use egui_wgpu::{wgpu, RenderState, SurfaceErrorAction, WgpuConfiguration};
 use wgpu::rwh;
 
@@ -12,6 +13,9 @@ pub(super) struct WgpuSurface {
     surface: wgpu::Surface<'static>,
     width: u32,
     height: u32,
+    /// Test seam: the next `get_current_texture` fails with this error.
+    #[cfg(test)]
+    pub(super) fail_next_acquire: Option<wgpu::SurfaceError>,
 }
 
 impl WgpuSurface {
@@ -44,6 +48,8 @@ impl WgpuSurface {
             surface,
             width: size[0],
             height: size[1],
+            #[cfg(test)]
+            fail_next_acquire: None,
         };
         if size[0] > 0 && size[1] > 0 {
             painter.configure();
@@ -93,14 +99,47 @@ impl WgpuSurface {
     }
 
     /// egui-wgpu's `paint_and_update_textures` for one surface, no MSAA, no
-    /// depth buffer and no screenshots.
+    /// depth buffer and no screenshots. Unlike egui-wgpu it reports whether
+    /// the frame reached the screen, and it frees `textures_delta.free` even
+    /// when it did not: egui sends each free once, so a skipped frame that
+    /// kept them would leak those GPU textures.
     pub(super) fn paint_and_update_textures(
         &mut self,
         pixels_per_point: f32,
         clear_color: [f32; 4],
         clipped_primitives: &[egui::ClippedPrimitive],
         textures_delta: &egui::TexturesDelta,
-    ) {
+    ) -> PaintOutcome {
+        let outcome = self.paint(
+            pixels_per_point,
+            clear_color,
+            clipped_primitives,
+            textures_delta,
+        );
+        // After the submit on a presented frame (it may still use them);
+        // a skipped frame submitted nothing.
+        let mut renderer = self.render_state.renderer.write();
+        for id in &textures_delta.free {
+            renderer.free_texture(id);
+        }
+        outcome
+    }
+
+    fn acquire(&self) -> Result<wgpu::SurfaceTexture, wgpu::SurfaceError> {
+        #[cfg(test)]
+        if let Some(error) = self.fail_next_acquire.clone() {
+            return Err(error);
+        }
+        self.surface.get_current_texture()
+    }
+
+    fn paint(
+        &mut self,
+        pixels_per_point: f32,
+        clear_color: [f32; 4],
+        clipped_primitives: &[egui::ClippedPrimitive],
+        textures_delta: &egui::TexturesDelta,
+    ) -> PaintOutcome {
         let render_state = &self.render_state;
         let mut encoder =
             render_state
@@ -131,14 +170,21 @@ impl WgpuSurface {
             )
         };
 
-        let output_frame = match self.surface.get_current_texture() {
+        let output_frame = match self.acquire() {
             Ok(frame) => frame,
             Err(error) => {
-                match (*self.configuration.on_surface_error)(error) {
-                    SurfaceErrorAction::RecreateSurface => self.configure(),
-                    SurfaceErrorAction::SkipFrame => {}
-                }
-                return;
+                let key = surface_error_key(&error);
+                let recreated = match (*self.configuration.on_surface_error)(error) {
+                    SurfaceErrorAction::RecreateSurface => {
+                        self.configure();
+                        true
+                    }
+                    SurfaceErrorAction::SkipFrame => false,
+                };
+                return PaintOutcome::Skipped {
+                    error: key,
+                    recreated,
+                };
             }
         };
         {
@@ -174,14 +220,19 @@ impl WgpuSurface {
         render_state
             .queue
             .submit(user_cmd_bufs.into_iter().chain([encoder.finish()]));
-        // Free only after submit: the frame may still use them.
-        {
-            let mut renderer = render_state.renderer.write();
-            for id in &textures_delta.free {
-                renderer.free_texture(id);
-            }
-        }
         output_frame.present();
+        PaintOutcome::Presented
+    }
+}
+
+/// wgpu's surface error as a short key for metrics and the startup trace.
+fn surface_error_key(error: &wgpu::SurfaceError) -> &'static str {
+    match error {
+        wgpu::SurfaceError::Timeout => "timeout",
+        wgpu::SurfaceError::Outdated => "outdated",
+        wgpu::SurfaceError::Lost => "lost",
+        wgpu::SurfaceError::OutOfMemory => "out_of_memory",
+        wgpu::SurfaceError::Other => "other",
     }
 }
 
@@ -196,13 +247,92 @@ impl super::super::monitor_color::ColorPainter for WgpuSurface {
         clear_color: [f32; 4],
         clipped_primitives: &[egui::ClippedPrimitive],
         textures_delta: &egui::TexturesDelta,
-    ) {
+    ) -> PaintOutcome {
         WgpuSurface::paint_and_update_textures(
             self,
             pixels_per_point,
             clear_color,
             clipped_primitives,
             textures_delta,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::winit_host::prewarm::run_wgpu_prewarm;
+    use super::super::super::winit_host::tuned_wgpu_configuration;
+    use super::super::placement::{CreateGeometry, StartupPlan};
+    use super::super::window::{Shared, Window};
+    use super::*;
+    use egui_wgpu::WgpuSetupExisting;
+
+    #[test]
+    #[ignore = "requires a local WGPU adapter and creates a native window; run locally with --ignored"]
+    fn a_skipped_frame_still_frees_the_textures_egui_released() {
+        let shared = Shared::new([200.0, 150.0]);
+        let plan = StartupPlan {
+            geometry: CreateGeometry::OsDefault {
+                inner_logical: [320.0, 240.0],
+            },
+            maximized: false,
+            restore_rect: None,
+        };
+        let icon = egui::IconData {
+            rgba: vec![255; 16 * 16 * 4],
+            width: 16,
+            height: 16,
+        };
+        let window = Window::create(&shared, &plan, "SuiSuiView test", &icon).expect("window");
+        let prewarmed = run_wgpu_prewarm(std::time::Instant::now())
+            .result
+            .expect("a local WGPU adapter");
+        let mut config = tuned_wgpu_configuration();
+        config.wgpu_setup = WgpuSetupExisting {
+            instance: prewarmed.instance,
+            adapter: prewarmed.adapter,
+            device: prewarmed.device,
+            queue: prewarmed.queue,
+        }
+        .into();
+        let raw = window.raw_window_handle().expect("window handle");
+        // SAFETY: the window outlives the surface (dropped first below).
+        let mut surface =
+            unsafe { WgpuSurface::new(raw, shared.client_size(), config) }.expect("surface");
+
+        let id = egui::TextureId::Managed(4242);
+        let image = egui::ColorImage::filled([4, 4], egui::Color32::WHITE);
+        let upload = egui::TexturesDelta {
+            set: vec![(
+                id,
+                egui::epaint::ImageDelta::full(image, egui::TextureOptions::LINEAR),
+            )],
+            free: Vec::new(),
+        };
+        surface.paint_and_update_textures(1.0, [0.0; 4], &[], &upload);
+        let uploaded = surface.render_state.renderer.read().texture(&id).is_some();
+        assert!(uploaded, "the texture is uploaded");
+
+        surface.fail_next_acquire = Some(wgpu::SurfaceError::Timeout);
+        let release = egui::TexturesDelta {
+            set: Vec::new(),
+            free: vec![id],
+        };
+        let outcome = surface.paint_and_update_textures(1.0, [0.0; 4], &[], &release);
+        assert_eq!(
+            outcome,
+            PaintOutcome::Skipped {
+                error: "timeout",
+                recreated: false
+            }
         );
+        let kept = surface.render_state.renderer.read().texture(&id).is_some();
+        assert!(!kept, "a skipped frame frees what egui released");
+
+        surface.fail_next_acquire = None;
+        let outcome = surface.paint_and_update_textures(1.0, [0.0; 4], &[], &release);
+        assert_eq!(outcome, PaintOutcome::Presented);
+        drop(surface);
+        drop(window);
     }
 }

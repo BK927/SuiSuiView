@@ -214,6 +214,13 @@ pub(crate) struct WinitHostMetrics {
     pub(crate) used_prewarmed_wgpu: bool,
     pub(crate) prewarm_error: Option<String>,
     pub(crate) error: Option<String>,
+    /// Native host: paint attempts until the window was first shown.
+    pub(crate) first_frame_attempts: Option<u32>,
+    /// Native host: when the window was shown without a presented frame,
+    /// because presenting kept failing (see `first_frame_skip`).
+    pub(crate) reveal_timed_out_ms: Option<f64>,
+    /// Native host: wgpu's surface error on the last skipped first frame.
+    pub(crate) first_frame_skip: Option<String>,
 }
 
 impl WinitHostApp {
@@ -400,7 +407,7 @@ impl WinitHostMetrics {
     /// their historical handoff-era spelling for the lifecycle benchmark.
     pub(in crate::app) fn summary_line(&self) -> String {
         format!(
-            "app_handoff_preview glow_first_visible_ms={:.3} last_glow_present_ms={:.3} handoff_started_ms={:.3} glow_destroy_ms={:.3} gl_context_destroy_ms={:.3} wgpu_painter_new_ms={:.3} wgpu_set_window_ms={:.3} first_wgpu_present_ms={:.3} handoff_gap_ms={:.3} prewarm_started_ms={:.3} prewarm_ready_ms={:.3} prewarm_init_ms={:.3} prewarm_adapter={} prewarm_backend={} prewarm_device_type={} used_prewarmed_wgpu={} prewarm_error={} error={}",
+            "app_handoff_preview glow_first_visible_ms={:.3} last_glow_present_ms={:.3} handoff_started_ms={:.3} glow_destroy_ms={:.3} gl_context_destroy_ms={:.3} wgpu_painter_new_ms={:.3} wgpu_set_window_ms={:.3} first_wgpu_present_ms={:.3} handoff_gap_ms={:.3} prewarm_started_ms={:.3} prewarm_ready_ms={:.3} prewarm_init_ms={:.3} prewarm_adapter={} prewarm_backend={} prewarm_device_type={} used_prewarmed_wgpu={} prewarm_error={} error={} first_frame_attempts={} reveal_timed_out_ms={:.3} first_frame_skip={}",
             self.first_glow_present_ms.unwrap_or(-1.0),
             self.last_glow_present_ms.unwrap_or(-1.0),
             self.handoff_started_ms.unwrap_or(-1.0),
@@ -419,6 +426,9 @@ impl WinitHostMetrics {
             self.used_prewarmed_wgpu,
             self.prewarm_error.as_deref().unwrap_or("none"),
             self.error.as_deref().unwrap_or("none"),
+            self.first_frame_attempts.map_or(-1, i64::from),
+            self.reveal_timed_out_ms.unwrap_or(-1.0),
+            self.first_frame_skip.as_deref().unwrap_or("none"),
         )
     }
 }

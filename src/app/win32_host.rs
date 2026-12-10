@@ -14,15 +14,18 @@
 //! with a prewarmed device, or LowMemoryGlow), the same failure stages so a
 //! WGPU startup failure demotes to Glow and relaunches, the same
 //! `SUISUIVIEW_HANDOFF_LOG` line, and egui input with egui-winit's rules.
+//! The same variable also turns on this host's startup trace (`trace`).
 #![allow(unsafe_code)]
 
 mod glow_surface;
 mod input;
 mod placement;
+mod reveal;
+pub(crate) mod trace;
 mod wgpu_surface;
 mod window;
 
-use super::monitor_color::{self, MonitorColor};
+use super::monitor_color::{self, MonitorColor, PaintOutcome};
 use super::runtime::{AppRuntime, StartupReveal};
 use super::winit_host::prewarm::{recv_prewarm_report, run_wgpu_prewarm, PrewarmReport};
 use super::winit_host::{
@@ -32,6 +35,7 @@ use super::winit_host::{
 use super::SuiSuiViewApp;
 use egui_wgpu::WgpuSetupExisting;
 use glow_surface::GlowSurface;
+use reveal::{FirstFrame, FrameAttempt, RevealStep};
 use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::rc::Rc;
@@ -72,6 +76,10 @@ fn host_is_win32(value: Option<&OsStr>) -> bool {
 #[allow(clippy::result_large_err)]
 pub(crate) fn run(options: WinitHostOptions, wgpu_direct: bool) -> Result<(), HostFailure> {
     let started_at = Instant::now();
+    trace::stage(
+        "host_start",
+        format_args!("renderer={}", if wgpu_direct { "wgpu" } else { "glow" }),
+    );
     become_dpi_aware();
     // winit initialises OLE (an STA) on the UI thread for drag and drop;
     // keep the same apartment for the shell, file-dialog and trash calls.
@@ -117,17 +125,29 @@ pub(crate) fn run(options: WinitHostOptions, wgpu_direct: bool) -> Result<(), Ho
     );
     let shared = Shared::new(min_window_size);
     let window = Window::create(&shared, &plan, "SuiSuiView", &icon).map_err(|error| {
+        trace::stage("window_failed", format_args!(""));
         HostFailure::with_metrics(HostFailureStage::WindowCreate, error, metrics.clone())
     })?;
+    trace::stage(
+        "window_created",
+        format_args!("maximized={}", plan.maximized),
+    );
 
     let egui_ctx = egui::Context::default();
     let redraw_deadline = Arc::new(Mutex::new(None));
     install_repaint_callback(&egui_ctx, redraw_deadline.clone(), shared.wake_handle());
 
     let renderer = match prewarm {
-        Some(receiver) => start_wgpu(&window, &shared, receiver, &mut metrics)?,
-        None => start_glow(&window, &shared, &metrics)?,
-    };
+        Some(receiver) => start_wgpu(&window, &shared, receiver, &mut metrics),
+        None => start_glow(&window, &shared, &metrics),
+    }
+    .inspect_err(|failure| {
+        trace::stage(
+            "renderer_failed",
+            format_args!("failure={}", failure.stage.key()),
+        )
+    })?;
+    trace::stage("renderer_created", format_args!(""));
     shared.set_max_texture_side(renderer.max_texture_side());
 
     let mut app = SuiSuiViewApp::new(
@@ -141,6 +161,7 @@ pub(crate) fn run(options: WinitHostOptions, wgpu_direct: bool) -> Result<(), Ho
         app.gpu_effects_available = true;
         app.gpu_target_format = Some(surface.target_format());
     }
+    trace::stage("app_created", format_args!(""));
 
     let runtime = Rc::new(RefCell::new(Runtime {
         shared: shared.clone(),
@@ -154,7 +175,8 @@ pub(crate) fn run(options: WinitHostOptions, wgpu_direct: bool) -> Result<(), Ho
         failure: None,
         exit: false,
         summary_printed: false,
-        first_frame_presented: false,
+        first_frame: FirstFrame::default(),
+        idle_wait_traced: false,
         current_cursor_icon: None,
         allow_ime: false,
         ime_rect_px: None,
@@ -164,7 +186,9 @@ pub(crate) fn run(options: WinitHostOptions, wgpu_direct: bool) -> Result<(), Ho
     shared.set_redraw_target(Rc::downgrade(&target));
     drop(target);
 
+    trace::stage("loop_started", format_args!(""));
     run_message_loop(&shared, &runtime);
+    trace::stage("loop_ended", format_args!(""));
 
     let runtime = match Rc::try_unwrap(runtime) {
         Ok(runtime) => runtime.into_inner(),
@@ -367,7 +391,10 @@ struct Runtime {
     failure: Option<HostFailure>,
     exit: bool,
     summary_printed: bool,
-    first_frame_presented: bool,
+    /// Whether the window has been shown, and the retries until it is.
+    first_frame: FirstFrame,
+    /// The trace records the loop's waits until the first one after reveal.
+    idle_wait_traced: bool,
     // egui-winit's platform-output state.
     current_cursor_icon: Option<egui::CursorIcon>,
     allow_ime: bool,
@@ -384,7 +411,7 @@ impl RedrawTarget for Runtime {
             self.redraw();
         }
         if self.shared.in_modal_loop() {
-            if let Some(at) = self.deadline() {
+            if let Some(at) = self.next_wake() {
                 let delay = at.saturating_duration_since(Instant::now());
                 self.window
                     .schedule_modal_repaint(delay.as_millis().min(u128::from(u32::MAX)) as u32);
@@ -401,10 +428,20 @@ impl Runtime {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The first frame is forced; after that the loop is reactive: input or
-    /// a resize marks the window dirty, and egui's deadline schedules the rest.
+    /// The earlier of egui's repaint deadline and a scheduled first-frame
+    /// retry.
+    fn next_wake(&self) -> Option<Instant> {
+        match (self.deadline(), self.first_frame.retry_at()) {
+            (Some(deadline), Some(retry)) => Some(deadline.min(retry)),
+            (deadline, retry) => deadline.or(retry),
+        }
+    }
+
+    /// The first frame is forced, and so are its retries while the window
+    /// is hidden; after that the loop is reactive: input or a resize marks
+    /// the window dirty, and egui's deadline schedules the rest.
     fn redraw_due(&self, now: Instant) -> bool {
-        !self.first_frame_presented
+        self.first_frame.due(now)
             || self.shared.needs_redraw()
             || self.deadline().is_some_and(|at| at <= now)
     }
@@ -412,6 +449,12 @@ impl Runtime {
     fn redraw(&mut self) {
         if self.exit {
             return;
+        }
+        if !self.first_frame.revealed() {
+            trace::stage(
+                "redraw_start",
+                format_args!("attempt={}", self.first_frame.attempts() + 1),
+            );
         }
         let stage = match self.renderer {
             Renderer::Wgpu { .. } => crate::core::stall_trace::Stage::RedrawWgpu,
@@ -476,6 +519,13 @@ impl Runtime {
         let full_output = egui_ctx.run(raw_input, |ctx| app.update_frame(ctx));
         let close = self.apply_viewport_output(full_output.viewport_output);
         self.handle_platform_output(full_output.platform_output);
+        // As in redraw_glow: a closing app neither paints nor shows.
+        if app.close_requested || close {
+            self.first_frame_attempt(FrameAttempt::Closing);
+            self.request_exit();
+            return;
+        }
+        self.trace_frame_built();
         let mut clipped_primitives =
             egui_ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
         let Renderer::Wgpu {
@@ -485,7 +535,7 @@ impl Runtime {
         else {
             return;
         };
-        match monitor_color.as_mut().filter(|_| color_managed) {
+        let outcome = match monitor_color.as_mut().filter(|_| color_managed) {
             Some(monitor_color) => monitor_color.paint(
                 &mut **surface,
                 full_output.pixels_per_point,
@@ -499,15 +549,11 @@ impl Runtime {
                 &clipped_primitives,
                 &full_output.textures_delta,
             ),
-        }
-        if !self.first_frame_presented {
-            self.first_frame_presented = true;
+        };
+        if outcome == PaintOutcome::Presented && self.metrics.first_wgpu_present_ms.is_none() {
             self.metrics.first_wgpu_present_ms = Some(elapsed_ms(self.started_at.elapsed()));
-            self.window.reveal();
         }
-        if close {
-            self.request_exit();
-        }
+        self.first_frame_attempt(FrameAttempt::Painted(outcome));
     }
 
     fn redraw_glow(&mut self, app: &mut SuiSuiViewApp, raw_input: egui::RawInput) {
@@ -516,9 +562,11 @@ impl Runtime {
         let close = self.apply_viewport_output(full_output.viewport_output);
         self.handle_platform_output(full_output.platform_output);
         if app.close_requested || close {
+            self.first_frame_attempt(FrameAttempt::Closing);
             self.request_exit();
             return;
         }
+        self.trace_frame_built();
         let dimensions = self.shared.client_size();
         let Renderer::Glow {
             painter,
@@ -558,11 +606,68 @@ impl Runtime {
         }
         let now_ms = elapsed_ms(self.started_at.elapsed());
         self.metrics.last_glow_present_ms = Some(now_ms);
-        if !self.first_frame_presented {
-            self.first_frame_presented = true;
+        if self.metrics.first_glow_present_ms.is_none() {
             self.metrics.first_glow_present_ms = Some(now_ms);
-            self.window.reveal();
         }
+        self.first_frame_attempt(FrameAttempt::Painted(PaintOutcome::Presented));
+    }
+
+    fn trace_frame_built(&self) {
+        if !self.first_frame.revealed() {
+            trace::stage(
+                "frame_built",
+                format_args!("attempt={}", self.first_frame.attempts() + 1),
+            );
+        }
+    }
+
+    /// Feeds a paint attempt to the reveal gate while the window is hidden:
+    /// shows it after a real present (or after `reveal::REVEAL_TIMEOUT` of
+    /// failed ones), otherwise leaves a retry scheduled for the loop.
+    fn first_frame_attempt(&mut self, attempt: FrameAttempt) {
+        if self.first_frame.revealed() {
+            return;
+        }
+        let step = self.first_frame.record(attempt, Instant::now());
+        let attempts = self.first_frame.attempts();
+        if let FrameAttempt::Painted(PaintOutcome::Skipped { error, .. }) = attempt {
+            self.metrics.first_frame_skip = Some(error.to_owned());
+        }
+        if trace::enabled() {
+            let outcome = match attempt {
+                FrameAttempt::Closing => "closing".to_owned(),
+                FrameAttempt::Painted(PaintOutcome::Presented) => "presented".to_owned(),
+                FrameAttempt::Painted(PaintOutcome::Skipped { error, recreated }) => {
+                    format!("skipped error={error} recreated={recreated}")
+                }
+            };
+            let next = match step {
+                RevealStep::Reveal => "reveal".to_owned(),
+                RevealStep::RevealTimedOut => "reveal_timed_out".to_owned(),
+                RevealStep::Retry(delay) => format!("retry_in_ms={}", delay.as_millis()),
+                RevealStep::Exit => "exit".to_owned(),
+            };
+            trace::stage(
+                "paint_attempt",
+                format_args!("attempt={attempts} outcome={outcome} next={next}"),
+            );
+        }
+        let timed_out = match step {
+            RevealStep::Reveal => false,
+            RevealStep::RevealTimedOut => true,
+            RevealStep::Retry(_) | RevealStep::Exit => return,
+        };
+        self.metrics.first_frame_attempts = Some(attempts);
+        if timed_out {
+            // Shown without a frame: presenting kept failing. The reason is
+            // in `first_frame_skip`; later frames keep trying as usual.
+            self.metrics.reveal_timed_out_ms = Some(elapsed_ms(self.started_at.elapsed()));
+        }
+        self.window.reveal();
+        trace::stage(
+            "revealed",
+            format_args!("attempts={attempts} timed_out={timed_out}"),
+        );
     }
 
     /// egui-winit's `process_viewport_commands` for the commands this app
@@ -759,15 +864,44 @@ fn run_message_loop(shared: &Shared, runtime: &Rc<RefCell<Runtime>>) {
             return;
         }
         let now = Instant::now();
-        let (due, deadline) = {
+        let (due, wake) = {
             let runtime = runtime.borrow();
-            (runtime.redraw_due(now), runtime.deadline())
+            (runtime.redraw_due(now), runtime.next_wake())
         };
         if due {
             runtime.borrow_mut().redraw();
             continue;
         }
-        timer.wait(deadline.map(|at| at.saturating_duration_since(now)));
+        let timeout = wake.map(|at| at.saturating_duration_since(now));
+        runtime.borrow_mut().trace_wait(timeout);
+        timer.wait(timeout);
+    }
+}
+
+impl Runtime {
+    /// Traces the loop's waits while the window is hidden and the first one
+    /// after it is shown: a launch whose window never appears shows whether
+    /// the loop went to sleep, and on what.
+    fn trace_wait(&mut self, timeout: Option<Duration>) {
+        if !trace::enabled() || self.idle_wait_traced {
+            return;
+        }
+        let revealed = self.first_frame.revealed();
+        self.idle_wait_traced = revealed;
+        let on = if self.first_frame.retry_at().is_some()
+            && self.first_frame.retry_at() == self.next_wake()
+        {
+            "first_frame_retry"
+        } else if self.deadline().is_some() {
+            "repaint_deadline"
+        } else {
+            "input"
+        };
+        let timeout_ms = timeout.map_or(-1.0, |timeout| timeout.as_secs_f64() * 1000.0);
+        trace::stage(
+            "wait",
+            format_args!("on={on} timeout_ms={timeout_ms:.3} revealed={revealed}"),
+        );
     }
 }
 

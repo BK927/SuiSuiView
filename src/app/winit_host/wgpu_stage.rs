@@ -197,6 +197,10 @@ impl WinitHostApp {
                 &full_output.textures_delta,
                 Vec::new(),
             );
+            super::super::monitor_color::free_textures_after_paint(
+                &painter,
+                &full_output.textures_delta.free,
+            );
         }
 
         if self.metrics.first_wgpu_present_ms.is_none() {
