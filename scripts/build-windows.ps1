@@ -44,7 +44,9 @@ try {
     $shippedHelp = & "target/$target/release/suisuiview-cli.exe" --help | Out-String
     if ($LASTEXITCODE -ne 0 -or $shippedHelp -match '--perf-scan') { throw 'The shipped CLI is not the default-feature build.' }
     $env:SUISUIVIEW_ASSOCIATIONS_MANIFEST = Join-Path $repo 'target/release-validation/file-associations.json'
-    cargo test --release --locked --target $target --lib --bin suisuiview --bin suisuiview-cli 2>&1 |
+    # --workspace: the core lives in the crates under crates/. The dev-bench
+    # probes are not part of the shipped build.
+    cargo test --release --locked --target $target --workspace --exclude suisuiview-bench --lib --bin suisuiview --bin suisuiview-cli 2>&1 |
         Tee-Object target/release-validation/cargo-test.txt
     if ($LASTEXITCODE -ne 0) { throw 'Regression tests failed.' }
     cargo about generate --locked --target $target --fail --format json -o target/release-validation/licenses.json
