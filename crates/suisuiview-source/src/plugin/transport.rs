@@ -3,6 +3,8 @@
 
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
+#[cfg(windows)]
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
@@ -96,6 +98,24 @@ pub fn launch_contained(
     })
 }
 
+/// Starts `program` like `launch_contained`, but at Low integrity: with a
+/// Low-integrity copy of this process's token, so it can read the user's
+/// files but not write them or HKCU. Its stderr goes nowhere. See
+/// `low_integrity` for how and why; failing to lower is an error, never a
+/// silent start at the user's own integrity.
+#[cfg(windows)]
+pub fn launch_low_integrity(
+    program: &Path,
+    args: &[OsString],
+    current_dir: Option<&Path>,
+    limits: ProcessLimits,
+) -> io::Result<LaunchedPlugin> {
+    low_integrity::launch(program, args, current_dir, limits)
+}
+
+#[cfg(windows)]
+mod low_integrity;
+
 struct ChildProcess {
     child: Child,
     #[cfg(windows)]
@@ -146,6 +166,12 @@ mod job {
 
     impl JobGuard {
         pub(super) fn attach(child: &Child, limits: ProcessLimits) -> Option<Self> {
+            let guard = Self::new(limits)?;
+            guard.assign(child.as_raw_handle()).then_some(guard)
+        }
+
+        /// A kill-on-close job with `limits`, or `None` if Windows refused.
+        pub(super) fn new(limits: ProcessLimits) -> Option<Self> {
             // SAFETY: null security attributes and name create an unnamed job.
             let handle = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
             if handle.is_null() {
@@ -180,13 +206,13 @@ mod job {
             if configured == 0 {
                 return None;
             }
-            // SAFETY: `child.as_raw_handle()` is a valid process handle owned
-            // by `child` for the duration of this call.
-            let assigned = unsafe { AssignProcessToJobObject(guard.0, child.as_raw_handle()) };
-            if assigned == 0 {
-                return None;
-            }
             Some(guard)
+        }
+
+        /// Puts `process` (a live process handle) in the job.
+        pub(super) fn assign(&self, process: HANDLE) -> bool {
+            // SAFETY: both handles are valid for the duration of this call.
+            unsafe { AssignProcessToJobObject(self.0, process) != 0 }
         }
     }
 

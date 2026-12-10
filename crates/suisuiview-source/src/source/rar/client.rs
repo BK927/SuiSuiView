@@ -1,6 +1,8 @@
 //! One worker process and the requests to it.
 //!
-//! The worker runs in a Job Object that kills it with its handle, caps its
+//! The worker runs at Low integrity, so a parser compromised by a crafted
+//! archive cannot write the user's files or registry (it still reads books
+//! by path), and in a Job Object that kills it with its handle, caps its
 //! memory and lets it start nothing else. A reader thread turns its stdout
 //! into frames; requests wait for each frame with a timeout that only long
 //! silence trips, since the worker reports progress while it decodes. Any
@@ -8,12 +10,13 @@
 //! client; the stream starts a new one for the next request.
 
 use super::wire::{self, ArchiveInfo, EntryInfo, ErrorCode, Request, Response};
-use crate::plugin::transport::{
-    launch_contained, LaunchedPlugin, Launcher, PluginProcess, ProcessLimits,
-};
+#[cfg(not(windows))]
+use crate::plugin::transport::launch_contained;
+use crate::plugin::transport::{LaunchedPlugin, Launcher, PluginProcess, ProcessLimits};
 use crossbeam_channel::{bounded, Receiver, RecvTimeoutError};
 use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -38,21 +41,35 @@ pub(super) struct WorkerLauncher {
     pub program: PathBuf,
 }
 
+/// The worker's Job Object limits.
+const WORKER_LIMITS: ProcessLimits = ProcessLimits {
+    memory: Some(WORKER_MEMORY_LIMIT),
+    single_process: true,
+    fail_fast: true,
+};
+
 impl Launcher for WorkerLauncher {
+    /// On Windows the worker only ever starts at Low integrity: if Windows
+    /// refuses the lowered token, the open fails with that reason instead of
+    /// running the parser with the user's full rights.
+    #[cfg(windows)]
+    fn launch(&self) -> io::Result<LaunchedPlugin> {
+        crate::plugin::transport::launch_low_integrity(
+            &self.program,
+            &[],
+            self.program.parent(),
+            WORKER_LIMITS,
+        )
+    }
+
+    #[cfg(not(windows))]
     fn launch(&self) -> io::Result<LaunchedPlugin> {
         let mut command = Command::new(&self.program);
         command.stderr(Stdio::null());
         if let Some(dir) = self.program.parent() {
             command.current_dir(dir);
         }
-        launch_contained(
-            &mut command,
-            ProcessLimits {
-                memory: Some(WORKER_MEMORY_LIMIT),
-                single_process: true,
-                fail_fast: true,
-            },
-        )
+        launch_contained(&mut command, WORKER_LIMITS)
     }
 }
 

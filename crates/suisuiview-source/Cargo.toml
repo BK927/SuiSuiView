@@ -18,7 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 sevenz-rust2 = { workspace = true, optional = true }
 suisuiview-foundation.workspace = true
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_Packaging_Appx", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_Packaging_Appx", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
 zip.workspace = true
 
 [dev-dependencies]
