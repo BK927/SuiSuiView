@@ -32,10 +32,10 @@ APP_ID = 'SuiSuiView'
 MIN_WINDOWS = '10.0.17763.0'
 MAX_TESTED_WINDOWS = '10.0.26100.0'
 TEST_IDENTITY = ('BK927.SuiSuiView.Test', 'CN=SuiSuiView Test', 'BK927')
-# Generic ZIP stays unclaimed, as in the MSI: a manifest declaration cannot be
-# opt-in, and many ZIP files are not comics.
-UNCLAIMED_EXTENSIONS = {'.zip'}
-COMIC_EXTENSIONS = {'.cbz'}
+# Generic ZIP and RAR stay unclaimed, as in the MSI: a manifest declaration
+# cannot be opt-in, and many ZIP and RAR files are not comics.
+UNCLAIMED_EXTENSIONS = {'.zip', '.rar'}
+COMIC_EXTENSIONS = {'.cbz', '.cbr'}
 ASSETS = {
     'StoreLogo.png': (50, 50),
     'Square44x44Logo.png': (44, 44),
@@ -151,6 +151,10 @@ def verified_manifest(payload: Path) -> dict:
     exe_hash = hashlib.sha256((payload / 'suisuiview.exe').read_bytes()).hexdigest()
     if exe_hash != manifest['executable_sha256']:
         raise ValueError('MSIX executable differs from the tested executable')
+    # The RAR worker runs from the package folder beside suisuiview.exe.
+    worker = payload / manifest['archive_worker']
+    if hashlib.sha256(worker.read_bytes()).hexdigest() != manifest['archive_worker_sha256']:
+        raise ValueError('MSIX archive worker differs from the tested worker')
     return manifest
 
 

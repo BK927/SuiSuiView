@@ -146,7 +146,8 @@ def make_xml(payload: Path, manifest: dict, version: str, destination: Path, cle
     reg(r'Software\RegisteredApplications', APP_ID, CAPABILITIES)
     known = set(manifest['known_extensions'])
     defaults = set(manifest['default_extensions'])
-    if not defaults <= known or '.zip' in defaults or '.cbz' not in defaults:
+    # Generic archives (ZIP, RAR) stay opt-in; many of them are not comics.
+    if not defaults <= known or {'.zip', '.rar'} & defaults or '.cbz' not in defaults:
         raise ValueError('Unexpected verified file association defaults')
     node(product, 'Binary', Id='AssociationCleanup', SourceFile=str(cleanup_dll))
     node(product, 'CustomAction', Id='AddOwnedAssociationCleanup', BinaryKey='AssociationCleanup',
@@ -243,6 +244,14 @@ def build(payload: Path, associations: dict, version: str, output: Path, cleanup
     return product_code
 
 
+def verify_archive_worker(payload: Path, manifest: dict) -> None:
+    """The RAR worker beside suisuiview.exe must be the tested one."""
+    worker = payload / manifest['archive_worker']
+    if (Path(manifest['archive_worker']).name != manifest['archive_worker']
+            or hashlib.sha256(worker.read_bytes()).hexdigest() != manifest['archive_worker_sha256']):
+        raise ValueError('Archive worker differs from the tested worker')
+
+
 def verify_payload(payload: Path, extracted: Path) -> None:
     roots = list(extracted.rglob('suisuiview.exe'))
     if len(roots) != 1:
@@ -287,6 +296,7 @@ def main():
         exe_hash = hashlib.sha256((payload / 'suisuiview.exe').read_bytes()).hexdigest()
         if exe_hash != manifest['executable_sha256']:
             raise ValueError('MSI executable differs from tested executable')
+        verify_archive_worker(payload, manifest)
         associations = json.loads((payload / 'file-associations.json').read_text())
         cleanup = json.loads(args.cleanup_receipt.read_text(encoding='utf-8'))
         if cleanup['commit'] != manifest['commit'] or cleanup['sha256'] != hashlib.sha256(args.cleanup_dll.read_bytes()).hexdigest():

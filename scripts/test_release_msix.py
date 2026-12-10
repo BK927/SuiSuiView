@@ -19,6 +19,10 @@ class MsixPackaging(unittest.TestCase):
         groups = association_groups(['.PNG', '.jpg', '.cbz', '.zip'])
         self.assertEqual(groups, {'images': ['.jpg', '.png'], 'comics': ['.cbz']})
 
+    def test_generic_rar_stays_unclaimed_and_cbr_is_a_comic(self):
+        groups = association_groups(['.cbr', '.rar', '.cbz', '.png'])
+        self.assertEqual(groups, {'images': ['.png'], 'comics': ['.cbr', '.cbz']})
+
     def test_manifest_is_well_formed_full_trust_and_declares_the_file_types(self):
         root = ET.fromstring(manifest_xml(TEST_IDENTITY, '0.1.0', association_groups(['.png', '.cbz'])))
         identity = root.find(f'{FOUNDATION}Identity')
