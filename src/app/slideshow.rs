@@ -111,6 +111,7 @@ impl SuiSuiViewApp {
     fn slideshow_paused(&self, ctx: &egui::Context) -> bool {
         self.keyboard_layer() != KeyboardLayer::Viewer
             || self.catalog_open()
+            || self.print_dialog_open()
             || egui::Popup::is_any_open(ctx)
     }
 

@@ -497,6 +497,7 @@ Opening or closing a book resets only rotation and flips.
 - `Shift+Delete`: permanently delete after confirmation.
 - `Ctrl+Enter`: reveal the current file.
 - `Ctrl+E`: open the current page in an external editor.
+- `Ctrl+P`: print the page or spread on screen.
 - `Ctrl+C`: copy the current page image.
 - `Ctrl+Alt+C`: copy the visible spread image.
 - `Ctrl+Alt+Shift+C`: copy the page path.
@@ -517,6 +518,16 @@ default). A page inside an archive is first copied to `external-open` in the
 app's cache folder under a name made from the book, the page and the page's
 file name; copies older than a day are removed later, so save edits
 elsewhere.
+
+`Ctrl+P` (Print, also in the right-click menu) opens the Windows print dialog
+and prints what is on screen: the current page, or both pages of a two-page
+spread side by side in reading order. The page or spread is scaled to fit the
+printable area with its aspect ratio kept and centred; there is no layout
+editor. Where Windows shows the classic print dialog, its Current Page option
+prints only the current page of a spread. Pages print from the image file
+(with EXIF orientation as set), without the view's rotation, flips or
+adjustments and without color management, and the window keeps working while
+the job runs.
 
 ## Roadmap
 

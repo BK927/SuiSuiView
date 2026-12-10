@@ -58,6 +58,7 @@ impl SuiSuiViewApp {
         }
         self.drain_overview_events(ctx);
         self.poll_external_open();
+        self.poll_print_job();
         if self.loader_pending {
             ctx.request_repaint_after(Duration::from_millis(25));
         }

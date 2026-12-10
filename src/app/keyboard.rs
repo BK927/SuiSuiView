@@ -245,6 +245,7 @@ impl SuiSuiViewApp {
             AppCommand::Delete(mode) => self.delete_current_file(mode),
             AppCommand::OpenExplorer => self.open_current_in_file_manager(),
             AppCommand::OpenInExternalEditor => self.open_current_page_externally(),
+            AppCommand::Print => self.print_current_view(),
             AppCommand::CopyPageImage => self.copy_current_page_image(),
             AppCommand::CopyDisplayImage => self.copy_current_spread_image(),
             AppCommand::CopyPath => self.copy_current_path(),

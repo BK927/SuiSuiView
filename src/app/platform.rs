@@ -276,9 +276,13 @@ mod associations;
 #[cfg(target_os = "windows")]
 mod package;
 #[cfg(target_os = "windows")]
+mod print;
+#[cfg(target_os = "windows")]
 pub(in crate::app) use associations::{
     extensions_not_defaulted, open_windows_default_apps_for_suisuiview, register_file_associations,
     registered_file_extensions, unregister_file_associations,
 };
 #[cfg(target_os = "windows")]
 pub(in crate::app) use package::{is_packaged, packaged_app_user_model_id};
+#[cfg(target_os = "windows")]
+pub(in crate::app) use print::{main_window_handle, ComApartment, PrintImage, Printer};

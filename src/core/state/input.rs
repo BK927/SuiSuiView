@@ -60,6 +60,7 @@ pub enum CommandId {
     DeletePermanent,
     OpenExplorer,
     OpenInExternalEditor,
+    Print,
     CopyPageImage,
     CopyDisplayImage,
     CopyPath,
@@ -68,7 +69,7 @@ pub enum CommandId {
 }
 
 impl CommandId {
-    pub const ALL: [Self; 61] = [
+    pub const ALL: [Self; 62] = [
         Self::OpenFile,
         Self::OpenFolder,
         Self::CloseBook,
@@ -125,6 +126,7 @@ impl CommandId {
         Self::DeletePermanent,
         Self::OpenExplorer,
         Self::OpenInExternalEditor,
+        Self::Print,
         Self::CopyPageImage,
         Self::CopyDisplayImage,
         Self::CopyPath,
@@ -190,6 +192,7 @@ impl CommandId {
             Self::DeletePermanent => "완전 삭제",
             Self::OpenExplorer => "탐색기에서 보기",
             Self::OpenInExternalEditor => "외부 편집기로 열기",
+            Self::Print => "인쇄",
             Self::CopyPageImage => "현재 페이지 복사",
             Self::CopyDisplayImage => "현재 표시 복사",
             Self::CopyPath => "현재 경로 복사",
@@ -260,6 +263,7 @@ impl CommandId {
             Self::DeletePermanent => "label.command.delete_permanent",
             Self::OpenExplorer => "label.command.open_explorer",
             Self::OpenInExternalEditor => "label.command.external_editor",
+            Self::Print => "label.command.print",
             Self::CopyPageImage => "label.command.copy_page",
             Self::CopyDisplayImage => "label.command.copy_display",
             Self::CopyPath => "label.command.copy_path",
@@ -279,6 +283,7 @@ impl CommandId {
             | Self::OpenAbout
             | Self::OpenExplorer
             | Self::OpenInExternalEditor
+            | Self::Print
             | Self::CopyPath => "파일 / 앱",
             Self::ToggleFullscreen
             | Self::ToggleMaximized
@@ -345,6 +350,7 @@ impl CommandId {
             | Self::OpenAbout
             | Self::OpenExplorer
             | Self::OpenInExternalEditor
+            | Self::Print
             | Self::CopyPath => "label.command.group.file",
             Self::ToggleFullscreen
             | Self::ToggleMaximized
@@ -765,6 +771,7 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         (C::ToggleCurrentPageBookmark, KeyShortcut::new(K::B)),
         (C::ToggleBookmarkPopover, KeyShortcut::ctrl(K::B)),
         (C::ToggleAlwaysOnTop, KeyShortcut::ctrl(K::A)),
+        (C::Print, KeyShortcut::ctrl(K::P)),
         (C::OpenInExternalEditor, KeyShortcut::ctrl(K::E)),
         (C::ToggleSlideshow, KeyShortcut::new(K::P)),
         (C::ToggleOverview, KeyShortcut::new(K::T)),

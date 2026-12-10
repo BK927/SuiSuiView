@@ -384,6 +384,14 @@ impl SuiSuiViewApp {
             self.context_action(
                 ui,
                 ctx,
+                &i18n.text("context.print"),
+                "Ctrl+P",
+                AppCommand::Print,
+                has_book,
+            );
+            self.context_action(
+                ui,
+                ctx,
                 &i18n.text("context.delete_file"),
                 "Del",
                 AppCommand::Delete(DeleteMode::Recycle),

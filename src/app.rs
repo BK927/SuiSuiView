@@ -41,6 +41,7 @@ mod opening;
 mod overview;
 mod perf;
 mod platform;
+mod print;
 mod realtime_sr;
 mod refresh;
 mod runtime;
@@ -258,6 +259,8 @@ pub struct SuiSuiViewApp {
     slideshow: Option<slideshow::SlideshowClock>,
     /// The result of an "Open in external editor" still in progress.
     external_open: Option<Receiver<Result<(), String>>>,
+    /// The print dialog and job, while open; the slideshow waits for it.
+    print_job: Option<print::PrintJob>,
     gpu_effects_available: bool,
     gpu_target_format: Option<wgpu::TextureFormat>,
     /// Lazily compiled Glow draw-time kernel-upscale program, shared with the
@@ -413,6 +416,7 @@ impl SuiSuiViewApp {
             overview_worker: None,
             slideshow: None,
             external_open: None,
+            print_job: None,
             // Both stages start on Glow; the WGPU stage patches these in
             // `begin_handoff` once its render state is available.
             gpu_effects_available: false,
