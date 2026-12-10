@@ -13,6 +13,8 @@ pub(in crate::app) enum KeyboardLayer {
     EdgePrompt,
     BookmarkPopover,
     AuxiliaryWindow,
+    /// The thumbnail overview handles its own keys; Escape closes it.
+    Overview,
     Viewer,
 }
 
@@ -28,6 +30,13 @@ pub(super) enum KeyboardRoute {
 impl SuiSuiViewApp {
     pub(in crate::app) fn handle_keyboard(&mut self, ctx: &egui::Context) {
         let layer = self.keyboard_layer();
+        if layer == KeyboardLayer::Overview {
+            // Enter activates the grid's selection, so no focused button
+            // (Tab moves focus into the top bar) may take it as a click too.
+            if let Some(focused) = ctx.memory(|memory| memory.focused()) {
+                ctx.memory_mut(|memory| memory.surrender_focus(focused));
+            }
+        }
         // The shortcut editor owns Escape while recording a new binding.
         if layer == KeyboardLayer::AuxiliaryWindow && self.settings_is_capturing_keyboard() {
             return;
@@ -67,6 +76,7 @@ impl SuiSuiViewApp {
                         self.shortcut_conflict = None;
                     }
                 }
+                KeyboardLayer::Overview => self.close_overview(),
                 KeyboardLayer::FileDeleteConfirmation | KeyboardLayer::Viewer => unreachable!(),
             },
             KeyboardRoute::PassToBookmarkPopover | KeyboardRoute::PassToViewer => {
@@ -109,6 +119,8 @@ impl SuiSuiViewApp {
         );
         if layer == KeyboardLayer::Viewer && (self.settings_open || self.about_open) {
             KeyboardLayer::AuxiliaryWindow
+        } else if layer == KeyboardLayer::Viewer && self.session.overview.is_open() {
+            KeyboardLayer::Overview
         } else {
             layer
         }
@@ -198,6 +210,7 @@ impl SuiSuiViewApp {
                 };
                 self.set_view_mode(mode);
             }
+            AppCommand::ToggleOverview => self.toggle_overview(),
             AppCommand::Zoom(factor) => self.adjust_zoom(factor),
             AppCommand::ZoomFine(delta) => self.adjust_zoom_by_delta(delta),
             AppCommand::RotateClockwise => self.update_effects(|effects| {
@@ -335,6 +348,15 @@ pub(super) fn keyboard_route_for(
                 KeyboardRoute::Block
             } else {
                 KeyboardRoute::PassToViewer
+            }
+        }
+        // Arrows, Enter and Tab move in the grid, so no viewer shortcut may
+        // turn pages behind it; the overview reads its keys itself.
+        KeyboardLayer::Overview => {
+            if escape_pressed {
+                KeyboardRoute::DismissOverlay
+            } else {
+                KeyboardRoute::DelegateToOverlay
             }
         }
         KeyboardLayer::Viewer => KeyboardRoute::PassToViewer,
@@ -498,6 +520,22 @@ mod tests {
             keyboard_route_for(KeyboardLayer::FastStartFailure, false, false, false),
             KeyboardRoute::Block
         );
+    }
+
+    #[test]
+    fn overview_keeps_viewer_shortcuts_away_and_closes_on_escape() {
+        for focused in [false, true] {
+            assert_eq!(
+                keyboard_route_for(KeyboardLayer::Overview, true, false, focused),
+                KeyboardRoute::DismissOverlay
+            );
+            for enter in [false, true] {
+                assert_eq!(
+                    keyboard_route_for(KeyboardLayer::Overview, false, enter, focused),
+                    KeyboardRoute::DelegateToOverlay
+                );
+            }
+        }
     }
 
     #[test]

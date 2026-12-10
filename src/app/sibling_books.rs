@@ -68,6 +68,20 @@ pub(in crate::app) fn sibling_book_path(current: &Path, direction: isize) -> Opt
     }
 }
 
+/// Every book in the folder of `current`, in the order `[` and `]` walk them,
+/// and where `current` sits among them. Blocks on the filesystem; called only
+/// from the overview's thread. Remote plugin books have no folder here.
+pub(in crate::app) fn sibling_book_list(
+    current: &Path,
+) -> Option<(Arc<Vec<PathBuf>>, Option<usize>)> {
+    if crate::core::plugin::locator::is_virtual_book_path(current) {
+        return None;
+    }
+    let entries = sibling_book_entries(current)?;
+    let index = sibling_book_current_index(&entries, current);
+    Some((entries, index))
+}
+
 #[cfg(test)]
 pub(in crate::app) fn adjacent_sibling_book_paths(
     current: &Path,
@@ -274,9 +288,29 @@ pub(in crate::app) fn same_path(left: &Path, right: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::sibling_book_path;
+    use super::{invalidate_sibling_book_cache, sibling_book_list, sibling_book_path};
     use std::fs;
     use std::path::PathBuf;
+
+    #[test]
+    fn book_list_is_in_natural_order_and_finds_the_current_book() {
+        let dir = temp_test_dir("sibling-list");
+        for name in ["book-10.cbz", "book-2.cbz", "book-1.cbz", "cover.jpg"] {
+            fs::write(dir.join(name), b"").unwrap();
+        }
+        fs::create_dir(dir.join("book-3")).unwrap();
+        invalidate_sibling_book_cache();
+
+        let (books, current) = sibling_book_list(&dir.join("book-2.cbz")).unwrap();
+
+        let names: Vec<_> = books
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["book-1.cbz", "book-2.cbz", "book-3", "book-10.cbz"]);
+        assert_eq!(current, Some(1));
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn deleted_current_in_middle_resolves_both_neighbors() {

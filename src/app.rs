@@ -37,6 +37,7 @@ mod keyboard;
 pub(crate) mod monitor_color;
 mod navigation;
 mod opening;
+mod overview;
 mod perf;
 mod platform;
 mod realtime_sr;
@@ -248,6 +249,9 @@ pub struct SuiSuiViewApp {
     /// accumulator: no book switch has ever reset it.
     strip_last_scroll_dir: NavigationDirection,
     bookmark_thumbnails: Option<BookmarkThumbnails>,
+    /// The thumbnail overview's decode thread, started on first use. The
+    /// overview's grid and thumbnails are per book, in the session.
+    overview_worker: Option<overview::OverviewWorker>,
     gpu_effects_available: bool,
     gpu_target_format: Option<wgpu::TextureFormat>,
     /// Lazily compiled Glow draw-time kernel-upscale program, shared with the
@@ -400,6 +404,7 @@ impl SuiSuiViewApp {
             strip_dim_scan: None,
             strip_last_scroll_dir: NavigationDirection::Forward,
             bookmark_thumbnails: None,
+            overview_worker: None,
             // Both stages start on Glow; the WGPU stage patches these in
             // `begin_handoff` once its render state is available.
             gpu_effects_available: false,

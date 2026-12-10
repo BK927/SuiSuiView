@@ -15,6 +15,7 @@
 //! branch on `source`, and the empty session still carries the display target
 //! the next open plans its first-page seed for.
 
+use super::overview::OverviewSession;
 use super::upscale_probe::PageProbeResult;
 use super::{
     CurrentViewState, EdgePrompt, OpenOrigin, PageCacheKey, PageMetrics, PendingDeleteDialog,
@@ -130,6 +131,9 @@ pub(in crate::app) struct ReaderSession {
     /// A confirmation is bound to the source that produced its delete plan.
     pub(in crate::app) pending_delete_dialog: Option<PendingDeleteDialog>,
     pub(in crate::app) refresh_inflight: Option<RefreshTicket>,
+
+    /// The thumbnail overview of this book: its grid state and thumbnails.
+    pub(in crate::app) overview: OverviewSession,
 }
 
 impl ReaderSession {
@@ -181,6 +185,7 @@ impl ReaderSession {
             edge_prompt: None,
             pending_delete_dialog: None,
             refresh_inflight: None,
+            overview: OverviewSession::default(),
         }
     }
 

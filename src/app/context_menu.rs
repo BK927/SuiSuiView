@@ -79,6 +79,14 @@ impl SuiSuiViewApp {
             );
 
             ui.separator();
+            self.context_action(
+                ui,
+                ctx,
+                &i18n.text("context.overview"),
+                "T",
+                AppCommand::ToggleOverview,
+                has_book,
+            );
             ui.menu_button(i18n.text("context.image_move"), |ui| {
                 self.context_action(
                     ui,

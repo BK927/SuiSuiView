@@ -56,6 +56,7 @@ impl SuiSuiViewApp {
         if let Some(thumbnails) = self.bookmark_thumbnails.as_mut() {
             thumbnails.drain(ctx);
         }
+        self.drain_overview_events(ctx);
         if self.loader_pending {
             ctx.request_repaint_after(Duration::from_millis(25));
         }
@@ -108,7 +109,13 @@ impl SuiSuiViewApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
-                self.show_viewer(ui, ctx);
+                // The overview replaces the viewer, which is not painted
+                // while it is open.
+                if self.session.overview.is_open() {
+                    self.show_overview(ui, ctx);
+                } else {
+                    self.show_viewer(ui, ctx);
+                }
                 self.paint_refine_frame_finish(ui.painter(), ui.max_rect());
             });
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]

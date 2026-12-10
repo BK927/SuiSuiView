@@ -210,6 +210,7 @@ in Settings (`F5`) > Rendering and restart the app.
 - `8`: fit width.
 - `7`: two-page left-to-right.
 - `6`: two-page right-to-left.
+- `T`: thumbnail overview (see below).
 - `F5`: settings.
 - `F1`: app information and third-party open-source notices.
 
@@ -218,6 +219,16 @@ delete, copy, and window actions.
 
 When `[` or `]` opens a neighboring book, the current view mode carries over if
 that book does not already have a saved reading position.
+
+`T` (rebindable in Settings > Keyboard, also in the right-click menu) replaces
+the viewer with a grid of the current book's page thumbnails. Arrow keys,
+`PgUp`/`PgDn` and `Home`/`End` move the selection, `Enter` or a click jumps to
+that page, and `Esc` or `T` closes the grid. Right-to-left books fill each row
+from the right. `Tab` or the second tab shows the books in the same folder,
+in the order `[` and `]` use, with their covers; opening one works like `]`.
+Thumbnails are decoded in the background at a small size, only for the part
+of the grid on screen, and kept in memory only (up to about 64 MB per book);
+nothing is written to disk.
 
 ## Supported Files
 

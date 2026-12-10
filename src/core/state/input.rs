@@ -37,6 +37,7 @@ pub enum CommandId {
     SetDoubleRightToLeft,
     ToggleDouble,
     ToggleVerticalStrip,
+    ToggleOverview,
     ZoomIn,
     ZoomOut,
     ZoomFineIn,
@@ -65,7 +66,7 @@ pub enum CommandId {
 }
 
 impl CommandId {
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 59] = [
         Self::OpenFile,
         Self::OpenFolder,
         Self::CloseBook,
@@ -99,6 +100,7 @@ impl CommandId {
         Self::SetDoubleRightToLeft,
         Self::ToggleDouble,
         Self::ToggleVerticalStrip,
+        Self::ToggleOverview,
         Self::ZoomIn,
         Self::ZoomOut,
         Self::ZoomFineIn,
@@ -161,6 +163,7 @@ impl CommandId {
             Self::SetDoubleRightToLeft => "2장 보기 R -> L",
             Self::ToggleDouble => "1장/2장 전환",
             Self::ToggleVerticalStrip => "세로 스크롤 전환",
+            Self::ToggleOverview => "썸네일 보기",
             Self::ZoomIn => "확대",
             Self::ZoomOut => "축소",
             Self::ZoomFineIn => "미세 확대",
@@ -228,6 +231,7 @@ impl CommandId {
             Self::SetDoubleRightToLeft => "label.command.double_rtl",
             Self::ToggleDouble => "label.command.toggle_double",
             Self::ToggleVerticalStrip => "label.command.toggle_vertical_strip",
+            Self::ToggleOverview => "label.command.overview",
             Self::ZoomIn => "label.command.zoom_in",
             Self::ZoomOut => "label.command.zoom_out",
             Self::ZoomFineIn => "label.command.zoom_fine_in",
@@ -293,6 +297,7 @@ impl CommandId {
             | Self::SetDoubleRightToLeft
             | Self::ToggleDouble
             | Self::ToggleVerticalStrip
+            | Self::ToggleOverview
             | Self::ZoomIn
             | Self::ZoomOut
             | Self::ZoomFineIn
@@ -356,6 +361,7 @@ impl CommandId {
             | Self::SetDoubleRightToLeft
             | Self::ToggleDouble
             | Self::ToggleVerticalStrip
+            | Self::ToggleOverview
             | Self::ZoomIn
             | Self::ZoomOut
             | Self::ZoomFineIn
@@ -747,6 +753,7 @@ pub fn default_key_bindings() -> Vec<KeyBinding> {
         (C::ToggleCurrentPageBookmark, KeyShortcut::new(K::B)),
         (C::ToggleBookmarkPopover, KeyShortcut::ctrl(K::B)),
         (C::ToggleAlwaysOnTop, KeyShortcut::ctrl(K::A)),
+        (C::ToggleOverview, KeyShortcut::new(K::T)),
     ];
     pairs
         .iter()
