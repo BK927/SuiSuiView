@@ -8,8 +8,13 @@
 //! Nothing here holds a `RefCell` borrow across a Win32 call; each handler
 //! reads Win32 state first and then updates the collector in one short borrow.
 
-use super::input::{self, HeldModifiers, ImeEvents, VirtualKeyKind, WinitIme};
+mod ime;
+mod keyboard;
+
+use super::input::{self, ImeEvents, VirtualKeyKind, WinitIme};
 use super::placement::{self, CreateGeometry, StartupPlan};
+use ime::{set_ime_context, ImeContext};
+use keyboard::{current_layout, held_modifiers, layout_has_alt_graph, layout_text};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -31,17 +36,13 @@ use windows_sys::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI,
 };
 use windows_sys::Win32::UI::Input::Ime::{
-    ImmAssociateContextEx, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext,
     ImmSetCandidateWindow, ImmSetCompositionWindow, CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT,
-    COMPOSITIONFORM, GCS_COMPATTR, GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, IACE_CHILDREN,
-    IACE_DEFAULT, ISC_SHOWUICOMPOSITIONWINDOW,
+    COMPOSITIONFORM, GCS_COMPATTR, GCS_COMPSTR, GCS_RESULTSTR, ISC_SHOWUICOMPOSITIONWINDOW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, GetKeyboardLayout, GetKeyboardState, MapVirtualKeyExW, ReleaseCapture, SendInput,
-    SetCapture, ToUnicodeEx, TrackMouseEvent, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MAPVK_VK_TO_VSC_EX, TME_LEAVE,
-    TRACKMOUSEEVENT, VK_CONTROL, VK_DIVIDE, VK_F4, VK_LCONTROL, VK_LMENU, VK_MENU, VK_RCONTROL,
-    VK_RMENU, VK_SHIFT,
+    MapVirtualKeyExW, ReleaseCapture, SendInput, SetCapture, TrackMouseEvent, INPUT, INPUT_0,
+    INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
+    MAPVK_VK_TO_VSC_EX, TME_LEAVE, TRACKMOUSEEVENT, VK_F4, VK_LMENU, VK_MENU,
 };
 use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -51,11 +52,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPlacement,
     SetWindowPos, SetWindowTextW, ShowWindow, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
     GWLP_USERDATA, GWL_STYLE, HCURSOR, HICON, HTCAPTION, HTCLIENT, HWND_NOTOPMOST, HWND_TOP,
-    HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, MINMAXINFO, MNC_CLOSE, SIZE_MINIMIZED,
-    SM_IMMENABLED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
-    SW_SHOWNORMAL, WINDOWPLACEMENT, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DEADCHAR,
-    WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_EXITMENULOOP,
+    HWND_TOPMOST, ICON_SMALL, IDC_ARROW, MINMAXINFO, MNC_CLOSE, SIZE_MINIMIZED, SM_IMMENABLED,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNORMAL,
+    WINDOWPLACEMENT, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DEADCHAR, WM_DESTROY,
+    WM_DPICHANGED, WM_DROPFILES, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_EXITMENULOOP,
     WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUCHAR, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
@@ -1041,12 +1042,11 @@ impl Window {
         shared.size_changed.set(false);
 
         apply_dark_title_bar(hwnd);
+        // winit's `set_window_icon` sets only the small icon; the taskbar and
+        // Alt+Tab keep the executable's multi-size resource icon.
         let icon = create_icon(icon);
         if !icon.is_null() {
-            unsafe {
-                SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, icon as LPARAM);
-                SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, icon as LPARAM);
-            }
+            unsafe { SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, icon as LPARAM) };
         }
         // IME stays off until egui asks for text input (winit's default).
         set_ime_context(hwnd, false);
@@ -1524,14 +1524,6 @@ fn create_icon(icon: &egui::IconData) -> HICON {
     }
 }
 
-fn set_ime_context(hwnd: HWND, allowed: bool) {
-    if unsafe { GetSystemMetrics(SM_IMMENABLED) } == 0 {
-        return;
-    }
-    let flags = if allowed { IACE_DEFAULT } else { IACE_CHILDREN };
-    unsafe { ImmAssociateContextEx(hwnd, std::ptr::null_mut(), flags) };
-}
-
 fn force_window_active(hwnd: HWND) {
     let alt_scancode =
         unsafe { MapVirtualKeyExW(u32::from(VK_MENU), MAPVK_VK_TO_VSC, std::ptr::null_mut()) };
@@ -1559,165 +1551,6 @@ fn force_window_active(hwnd: HWND) {
         );
         SetForegroundWindow(hwnd);
     }
-}
-
-struct ImeContext {
-    hwnd: HWND,
-    himc: windows_sys::Win32::UI::Input::Ime::HIMC,
-}
-
-impl ImeContext {
-    fn current(hwnd: HWND) -> Self {
-        Self {
-            hwnd,
-            himc: unsafe { ImmGetContext(hwnd) },
-        }
-    }
-
-    fn data(&self, kind: u32) -> Option<Vec<u8>> {
-        let size = unsafe { ImmGetCompositionStringW(self.himc, kind, std::ptr::null_mut(), 0) };
-        if size < 0 {
-            return None;
-        }
-        if size == 0 {
-            return Some(Vec::new());
-        }
-        let mut buffer = vec![0u8; size as usize];
-        let written = unsafe {
-            ImmGetCompositionStringW(
-                self.himc,
-                kind,
-                buffer.as_mut_ptr() as *mut c_void,
-                size as u32,
-            )
-        };
-        if written < 0 {
-            return None;
-        }
-        buffer.truncate(written as usize);
-        Some(buffer)
-    }
-
-    fn string(&self, kind: u32) -> Option<String> {
-        let bytes = self.data(kind)?;
-        let units: Vec<u16> = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u16::from_le_bytes(*pair))
-            .collect();
-        String::from_utf16(&units).ok()
-    }
-
-    fn caret(&self) -> Option<usize> {
-        let caret =
-            unsafe { ImmGetCompositionStringW(self.himc, GCS_CURSORPOS, std::ptr::null_mut(), 0) };
-        usize::try_from(caret).ok()
-    }
-}
-
-impl Drop for ImeContext {
-    fn drop(&mut self) {
-        unsafe { ImmReleaseContext(self.hwnd, self.himc) };
-    }
-}
-
-fn key_is_down(vk: u16) -> bool {
-    unsafe { GetKeyState(i32::from(vk)) < 0 }
-}
-
-fn held_modifiers() -> HeldModifiers {
-    HeldModifiers {
-        shift: key_is_down(VK_SHIFT),
-        control: key_is_down(VK_CONTROL),
-        alt: key_is_down(VK_MENU),
-        right_alt: key_is_down(VK_RMENU),
-    }
-}
-
-fn current_layout() -> HKL {
-    unsafe { GetKeyboardLayout(0) }
-}
-
-/// The text a character key produces with the held modifiers minus Ctrl
-/// (winit's logical key). Leaves the keyboard's dead-key state alone.
-fn layout_text(vk: u16, scancode: u32, held: HeldModifiers, layout: HKL) -> Option<String> {
-    let mut state = [0u8; 256];
-    if unsafe { GetKeyboardState(state.as_mut_ptr()) } == 0 {
-        return None;
-    }
-    if input::layout_state_drops_control(held) {
-        for vk in [VK_CONTROL, VK_LCONTROL, VK_RCONTROL] {
-            state[usize::from(vk)] = 0;
-        }
-    }
-    let text = to_unicode(vk, scancode, &state, layout);
-    if text.is_none() && vk == VK_DIVIDE && !held.control && !held.alt {
-        // winit: ToUnicodeEx fails for numpad divide.
-        return Some("/".to_owned());
-    }
-    text
-}
-
-fn to_unicode(vk: u16, scancode: u32, state: &[u8; 256], layout: HKL) -> Option<String> {
-    /// Windows 10 1607+: do not change the keyboard (dead-key) state.
-    const NO_STATE_CHANGE: u32 = 0x4;
-    let mut buffer = [0u16; 8];
-    let len = unsafe {
-        ToUnicodeEx(
-            u32::from(vk),
-            scancode & 0xFF,
-            state.as_ptr(),
-            buffer.as_mut_ptr(),
-            buffer.len() as i32,
-            NO_STATE_CHANGE,
-            layout,
-        )
-    };
-    if len <= 0 {
-        return None;
-    }
-    String::from_utf16(&buffer[..len as usize]).ok()
-}
-
-thread_local! {
-    static ALT_GRAPH_LAYOUTS: RefCell<Vec<(isize, bool)>> = const { RefCell::new(Vec::new()) };
-}
-
-/// winit's AltGr test: some key types a different character with Ctrl+Alt
-/// than with no modifier. Cached per keyboard layout.
-fn layout_has_alt_graph(layout: HKL) -> bool {
-    let id = layout as isize;
-    if let Some(known) = ALT_GRAPH_LAYOUTS.with(|cache| {
-        cache
-            .borrow()
-            .iter()
-            .find(|(cached, _)| *cached == id)
-            .map(|(_, has)| *has)
-    }) {
-        return known;
-    }
-    let plain = [0u8; 256];
-    let mut ctrl_alt = [0u8; 256];
-    for vk in [VK_CONTROL, VK_LCONTROL, VK_MENU, VK_LMENU] {
-        ctrl_alt[usize::from(vk)] = 0x80;
-    }
-    let has = (0x30u16..=0x5A).chain(0xBA..=0xE2).any(|vk| {
-        let scancode = unsafe { MapVirtualKeyExW(u32::from(vk), MAPVK_VK_TO_VSC, layout) };
-        if scancode == 0 {
-            return false;
-        }
-        match (
-            to_unicode(vk, scancode, &plain, layout),
-            to_unicode(vk, scancode, &ctrl_alt, layout),
-        ) {
-            (Some(plain), Some(alt)) => alt != plain && alt.chars().all(input::is_printable_char),
-            (None, Some(alt)) => alt.chars().all(input::is_printable_char),
-            _ => false,
-        }
-    });
-    ALT_GRAPH_LAYOUTS.with(|cache| cache.borrow_mut().push((id, has)));
-    has
 }
 
 fn clipboard_text() -> Option<String> {

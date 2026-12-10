@@ -5,7 +5,7 @@
 
 use super::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SetKeyboardState, VK_DELETE, VK_NEXT, VK_SHIFT,
+    GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_DELETE, VK_LCONTROL, VK_NEXT, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, WM_KILLFOCUS};
 
