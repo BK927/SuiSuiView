@@ -1,19 +1,14 @@
-use crate::core::effects::ViewEffects;
-use crate::core::source::{BookSource, SharedSource};
+use crate::core::source::BookSource;
 use crate::core::state::{
     AppSettings, BookRecordInput, FastStartFailureNotice, FitMode, ReadingDirection, StateStore,
     WgpuUpscaleMethod,
 };
-use crate::core::worker::{
-    NavigationDirection, PageError, PageWorker, PreparedPage, DEFAULT_TARGET_LONG_EDGE,
-};
+use crate::core::worker::{NavigationDirection, PageWorker, DEFAULT_TARGET_LONG_EDGE};
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use debug_compare::{DebugCompareState, DebugCompareWorker};
 use egui::{self, Pos2, Rect, Vec2};
 use image_info::ImageInfoState;
-use lru::LruCache;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
@@ -49,6 +44,7 @@ mod realtime_sr;
 mod refresh;
 mod runtime;
 mod scaler_catalog;
+mod session;
 mod settings;
 mod settings_input;
 mod settings_performance;
@@ -67,7 +63,7 @@ pub(crate) mod winit_host;
 mod worker_events;
 
 #[cfg(test)]
-use crate::core::effects::{apply_effects_to_image, transformed_page_size};
+use crate::core::effects::{apply_effects_to_image, transformed_page_size, ViewEffects};
 #[cfg(test)]
 use crate::core::worker::preview_prefetch_indices;
 pub(in crate::app) use adjacent_seed::{AdjacentSeedCache, AdjacentSeedEvent, SeededPreparedPage};
@@ -197,7 +193,6 @@ pub struct SuiSuiViewApp {
     about_section: about::AboutSection,
     image_info: ImageInfoState,
     worker: PageWorker,
-    deferred_worker_events: VecDeque<crate::core::worker::PendingWorkerEvent>,
     loader_tx: Sender<LoaderEvent>,
     loader_rx: Receiver<LoaderEvent>,
     loader_pending: bool,
@@ -212,15 +207,10 @@ pub struct SuiSuiViewApp {
     pending_adjacent_seed_prefetch_at: Option<Instant>,
     ipc_listener: Option<crate::single_instance::IpcListener>,
     loader_generation: u64,
-    source: Option<SharedSource>,
-    book_id: Option<String>,
-    open_origin: Option<OpenOrigin>,
-    opened_path: Option<PathBuf>,
-    current_page: usize,
+    session: session::ReaderSession,
     view_mode: ViewMode,
     reading_direction: ReadingDirection,
     fit_mode: FitMode,
-    manual_zoom: f32,
     /// When the last interactive zoom change happened, used to route WGSL
     /// downscaling through the cheap cached hardware-mipmap path while a zoom
     /// gesture is still in motion. Transient; never persisted.
@@ -231,29 +221,10 @@ pub struct SuiSuiViewApp {
     wheel_gesture_accum: f32,
     /// When the accumulator last saw input; a stale partial notch is dropped.
     wheel_gesture_last: Option<Instant>,
-    effects: ViewEffects,
     adjustments: adjustments::AdjustmentWindow,
-    target_long_edge: u32,
-    current_view_state: Option<CurrentViewState>,
     last_viewer_size_points: Option<Vec2>,
-    pan: Vec2,
-    decoded_pages: LruCache<PageCacheKey, Arc<PreparedPage>>,
-    decoded_bytes: usize,
-    page_metrics: HashMap<crate::core::source::PageId, PageMetrics>,
-    /// Bumped whenever known page dimensions change (page_metrics or
-    /// strip_dim_hints writes/clears); keys the strip's median-dims cache so the
-    /// per-frame median is recomputed only when it can differ.
-    strip_dims_revision: u64,
-    /// `(revision, median)` memo for `strip_source_median_dims`; a Cell so the
-    /// read-only accessor can refresh it without threading `&mut` through every
-    /// caller. Recomputed only when `strip_dims_revision` moves.
-    strip_median_cache: std::cell::Cell<Option<(u64, Option<[u32; 2]>)>>,
-    /// Kept untranslated so the placeholder follows a UI language change.
-    page_errors: HashMap<PageCacheKey, PageError>,
-    textures: LruCache<TextureCacheKey, TextureEntry>,
     debug_compare: DebugCompareState,
     debug_compare_worker: Option<DebugCompareWorker>,
-    debug_compare_inflight: HashSet<PageCacheKey>,
     upscale_probe_worker: Option<upscale_probe::UpscaleProbeWorker>,
     upscale_probe_generation: u64,
     probe_page_results: Vec<upscale_probe::PageProbeResult>,
@@ -299,11 +270,6 @@ pub struct SuiSuiViewApp {
     /// paint callbacks. Inert (and never compiled) unless Glow is the runtime
     /// renderer and a kernel filter is routed; latches `failed` on broken drivers.
     glow_scale: Arc<Mutex<GlowScaleState>>,
-    last_nav_direction: NavigationDirection,
-    /// Which index the Smart two-page pairing grid starts on (0 or 1). A book
-    /// whose cover is a single page needs 1, so its interior spreads pair up the
-    /// way they were drawn. `ForceMovePages` sets it; persisted per book.
-    smart_spread_phase: u8,
     transition: Option<Transition>,
     pending_page_turn: Option<PendingPageTurn>,
     queued_page_turns: Option<QueuedPageTurns>,
@@ -318,7 +284,6 @@ pub struct SuiSuiViewApp {
     sibling_book_visual_hold_until: Option<Instant>,
     source_task: background_job::BackgroundJob<opening::SourceTaskOutput>,
     source_task_failure_action: opening::OpenFailureAction,
-    view_target_settle: ViewTargetSettle,
     pending_original_inspection_cache_cleanup_at: Option<Instant>,
     pending_gpu_original_inspection_cleanup: bool,
     fullscreen: bool,
@@ -420,7 +385,6 @@ impl SuiSuiViewApp {
             about_section: about::AboutSection::default(),
             image_info: ImageInfoState::new(),
             worker: PageWorker::new(egui_ctx.clone()),
-            deferred_worker_events: VecDeque::new(),
             loader_tx,
             loader_rx,
             loader_pending,
@@ -435,34 +399,17 @@ impl SuiSuiViewApp {
             pending_adjacent_seed_prefetch_at: None,
             ipc_listener,
             loader_generation,
-            source: None,
-            book_id: None,
-            open_origin: None,
-            opened_path: None,
-            current_page: 0,
+            session: session::ReaderSession::closed(&settings, DEFAULT_TARGET_LONG_EDGE),
             view_mode: ViewMode::Single,
             reading_direction: ReadingDirection::default(),
             fit_mode: FitMode::default(),
-            manual_zoom: 1.0,
             last_zoom_motion: None,
             wheel_gesture_accum: 0.0,
             wheel_gesture_last: None,
-            effects: settings.view_adjustments.effects(Default::default()),
             adjustments: adjustments::AdjustmentWindow::default(),
-            target_long_edge: DEFAULT_TARGET_LONG_EDGE,
-            current_view_state: None,
             last_viewer_size_points: None,
-            pan: Vec2::ZERO,
-            decoded_pages: LruCache::new(NonZeroUsize::new(64).unwrap()),
-            decoded_bytes: 0,
-            page_metrics: HashMap::new(),
-            strip_dims_revision: 0,
-            strip_median_cache: std::cell::Cell::new(None),
-            page_errors: HashMap::new(),
-            textures: LruCache::new(NonZeroUsize::new(12).unwrap()),
             debug_compare: DebugCompareState::default(),
             debug_compare_worker: None,
-            debug_compare_inflight: HashSet::new(),
             upscale_probe_worker: None,
             upscale_probe_generation: 0,
             probe_page_results: Vec::new(),
@@ -487,8 +434,6 @@ impl SuiSuiViewApp {
             gpu_effects_available: false,
             gpu_target_format: None,
             glow_scale: Arc::new(Mutex::new(GlowScaleState::new())),
-            last_nav_direction: NavigationDirection::Forward,
-            smart_spread_phase: 0,
             transition: None,
             pending_page_turn: None,
             queued_page_turns: None,
@@ -500,7 +445,6 @@ impl SuiSuiViewApp {
             sibling_book_visual_hold_until: None,
             source_task: Default::default(),
             source_task_failure_action: opening::OpenFailureAction::KeepCurrent,
-            view_target_settle: ViewTargetSettle::default(),
             pending_original_inspection_cache_cleanup_at: None,
             pending_gpu_original_inspection_cleanup: false,
             fullscreen: false,
@@ -608,7 +552,7 @@ impl SuiSuiViewApp {
     /// auto-save-reading-position setting; explicit actions (adding a bookmark) call
     /// this directly so the book is always persisted regardless of that setting.
     fn write_current_book_record(&mut self) -> std::io::Result<()> {
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             return Ok(());
         };
         let path = self.current_bookmark_path(source.as_ref()).to_path_buf();
@@ -625,7 +569,7 @@ impl SuiSuiViewApp {
             manual_zoom: self.current_bookmark_manual_zoom(),
             view_mode: Some(self.view_mode.token()),
             strip_offset_frac,
-            smart_spread_phase: self.smart_spread_phase,
+            smart_spread_phase: self.session.smart_spread_phase,
         });
         if let Err(error) = result {
             self.pending_state_save_at = Some(Instant::now() + STATE_SAVE_DEBOUNCE);
@@ -641,7 +585,7 @@ impl SuiSuiViewApp {
     }
 
     fn persist_reading_position_deferred(&mut self) {
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             return;
         };
         if !self.settings.auto_save_reading_position {
@@ -661,7 +605,7 @@ impl SuiSuiViewApp {
             manual_zoom: self.current_bookmark_manual_zoom(),
             view_mode: Some(self.view_mode.token()),
             strip_offset_frac,
-            smart_spread_phase: self.smart_spread_phase,
+            smart_spread_phase: self.session.smart_spread_phase,
         });
         if changed {
             self.pending_state_save_at = Some(Instant::now() + STATE_SAVE_DEBOUNCE);
@@ -670,8 +614,9 @@ impl SuiSuiViewApp {
     }
 
     fn current_bookmark_path<'a>(&'a self, source: &'a dyn BookSource) -> &'a Path {
-        if self.open_origin == Some(OpenOrigin::SingleImage) {
+        if self.session.open_origin == Some(OpenOrigin::SingleImage) {
             return self
+                .session
                 .opened_path
                 .as_deref()
                 .unwrap_or_else(|| source.source_path());
@@ -687,7 +632,7 @@ impl SuiSuiViewApp {
         page: usize,
     ) -> Option<&'a str> {
         reading_position_page_name_for_open(
-            self.open_origin,
+            self.session.open_origin,
             self.settings.remember_archive_page_name,
             source,
             page,
@@ -708,13 +653,13 @@ impl SuiSuiViewApp {
             self.view_mode == ViewMode::VerticalStrip,
             self.strip_anchor.map(|anchor| anchor.offset_frac),
             anchor_index,
-            self.current_page,
+            self.session.current_page,
         )
     }
 
     fn current_bookmark_manual_zoom(&self) -> Option<f32> {
         (self.settings.remember_zoom_per_book && self.fit_mode == FitMode::Manual)
-            .then_some(self.manual_zoom)
+            .then_some(self.session.manual_zoom)
     }
 
     fn flush_deferred_state_save_if_due(&mut self) {
@@ -741,7 +686,7 @@ impl SuiSuiViewApp {
     }
 
     fn clear_debug_compare_requests(&mut self) {
-        self.debug_compare_inflight.clear();
+        self.session.debug_compare_inflight.clear();
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
@@ -768,7 +713,7 @@ impl SuiSuiViewApp {
     /// Note that the known page-dimension set changed (page_metrics or
     /// strip_dim_hints); invalidates the strip's cached median dims.
     pub(in crate::app) fn note_strip_dims_changed(&mut self) {
-        self.strip_dims_revision = self.strip_dims_revision.wrapping_add(1);
+        self.session.strip_dims_revision = self.session.strip_dims_revision.wrapping_add(1);
     }
 
     fn clear_local_book_state(&mut self, status: impl Into<String>) {
@@ -778,24 +723,24 @@ impl SuiSuiViewApp {
         self.refresh_inflight = None;
         self.bookmark_rows.clear();
         self.pending_bookmark_jump = None;
-        self.source = None;
-        self.book_id = None;
-        self.open_origin = None;
-        self.opened_path = None;
-        self.current_page = 0;
-        self.smart_spread_phase = 0;
-        self.pan = Vec2::ZERO;
-        self.manual_zoom = 1.0;
-        self.effects = self.settings.view_adjustments.effects(Default::default());
-        self.current_view_state = None;
+        self.session.source = None;
+        self.session.book_id = None;
+        self.session.open_origin = None;
+        self.session.opened_path = None;
+        self.session.current_page = 0;
+        self.session.smart_spread_phase = 0;
+        self.session.pan = Vec2::ZERO;
+        self.session.manual_zoom = 1.0;
+        self.session.effects = self.settings.view_adjustments.effects(Default::default());
+        self.session.current_view_state = None;
         self.edge_prompt = None;
         self.pending_delete_dialog = None;
-        self.deferred_worker_events.clear();
-        self.decoded_pages.clear();
-        self.decoded_bytes = 0;
-        self.page_metrics.clear();
+        self.session.deferred_worker_events.clear();
+        self.session.decoded_pages.clear();
+        self.session.decoded_bytes = 0;
+        self.session.page_metrics.clear();
         self.note_strip_dims_changed();
-        self.textures.clear();
+        self.session.textures.clear();
         self.clear_debug_compare_requests();
         self.clear_upscale_probe_state();
         self.clear_strip_dim_scan_state();
@@ -810,7 +755,7 @@ impl SuiSuiViewApp {
         if let Some(thumbnails) = self.bookmark_thumbnails.as_mut() {
             thumbnails.clear();
         }
-        self.page_errors.clear();
+        self.session.page_errors.clear();
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         {
             self.page_turn_started_at = None;
@@ -853,11 +798,11 @@ impl SuiSuiViewApp {
     }
 
     fn current_file_manager_target(&self) -> Option<PathBuf> {
-        let source = self.source.as_ref()?;
-        match self.open_origin? {
+        let source = self.session.source.as_ref()?;
+        match self.session.open_origin? {
             OpenOrigin::ZipCbz | OpenOrigin::PluginFile => Some(source.source_path().to_path_buf()),
             OpenOrigin::Folder | OpenOrigin::SingleImage => {
-                source.page_file_path(self.current_page)
+                source.page_file_path(self.session.current_page)
             }
             OpenOrigin::PluginRemote => None,
         }
@@ -865,8 +810,9 @@ impl SuiSuiViewApp {
 
     fn copy_current_path(&mut self) {
         let i18n = self.i18n();
-        let page = self.current_page;
+        let page = self.session.current_page;
         let Some(text) = self
+            .session
             .source
             .as_ref()
             .and_then(|source| source.page_display_path(page))
@@ -882,7 +828,9 @@ impl SuiSuiViewApp {
 
     fn copy_current_page_image(&mut self) {
         let i18n = self.i18n();
-        let Some(image) = self.effected_page_image(self.current_page, self.target_long_edge) else {
+        let Some(image) =
+            self.effected_page_image(self.session.current_page, self.session.target_long_edge)
+        else {
             self.notify(i18n.text("status.copy_page_not_ready"));
             return;
         };
@@ -895,7 +843,7 @@ impl SuiSuiViewApp {
     fn copy_current_spread_image(&mut self) {
         let i18n = self.i18n();
         let indices = self.spread_indices();
-        let Some(image) = self.compose_spread_image(&indices, self.target_long_edge) else {
+        let Some(image) = self.compose_spread_image(&indices, self.session.target_long_edge) else {
             self.notify(i18n.text("status.copy_display_not_ready"));
             return;
         };
@@ -910,7 +858,7 @@ impl SuiSuiViewApp {
         let Some(driver) = self.auto_page_turn_driver.as_mut() else {
             return;
         };
-        match driver.update(self.source.is_some(), Instant::now()) {
+        match driver.update(self.session.source.is_some(), Instant::now()) {
             perf::AutoPageTurnAction::Wait(delay) => ctx.request_repaint_after(delay),
             perf::AutoPageTurnAction::Turn => {
                 self.next_page();
@@ -944,7 +892,7 @@ impl Drop for SuiSuiViewApp {
         self.flush_deferred_state_save();
         perf::record_app_shutdown(
             shutdown_started,
-            self.source.is_some(),
+            self.session.source.is_some(),
             page_worker_stopped,
             debug_compare_stopped,
             thumbnails_stopped,
@@ -996,7 +944,7 @@ impl SuiSuiViewApp {
     }
 
     fn update_window_title(&mut self, ctx: &egui::Context) {
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             if self
                 .window_title
                 .as_ref()
@@ -1014,7 +962,7 @@ impl SuiSuiViewApp {
         };
 
         let title = source.title();
-        let page = self.current_page + 1;
+        let page = self.session.current_page + 1;
         let total_pages = source.page_count();
         if self
             .window_title

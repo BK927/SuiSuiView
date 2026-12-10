@@ -26,7 +26,7 @@ impl SuiSuiViewApp {
         let Some(prompt) = self.edge_prompt else {
             return;
         };
-        if self.source.is_none() {
+        if self.session.source.is_none() {
             self.edge_prompt = None;
             return;
         }

@@ -144,7 +144,7 @@ impl SuiSuiViewApp {
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         perf::record_ui_update(
             update_started,
-            self.source.is_some(),
+            self.session.source.is_some(),
             self.transition.is_some(),
         );
     }

@@ -166,7 +166,7 @@ impl SuiSuiViewApp {
             context.view_fallback,
             context.explicit_page,
         );
-        if followup_seed_matches_installed_page(seeded_page_index, self.current_page) {
+        if followup_seed_matches_installed_page(seeded_page_index, self.session.current_page) {
             self.insert_seeded_page_if_matching_target(seeded_followup_page);
         }
     }

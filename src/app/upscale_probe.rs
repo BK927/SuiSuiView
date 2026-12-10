@@ -394,7 +394,11 @@ impl SuiSuiViewApp {
         {
             return;
         }
-        let page_count = self.source.as_ref().map_or(0, |source| source.page_count());
+        let page_count = self
+            .session
+            .source
+            .as_ref()
+            .map_or(0, |source| source.page_count());
         if should_skip_cover_page(index, page_count, self.settings.prefetch_enabled) {
             return;
         }
@@ -431,7 +435,11 @@ impl SuiSuiViewApp {
         {
             return;
         }
-        let page_count = self.source.as_ref().map_or(0, |source| source.page_count());
+        let page_count = self
+            .session
+            .source
+            .as_ref()
+            .map_or(0, |source| source.page_count());
         let start = if should_skip_cover_page(index, page_count, self.settings.prefetch_enabled) {
             1
         } else {
@@ -446,7 +454,7 @@ impl SuiSuiViewApp {
             else {
                 continue;
             };
-            let Some(page) = self.decoded_pages.peek(&candidate_key).cloned() else {
+            let Some(page) = self.session.decoded_pages.peek(&candidate_key).cloned() else {
                 continue;
             };
             self.maybe_enqueue_upscale_probe(candidate_index, candidate_key, page);
@@ -494,7 +502,11 @@ impl SuiSuiViewApp {
     }
 
     fn maybe_finalize_upscale_decision(&mut self) {
-        let page_count = self.source.as_ref().map_or(0, |source| source.page_count());
+        let page_count = self
+            .session
+            .source
+            .as_ref()
+            .map_or(0, |source| source.page_count());
         let ready = self.probe_page_results.len() >= PROBE_PAGES
             || (!self.probe_page_results.is_empty() && page_count < PROBE_PAGES);
         if !ready {
@@ -527,6 +539,7 @@ impl SuiSuiViewApp {
         mean_fsr: f64,
     ) {
         let Some(book_id) = self
+            .session
             .source
             .as_ref()
             .map(|source| source.book_id().to_owned())
@@ -541,6 +554,7 @@ impl SuiSuiViewApp {
             version: UPSCALE_PROBE_VERSION,
         };
         let Some((title, total_pages)) = self
+            .session
             .source
             .as_ref()
             .map(|source| (source.title().to_owned(), source.page_count()))

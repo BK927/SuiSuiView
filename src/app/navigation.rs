@@ -87,7 +87,7 @@ impl SuiSuiViewApp {
     }
 
     fn page_turn_target(&self, direction: NavigationDirection) -> Option<usize> {
-        self.page_turn_target_from(self.current_page, direction)
+        self.page_turn_target_from(self.session.current_page, direction)
     }
 
     pub(in crate::app) fn page_turn_target_from(
@@ -95,7 +95,7 @@ impl SuiSuiViewApp {
         page: usize,
         direction: NavigationDirection,
     ) -> Option<usize> {
-        let source = self.source.as_ref()?;
+        let source = self.session.source.as_ref()?;
         let max_page = source.page_count().saturating_sub(1);
         let page = page.min(max_page);
         match direction {
@@ -128,37 +128,42 @@ impl SuiSuiViewApp {
     /// The other modes have no grid to fight, so they just move.
     pub(in crate::app) fn force_move_pages(&mut self, delta: isize) {
         if self.view_mode.is_smart() {
-            let Some(source) = self.source.as_ref() else {
+            let Some(source) = self.session.source.as_ref() else {
                 return;
             };
             let max_page = source.page_count().saturating_sub(1);
             let target = if delta.is_negative() {
-                self.current_page.saturating_sub(delta.unsigned_abs())
+                self.session
+                    .current_page
+                    .saturating_sub(delta.unsigned_abs())
             } else {
-                self.current_page.saturating_add(delta as usize)
+                self.session.current_page.saturating_add(delta as usize)
             };
             if target > max_page {
                 self.handle_edge_page(NavigationDirection::Forward);
                 return;
             }
-            if target == self.current_page {
+            if target == self.session.current_page {
                 return;
             }
-            self.smart_spread_phase = (target % 2) as u8;
+            self.session.smart_spread_phase = (target % 2) as u8;
             self.persist_reading_position();
         }
         self.move_pages(delta);
     }
 
     pub(in crate::app) fn move_pages(&mut self, delta: isize) {
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             return;
         };
         let max_page = source.page_count().saturating_sub(1);
         let target = if delta.is_negative() {
-            self.current_page.saturating_sub(delta.unsigned_abs())
+            self.session
+                .current_page
+                .saturating_sub(delta.unsigned_abs())
         } else {
-            self.current_page
+            self.session
+                .current_page
                 .saturating_add(delta as usize)
                 .min(max_page)
         };
@@ -167,7 +172,7 @@ impl SuiSuiViewApp {
         } else {
             NavigationDirection::Forward
         };
-        if target == self.current_page && delta != 0 {
+        if target == self.session.current_page && delta != 0 {
             self.handle_edge_page(direction);
             return;
         }
@@ -186,10 +191,10 @@ impl SuiSuiViewApp {
         target: usize,
         direction: NavigationDirection,
     ) -> Option<usize> {
-        if self.open_origin != Some(OpenOrigin::Folder) {
+        if self.session.open_origin != Some(OpenOrigin::Folder) {
             return Some(target);
         }
-        let source = self.source.as_ref()?;
+        let source = self.session.source.as_ref()?;
         skip_missing_target(
             target,
             direction,
@@ -216,7 +221,7 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn open_edge_prompt(&mut self, direction: NavigationDirection) {
-        if self.source.is_none() {
+        if self.session.source.is_none() {
             return;
         }
         if !should_open_edge_prompt(self.edge_prompt, direction) {
@@ -226,7 +231,7 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn edge_page_action_for_current_book(&self) -> EdgePageAction {
-        match self.open_origin {
+        match self.session.open_origin {
             Some(OpenOrigin::ZipCbz | OpenOrigin::PluginFile | OpenOrigin::PluginRemote) => {
                 self.settings.archive_edge_page_action
             }
@@ -238,7 +243,7 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn wrap_edge_page(&mut self, direction: NavigationDirection) {
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             return;
         };
         let target = match direction {
@@ -249,7 +254,7 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn random_page(&mut self, direction: NavigationDirection) {
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             return;
         };
         let page_count = source.page_count();
@@ -258,8 +263,10 @@ impl SuiSuiViewApp {
         }
         let offset = random_offset(page_count - 1);
         let target = match direction {
-            NavigationDirection::Forward => (self.current_page + offset) % page_count,
-            NavigationDirection::Backward => (self.current_page + page_count - offset) % page_count,
+            NavigationDirection::Forward => (self.session.current_page + offset) % page_count,
+            NavigationDirection::Backward => {
+                (self.session.current_page + page_count - offset) % page_count
+            }
         };
         self.set_page(target, direction);
     }
@@ -272,11 +279,11 @@ impl SuiSuiViewApp {
             self.strip_jump_to_page(target);
             return;
         }
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             return;
         };
         let target = target.min(source.page_count().saturating_sub(1));
-        if target == self.current_page {
+        if target == self.session.current_page {
             return;
         }
         if self.pending_page_turn.is_some() || self.page_turn_paint_hold {
@@ -289,16 +296,21 @@ impl SuiSuiViewApp {
         let turn_started = Instant::now();
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         let cache_state = self
-            .page_key_at(target, self.target_long_edge)
+            .page_key_at(target, self.session.target_long_edge)
             .map_or(perf::PageCacheState::Miss, |requested_key| {
                 self.page_turn_cache_state(requested_key)
             });
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
-        perf::record_page_turn_request(cache_state, target, self.target_long_edge);
+        perf::record_page_turn_request(cache_state, target, self.session.target_long_edge);
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         if cache_state.cached() {
             self.page_turn_started_at = None;
-            perf::record_page_turn_ready(turn_started, cache_state, target, self.target_long_edge);
+            perf::record_page_turn_ready(
+                turn_started,
+                cache_state,
+                target,
+                self.session.target_long_edge,
+            );
         } else {
             self.page_turn_started_at = Some((target, turn_started));
         }
@@ -315,7 +327,7 @@ impl SuiSuiViewApp {
 
     fn defer_page_turn(&mut self, target: usize, direction: NavigationDirection) {
         self.pending_page_turn = Some(super::PendingPageTurn { target, direction });
-        self.last_nav_direction = direction;
+        self.session.last_nav_direction = direction;
         self.request_pending_page_turn_work();
     }
 
@@ -409,11 +421,11 @@ impl SuiSuiViewApp {
     pub(in crate::app) fn refresh_worker_prefetch(&self) {
         if self.pending_page_turn.is_some() {
             self.request_pending_page_turn_work();
-        } else if self.source.is_some() {
+        } else if self.session.source.is_some() {
             self.worker.set_page(
                 self.worker_center_page(),
-                self.last_nav_direction,
-                self.target_long_edge,
+                self.session.last_nav_direction,
+                self.session.target_long_edge,
                 self.visible_page_count(),
                 self.worker_options(),
             );
@@ -425,9 +437,13 @@ impl SuiSuiViewApp {
             return;
         };
         self.worker.set_page(
-            worker_center_page_for_mode(pending.target, self.view_mode, self.smart_spread_phase),
+            worker_center_page_for_mode(
+                pending.target,
+                self.view_mode,
+                self.session.smart_spread_phase,
+            ),
             pending.direction,
-            self.target_long_edge,
+            self.session.target_long_edge,
             self.queued_worker_visible_page_count(),
             self.worker_options(),
         );
@@ -449,18 +465,19 @@ impl SuiSuiViewApp {
             return false;
         }
         indices.iter().all(|index| {
-            let Some(key) = self.page_key_at(*index, self.target_long_edge) else {
+            let Some(key) = self.page_key_at(*index, self.session.target_long_edge) else {
                 return false;
             };
-            self.page_errors.contains_key(&key) || self.final_quality_page_key(key).is_some()
+            self.session.page_errors.contains_key(&key)
+                || self.final_quality_page_key(key).is_some()
         })
     }
 
     fn commit_page_turn(&mut self, target: usize, direction: NavigationDirection) {
-        let previous_indices = self.spread_indices_for(self.current_page);
-        self.current_page = target;
-        self.last_nav_direction = direction;
-        self.pan = Vec2::ZERO;
+        let previous_indices = self.spread_indices_for(self.session.current_page);
+        self.session.current_page = target;
+        self.session.last_nav_direction = direction;
+        self.session.pan = Vec2::ZERO;
 
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         if self
@@ -476,7 +493,7 @@ impl SuiSuiViewApp {
                 started,
                 perf::PageCacheState::Miss,
                 target,
-                self.target_long_edge,
+                self.session.target_long_edge,
             );
         }
 
@@ -484,7 +501,7 @@ impl SuiSuiViewApp {
         if transition_style != PageTransitionStyle::None {
             self.transition = Some(Transition {
                 from_indices: previous_indices,
-                target_long_edge: self.target_long_edge,
+                target_long_edge: self.session.target_long_edge,
                 started_at: Instant::now(),
                 screen_sign: transition_screen_sign(self.reading_direction, direction),
                 style: transition_style,
@@ -496,7 +513,7 @@ impl SuiSuiViewApp {
         self.worker.set_page(
             self.worker_center_page(),
             direction,
-            self.target_long_edge,
+            self.session.target_long_edge,
             self.queued_worker_visible_page_count(),
             self.worker_options(),
         );
@@ -536,7 +553,8 @@ impl SuiSuiViewApp {
         let previous_intent = self.current_prepared_target_intent();
         self.clear_pending_page_turns();
         self.fit_mode = FitMode::Manual;
-        self.manual_zoom = (self.manual_zoom * factor).clamp(MIN_MANUAL_ZOOM, MAX_MANUAL_ZOOM);
+        self.session.manual_zoom =
+            (self.session.manual_zoom * factor).clamp(MIN_MANUAL_ZOOM, MAX_MANUAL_ZOOM);
         self.schedule_high_target_cleanup_if_leaving_target_intent(previous_intent);
         self.request_page_if_decode_or_target_intent_changed(previous_decode, previous_intent);
         // Wheel and pinch zoom arrive several times per frame; debounce the write.
@@ -549,7 +567,8 @@ impl SuiSuiViewApp {
         let previous_intent = self.current_prepared_target_intent();
         self.clear_pending_page_turns();
         self.fit_mode = FitMode::Manual;
-        self.manual_zoom = (self.manual_zoom + delta).clamp(MIN_MANUAL_ZOOM, MAX_MANUAL_ZOOM);
+        self.session.manual_zoom =
+            (self.session.manual_zoom + delta).clamp(MIN_MANUAL_ZOOM, MAX_MANUAL_ZOOM);
         self.schedule_high_target_cleanup_if_leaving_target_intent(previous_intent);
         self.request_page_if_decode_or_target_intent_changed(previous_decode, previous_intent);
         self.persist_reading_position_deferred();
@@ -564,7 +583,7 @@ impl SuiSuiViewApp {
         self.clear_pending_page_turns();
         self.fit_mode = mode;
         if mode == FitMode::Original {
-            self.manual_zoom = 1.0;
+            self.session.manual_zoom = 1.0;
         }
         self.schedule_high_target_cleanup_if_leaving_target_intent(previous_intent);
         self.request_page_if_decode_or_target_intent_changed(previous_decode, previous_intent);
@@ -586,14 +605,14 @@ impl SuiSuiViewApp {
         previous_decode: DecodeOptions,
         previous_intent: crate::core::worker::PreparedTargetIntent,
     ) {
-        if self.source.is_some()
+        if self.session.source.is_some()
             && (previous_decode != self.decode_options()
                 || previous_intent != self.current_prepared_target_intent())
         {
             self.worker.set_page(
                 self.worker_center_page(),
-                self.last_nav_direction,
-                self.target_long_edge,
+                self.session.last_nav_direction,
+                self.session.target_long_edge,
                 self.visible_page_count(),
                 self.worker_options(),
             );
@@ -613,8 +632,8 @@ impl SuiSuiViewApp {
         self.reading_direction = direction;
         self.worker.set_page(
             self.worker_center_page(),
-            self.last_nav_direction,
-            self.target_long_edge,
+            self.session.last_nav_direction,
+            self.session.target_long_edge,
             self.visible_page_count(),
             self.worker_options(),
         );
@@ -630,11 +649,11 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn update_effects(&mut self, update: impl FnOnce(&mut ViewEffects)) {
-        let previous_pixels = self.effects.for_render();
-        update(&mut self.effects);
-        self.effects.tone.normalize();
+        let previous_pixels = self.session.effects.for_render();
+        update(&mut self.session.effects);
+        self.session.effects.tone.normalize();
         self.schedule_adjustment_save();
-        if previous_pixels != self.effects.for_render() {
+        if previous_pixels != self.session.effects.for_render() {
             self.request_original_texture_only_decode_if_needed();
         }
         self.set_status(self.effect_status());
@@ -642,15 +661,15 @@ impl SuiSuiViewApp {
 
     fn effect_status(&self) -> String {
         let i18n = self.i18n();
-        let mut parts = vec![self.effects.filter.label_i18n(i18n)];
-        if self.effects.gamma {
+        let mut parts = vec![self.session.effects.filter.label_i18n(i18n)];
+        if self.session.effects.gamma {
             parts.push(i18n.text("status.effect.gamma"));
         }
-        if self.effects.invert_colors {
+        if self.session.effects.invert_colors {
             parts.push(i18n.text("status.effect.inverted"));
         }
 
-        let transform = self.effects.transform;
+        let transform = self.session.effects.transform;
         if transform.rotation_quadrants != 0 {
             parts.push(i18n.with_vars(
                 "status.effect.rotation",

@@ -13,7 +13,7 @@ impl SuiSuiViewApp {
     ) {
         response.context_menu(|ui| {
             ui.set_min_width(280.0);
-            let has_book = self.source.is_some();
+            let has_book = self.session.source.is_some();
             let i18n = self.i18n();
 
             self.context_action(
@@ -317,7 +317,7 @@ impl SuiSuiViewApp {
                     ctx,
                     &i18n.text("context.invert"),
                     "Ctrl+I",
-                    self.effects.invert_colors,
+                    self.session.effects.invert_colors,
                     AppCommand::ToggleInvert,
                 );
                 self.context_toggle(
@@ -325,7 +325,7 @@ impl SuiSuiViewApp {
                     ctx,
                     &i18n.text("context.gamma"),
                     "Ctrl+G",
-                    self.effects.gamma,
+                    self.session.effects.gamma,
                     AppCommand::ToggleGamma,
                 );
                 self.context_toggle(
@@ -333,7 +333,7 @@ impl SuiSuiViewApp {
                     ctx,
                     &i18n.text("context.flip_vertical"),
                     "Ctrl+F",
-                    self.effects.transform.flip_vertical,
+                    self.session.effects.transform.flip_vertical,
                     AppCommand::ToggleFlipVertical,
                 );
                 self.context_toggle(
@@ -341,7 +341,7 @@ impl SuiSuiViewApp {
                     ctx,
                     &i18n.text("context.flip_horizontal"),
                     "Ctrl+M",
-                    self.effects.transform.flip_horizontal,
+                    self.session.effects.transform.flip_horizontal,
                     AppCommand::ToggleFlipHorizontal,
                 );
             });
@@ -514,8 +514,14 @@ impl SuiSuiViewApp {
     ) {
         let command = AppCommand::SetFilter(filter);
         let shortcut = self.context_shortcut(command, shortcut);
-        if context_selectable(ui, self.effects.filter == filter, label, &shortcut, enabled)
-            .clicked()
+        if context_selectable(
+            ui,
+            self.session.effects.filter == filter,
+            label,
+            &shortcut,
+            enabled,
+        )
+        .clicked()
         {
             self.apply_command(ctx, command);
             ui.close();
@@ -548,7 +554,7 @@ impl SuiSuiViewApp {
         selected: bool,
         command: AppCommand,
     ) {
-        let enabled = self.source.is_some();
+        let enabled = self.session.source.is_some();
         let shortcut = self.context_shortcut(command, shortcut);
         if context_selectable(ui, selected, label, &shortcut, enabled).clicked() {
             self.apply_command(ctx, command);

@@ -462,8 +462,8 @@ impl SuiSuiViewApp {
         );
         self.reading_direction = resolved_view.reading_direction;
         self.fit_mode = resolved_view.fit_mode;
-        self.manual_zoom = resolved_view.manual_zoom;
-        self.smart_spread_phase = resolved_view.smart_spread_phase;
+        self.session.manual_zoom = resolved_view.manual_zoom;
+        self.session.smart_spread_phase = resolved_view.smart_spread_phase;
         match resolved_view.view_mode {
             // A persisted/inherited mode enters via the open-path helper (fit
             // forcing without the worker/persist side effects of set_view_mode).
@@ -485,7 +485,7 @@ impl SuiSuiViewApp {
             .and_then(|pending| pending_bookmark_page(source.as_ref(), pending));
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         let forced_page = forced_page.or_else(perf::forced_start_page_index);
-        self.current_page = selected_open_page(
+        self.session.current_page = selected_open_page(
             source.as_ref(),
             explicit_page,
             forced_page,
@@ -501,17 +501,18 @@ impl SuiSuiViewApp {
         if self.view_mode == ViewMode::VerticalStrip {
             let resumed_page =
                 selected_open_page(source.as_ref(), None, None, reading_position.as_ref(), None);
-            let offset_frac = if self.current_page == resumed_page {
+            let offset_frac = if self.session.current_page == resumed_page {
                 resolved_view.strip_offset_frac.unwrap_or(0.0)
             } else {
                 0.0
             };
-            self.strip_anchor = source
-                .page_id(self.current_page)
-                .map(|page_id| StripAnchor {
-                    page_id,
-                    offset_frac,
-                });
+            self.strip_anchor =
+                source
+                    .page_id(self.session.current_page)
+                    .map(|page_id| StripAnchor {
+                        page_id,
+                        offset_frac,
+                    });
         }
         let clear_pending_bookmark_jump = pending_page.is_some()
             || self
@@ -521,20 +522,20 @@ impl SuiSuiViewApp {
         if clear_pending_bookmark_jump {
             self.pending_bookmark_jump = None;
         }
-        self.book_id = Some(book_id.clone());
-        self.source = Some(source.clone());
-        self.open_origin = Some(origin);
-        self.opened_path = Some(opened_path);
+        self.session.book_id = Some(book_id.clone());
+        self.session.source = Some(source.clone());
+        self.session.open_origin = Some(origin);
+        self.session.opened_path = Some(opened_path);
         self.sibling_book_visual_pending = true;
         self.sibling_book_wgpu_present_wait = None;
         self.sibling_book_visual_hold_until = None;
-        self.pan = Vec2::ZERO;
-        self.effects = self.settings.view_adjustments.effects(Default::default());
-        self.current_view_state = None;
-        self.deferred_worker_events.clear();
-        self.decoded_pages.clear();
-        self.decoded_bytes = 0;
-        self.page_metrics.clear();
+        self.session.pan = Vec2::ZERO;
+        self.session.effects = self.settings.view_adjustments.effects(Default::default());
+        self.session.current_view_state = None;
+        self.session.deferred_worker_events.clear();
+        self.session.decoded_pages.clear();
+        self.session.decoded_bytes = 0;
+        self.session.page_metrics.clear();
         // PageIds restart at 0 for every book session, so a gutter map kept from
         // the previous book would answer for this one's pages and land the strip's
         // panel steps mid-panel. `clear_local_book_state` already does this on
@@ -542,26 +543,26 @@ impl SuiSuiViewApp {
         self.strip_panel_gutters.clear();
         self.paged_fit_mode_before_strip = None;
         self.note_strip_dims_changed();
-        self.textures.clear();
+        self.session.textures.clear();
         self.clear_upscale_probe_state();
         self.seed_upscale_decision_from_record(&book_id);
         self.clear_strip_dim_scan_state();
         self.kick_strip_dim_scan();
-        self.page_errors.clear();
+        self.session.page_errors.clear();
         self.edge_prompt = None;
         self.transition = None;
         self.clear_pending_page_turns();
-        self.last_nav_direction = initial_direction;
-        self.view_target_settle = ViewTargetSettle::default();
-        self.target_long_edge = seeded_page
+        self.session.last_nav_direction = initial_direction;
+        self.session.view_target_settle = ViewTargetSettle::default();
+        self.session.target_long_edge = seeded_page
             .as_ref()
             .map_or(PREVIEW_TARGET_LONG_EDGE, |seed| seed.key.target_long_edge);
         self.insert_seeded_page_if_current(seeded_page);
         self.worker.load_book(
             source.clone(),
             self.worker_center_page(),
-            self.last_nav_direction,
-            self.target_long_edge,
+            self.session.last_nav_direction,
+            self.session.target_long_edge,
             self.visible_page_count(),
             self.worker_options(),
         );
@@ -569,7 +570,7 @@ impl SuiSuiViewApp {
             "status.opened",
             &[
                 ("title", source.title().to_owned()),
-                ("page", (self.current_page + 1).to_string()),
+                ("page", (self.session.current_page + 1).to_string()),
                 ("count", page_count.to_string()),
             ],
         ));
@@ -603,7 +604,7 @@ impl SuiSuiViewApp {
         OpenViewFallback {
             reading_direction: self.reading_direction,
             fit_mode: self.fit_mode,
-            manual_zoom: self.manual_zoom,
+            manual_zoom: self.session.manual_zoom,
             view_mode: self.view_mode,
         }
     }

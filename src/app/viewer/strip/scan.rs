@@ -194,7 +194,7 @@ impl SuiSuiViewApp {
     /// Start prescanning the current book's page dimensions. No-op for a single
     /// page (nothing to virtualize) or if page identity cannot be resolved.
     pub(in crate::app) fn kick_strip_dim_scan(&mut self) {
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             return;
         };
         let page_count = source.page_count();
@@ -234,7 +234,7 @@ impl SuiSuiViewApp {
                 // `page_metrics` is the authoritative, EXIF-oriented size; never
                 // let a pre-orientation header hint shadow it. (V2 reads
                 // page_metrics first, hints only as a fallback.)
-                if self.page_metrics.contains_key(&page_id) {
+                if self.session.page_metrics.contains_key(&page_id) {
                     continue;
                 }
                 self.strip_dim_hints.insert(page_id, dims);

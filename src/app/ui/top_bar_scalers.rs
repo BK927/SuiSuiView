@@ -10,7 +10,7 @@ use egui::{self, RichText};
 impl SuiSuiViewApp {
     pub(in crate::app::ui) fn show_scale_group(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let i18n = self.i18n();
-        let current_view = self.current_view_state;
+        let current_view = self.session.current_view_state;
         let refine = crate::app::gpu_paint::refine::status(ctx);
         let summary = if self.settings.background_refine && refine.pending > 0 {
             "FSR1 EASU + RCAS".to_owned()

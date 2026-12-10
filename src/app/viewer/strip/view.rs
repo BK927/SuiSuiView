@@ -41,7 +41,7 @@ impl SuiSuiViewApp {
         painter: &egui::Painter,
         viewport: Rect,
     ) {
-        let Some(source) = self.source.clone() else {
+        let Some(source) = self.session.source.clone() else {
             return;
         };
         let page_count = source.page_count();
@@ -56,8 +56,8 @@ impl SuiSuiViewApp {
         };
 
         let column = self.strip_column_width(viewport.size());
-        self.pan.x = clamp_pan_x(self.pan.x, column, viewport.width());
-        let column_left = viewport.center().x - column / 2.0 + self.pan.x;
+        self.session.pan.x = clamp_pan_x(self.session.pan.x, column, viewport.width());
+        let column_left = viewport.center().x - column / 2.0 + self.session.pan.x;
         let fallback =
             self.strip_fallback_height(source.as_ref(), page_count, column, viewport.height());
         let placements = {
@@ -76,8 +76,8 @@ impl SuiSuiViewApp {
         self.strip_visible_indices = placements.iter().map(|placement| placement.index).collect();
 
         if let Some(center) = page_at_viewport_center(&placements, viewport) {
-            if let Some(target) = recenter_target(self.current_page, center) {
-                self.current_page = target;
+            if let Some(target) = recenter_target(self.session.current_page, center) {
+                self.session.current_page = target;
                 self.persist_reading_position_deferred();
                 let visible_count = placements
                     .len()
@@ -86,7 +86,7 @@ impl SuiSuiViewApp {
                 self.worker.set_page(
                     target,
                     self.strip_last_scroll_dir,
-                    self.target_long_edge,
+                    self.session.target_long_edge,
                     visible_count,
                     self.worker_options(),
                 );
@@ -95,7 +95,7 @@ impl SuiSuiViewApp {
 
         let mut current_outcome: Option<PagePaintOutcome> = None;
         for placement in &placements {
-            let visual = self.page_visual(ctx, placement.index, self.target_long_edge);
+            let visual = self.page_visual(ctx, placement.index, self.session.target_long_edge);
             let outcome = self.paint_page_visual(
                 ctx,
                 painter,
@@ -112,7 +112,7 @@ impl SuiSuiViewApp {
                 // enough — their `draw_id`s never collide within a frame.
                 0,
             );
-            if placement.index == self.current_page {
+            if placement.index == self.session.current_page {
                 current_outcome = Some(outcome);
             }
         }
@@ -162,7 +162,7 @@ impl SuiSuiViewApp {
             let delta = ui.input(|input| input.pointer.delta());
             // Horizontal drag pans the column (only visible when it is wider than
             // the viewport; `clamp_pan_x` zeroes it otherwise, each paint).
-            self.pan.x += delta.x;
+            self.session.pan.x += delta.x;
             self.strip_scroll_by(-delta.y * self.settings.strip_drag_scroll_multiplier());
         }
         if response.drag_stopped() {
@@ -237,7 +237,7 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn strip_scroll_by(&mut self, delta_px: f32) {
-        let Some(source) = self.source.clone() else {
+        let Some(source) = self.session.source.clone() else {
             return;
         };
         let page_count = source.page_count();
@@ -308,7 +308,7 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn strip_jump_to_page(&mut self, index: usize) {
-        let Some(source) = self.source.clone() else {
+        let Some(source) = self.session.source.clone() else {
             return;
         };
         let page_count = source.page_count();
@@ -323,7 +323,7 @@ impl SuiSuiViewApp {
             page_id,
             offset_frac,
         });
-        self.current_page = index;
+        self.session.current_page = index;
         self.strip_edge_overscroll_px = 0.0;
         self.strip_edge_overscroll_at = None;
         self.strip_scroll_pending_px = 0.0;
@@ -332,7 +332,7 @@ impl SuiSuiViewApp {
         self.worker.set_page(
             index,
             self.strip_last_scroll_dir,
-            self.target_long_edge,
+            self.session.target_long_edge,
             self.visible_page_count(),
             self.worker_options(),
         );
@@ -366,7 +366,7 @@ impl SuiSuiViewApp {
             }
             AppCommand::Home => self.strip_jump_to_page(0),
             AppCommand::End => {
-                if let Some(source) = self.source.as_ref() {
+                if let Some(source) = self.session.source.as_ref() {
                     let last = source.page_count().saturating_sub(1);
                     self.strip_jump_to_page(last);
                 }
@@ -396,23 +396,33 @@ impl SuiSuiViewApp {
             .unwrap_or(STRIP_FALLBACK_VIEWPORT);
         let median = self.strip_source_median_dims();
         let ppp = self.egui_ctx.pixels_per_point();
-        let current = column_width(self.fit_mode, self.manual_zoom, viewport, median, ppp);
+        let current = column_width(
+            self.fit_mode,
+            self.session.manual_zoom,
+            viewport,
+            median,
+            ppp,
+        );
         let original = column_width(FitMode::Original, 1.0, viewport, median, ppp);
         self.fit_mode = FitMode::Manual;
         if original > 0.0 {
-            self.manual_zoom = current / original;
+            self.session.manual_zoom = current / original;
         }
     }
 
     fn strip_clamped_target(&self, delta: isize) -> usize {
         let max_page = self
+            .session
             .source
             .as_ref()
             .map_or(0, |source| source.page_count().saturating_sub(1));
         if delta < 0 {
-            self.current_page.saturating_sub(delta.unsigned_abs())
+            self.session
+                .current_page
+                .saturating_sub(delta.unsigned_abs())
         } else {
-            self.current_page
+            self.session
+                .current_page
                 .saturating_add(delta as usize)
                 .min(max_page)
         }
@@ -430,7 +440,7 @@ impl SuiSuiViewApp {
         } else {
             -viewport_height * STRIP_SNAP_BASE_STEP_FRAC
         };
-        let Some(source) = self.source.clone() else {
+        let Some(source) = self.session.source.clone() else {
             return raw;
         };
         let page_count = source.page_count();
@@ -494,6 +504,7 @@ impl SuiSuiViewApp {
     /// analysed with no gutters caches (and returns) an empty list.
     fn strip_gutters_for(&mut self, index: usize, budget: &mut usize) -> Option<Arc<[(f32, f32)]>> {
         let page_id = self
+            .session
             .source
             .as_ref()
             .and_then(|source| source.page_id(index))?;
@@ -516,9 +527,9 @@ impl SuiSuiViewApp {
     /// scale-invariant, so any cached resolution is fine. Uses `peek` to avoid
     /// disturbing the decoded-cache LRU order.
     fn strip_analyze_page_gutters(&self, index: usize) -> Option<Vec<(f32, f32)>> {
-        let key = self.page_key_at(index, self.target_long_edge)?;
+        let key = self.page_key_at(index, self.session.target_long_edge)?;
         let best_key = self.best_page_key(key)?;
-        let page = self.decoded_pages.peek(&best_key)?;
+        let page = self.session.decoded_pages.peek(&best_key)?;
         Some(detect_gutter_rows(
             page.pixels.as_slice(),
             page.pixels.bytes_per_pixel(),
@@ -533,7 +544,7 @@ impl SuiSuiViewApp {
     pub(in crate::app) fn strip_column_width(&self, viewport: Vec2) -> f32 {
         column_width(
             self.fit_mode,
-            self.manual_zoom,
+            self.session.manual_zoom,
             viewport,
             self.strip_source_median_dims(),
             self.egui_ctx.pixels_per_point(),
@@ -545,15 +556,16 @@ impl SuiSuiViewApp {
     /// `strip_dims_revision` so the O(page-count) median walk runs only when a
     /// dimension actually changed, not every frame.
     fn strip_source_median_dims(&self) -> Option<[u32; 2]> {
-        if let Some((revision, median)) = self.strip_median_cache.get() {
-            if revision == self.strip_dims_revision {
+        if let Some((revision, median)) = self.session.strip_median_cache.get() {
+            if revision == self.session.strip_dims_revision {
                 return median;
             }
         }
-        let source = self.source.as_ref()?;
+        let source = self.session.source.as_ref()?;
         let median = self.strip_median_dims(source.as_ref(), source.page_count());
-        self.strip_median_cache
-            .set(Some((self.strip_dims_revision, median)));
+        self.session
+            .strip_median_cache
+            .set(Some((self.session.strip_dims_revision, median)));
         median
     }
 
@@ -596,7 +608,7 @@ impl SuiSuiViewApp {
                 return Some((index, anchor.offset_frac));
             }
         }
-        let index = self.current_page.min(page_count - 1);
+        let index = self.session.current_page.min(page_count - 1);
         let page_id = source.page_id(index)?;
         self.strip_anchor = Some(StripAnchor {
             page_id,
@@ -622,7 +634,7 @@ impl SuiSuiViewApp {
         let Some(page_id) = source.page_id(index) else {
             return StripPageDims::Unknown;
         };
-        if let Some(metrics) = self.page_metrics.get(&page_id) {
+        if let Some(metrics) = self.session.page_metrics.get(&page_id) {
             return StripPageDims::Exact([
                 metrics.width.max(1.0) as u32,
                 metrics.height.max(1.0) as u32,

@@ -18,7 +18,7 @@ impl SuiSuiViewApp {
             if self.debug_compare.enabled {
                 self.request_debug_compare_page(key);
             }
-            if let Some(error) = self.page_errors.get(&key) {
+            if let Some(error) = self.session.page_errors.get(&key) {
                 return PageVisual::Failed {
                     size: None,
                     message: crate::app::worker_events::page_error_text(error, self.i18n()),
@@ -36,11 +36,12 @@ impl SuiSuiViewApp {
 
         if !use_wgsl_effects {
             if let Some(texture) = self
+                .session
                 .textures
                 .get(&texture_key)
                 .map(|entry| entry.texture.clone())
             {
-                let page = self.decoded_pages.peek(&best_key);
+                let page = self.session.decoded_pages.peek(&best_key);
                 if let Some(page) = page {
                     let size = transformed_page_size(
                         page.original_width as f32,
@@ -50,7 +51,7 @@ impl SuiSuiViewApp {
                     #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
                     perf::record_open_to_first_visible_if_pending(
                         &mut self.open_to_first_visible_trace,
-                        self.book_id.as_deref(),
+                        self.session.book_id.as_deref(),
                         index,
                         best_key.target_long_edge,
                         false,
@@ -65,6 +66,7 @@ impl SuiSuiViewApp {
         }
 
         let page = self
+            .session
             .decoded_pages
             .get(&best_key)
             .cloned()
@@ -75,7 +77,7 @@ impl SuiSuiViewApp {
             #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
             perf::record_open_to_first_visible_if_pending(
                 &mut self.open_to_first_visible_trace,
-                self.book_id.as_deref(),
+                self.session.book_id.as_deref(),
                 index,
                 best_key.target_long_edge,
                 true,
@@ -118,6 +120,7 @@ impl SuiSuiViewApp {
             // A control drag keeps this page's last complete rendering visible.
             // Never borrow another page, decode target, orientation or sampling mode.
             let previous = self
+                .session
                 .textures
                 .iter()
                 .find(|(key, _)| {
@@ -163,7 +166,7 @@ impl SuiSuiViewApp {
         ctx.request_repaint_after(crate::app::TEXTURE_PRESENT_REPAINT_DELAY);
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         perf::record_texture_load(texture_started, index, best_key.target_long_edge);
-        self.textures.put(
+        self.session.textures.put(
             texture_key,
             TextureEntry {
                 texture: texture.clone(),
@@ -184,7 +187,7 @@ impl SuiSuiViewApp {
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         perf::record_open_to_first_visible_if_pending(
             &mut self.open_to_first_visible_trace,
-            self.book_id.as_deref(),
+            self.session.book_id.as_deref(),
             index,
             best_key.target_long_edge,
             false,
@@ -220,16 +223,17 @@ impl SuiSuiViewApp {
             sampling: self.texture_sampling_for_page_key(requested),
         };
         let texture = self
+            .session
             .textures
             .get(&texture_key)
             .map(|entry| entry.texture.clone())?;
-        let metrics = self.page_metrics.get(&requested.page_id).copied()?;
+        let metrics = self.session.page_metrics.get(&requested.page_id).copied()?;
         #[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
         let _ = index;
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         perf::record_open_to_first_visible_if_pending(
             &mut self.open_to_first_visible_trace,
-            self.book_id.as_deref(),
+            self.session.book_id.as_deref(),
             index,
             requested.target_long_edge,
             false,

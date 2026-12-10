@@ -27,7 +27,7 @@ impl SuiSuiViewApp {
             return;
         }
 
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             return;
         };
         if source.page_count() == 0 {
@@ -35,8 +35,8 @@ impl SuiSuiViewApp {
         }
 
         let candidates = prewarm_candidate_pages_from_turns(
-            self.current_page,
-            self.last_nav_direction,
+            self.session.current_page,
+            self.session.last_nav_direction,
             PRIMARY_DIRECTION_TURNS,
             SECONDARY_DIRECTION_TURNS,
             |page, direction| self.page_turn_target_from(page, direction),
@@ -79,8 +79,8 @@ impl SuiSuiViewApp {
         self.view_mode != ViewMode::VerticalStrip
             && self.settings.prefetch_enabled
             && perf::texture_prewarm_enabled()
-            && self.source.is_some()
-            && self.target_long_edge <= MAX_TARGET_LONG_EDGE
+            && self.session.source.is_some()
+            && self.session.target_long_edge <= MAX_TARGET_LONG_EDGE
             && self.display_effects() == ViewEffects::default()
             && self.active_wgpu_upscale_method() == WgpuUpscaleMethod::None
             && !self.debug_compare.enabled
@@ -111,7 +111,7 @@ impl SuiSuiViewApp {
         index: usize,
         scale: Option<f32>,
     ) -> bool {
-        let Some(requested) = self.page_key_at(index, self.target_long_edge) else {
+        let Some(requested) = self.page_key_at(index, self.session.target_long_edge) else {
             return false;
         };
         let Some(best_key) = self.final_quality_page_key(requested) else {
@@ -122,11 +122,11 @@ impl SuiSuiViewApp {
             effects: self.display_effects(),
             sampling: self.texture_sampling_for_page_key(best_key),
         };
-        if self.textures.peek(&texture_key).is_some() {
+        if self.session.textures.peek(&texture_key).is_some() {
             return false;
         }
 
-        let Some(page) = self.decoded_pages.peek(&best_key) else {
+        let Some(page) = self.session.decoded_pages.peek(&best_key) else {
             return false;
         };
         if !prewarm_uses_egui_texture_with_downscale(
@@ -158,7 +158,7 @@ impl SuiSuiViewApp {
             max_side,
             self.settings.expert_downscale.cpu.filter(),
         ));
-        self.decoded_pages.promote(&best_key);
+        self.session.decoded_pages.promote(&best_key);
         let byte_size = texture_byte_size;
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         let texture_started = Instant::now();
@@ -173,7 +173,8 @@ impl SuiSuiViewApp {
         );
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         perf::record_texture_prewarm(texture_started, index, best_key.target_long_edge);
-        self.textures
+        self.session
+            .textures
             .put(texture_key, TextureEntry { texture, byte_size });
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         self.record_cache_snapshot("texture_prewarm");

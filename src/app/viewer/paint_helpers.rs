@@ -91,6 +91,7 @@ impl SuiSuiViewApp {
             sampling: self.texture_sampling_for_page_key(source_key.page),
         };
         if let Some(texture) = self
+            .session
             .textures
             .get(&texture_key)
             .map(|entry| entry.texture.clone())
@@ -132,7 +133,7 @@ impl SuiSuiViewApp {
         if request_present_repaint {
             ctx.request_repaint_after(super::super::TEXTURE_PRESENT_REPAINT_DELAY);
         }
-        self.textures.put(
+        self.session.textures.put(
             texture_key,
             TextureEntry {
                 texture: texture.clone(),
@@ -160,8 +161,8 @@ impl SuiSuiViewApp {
     ) -> Pos2 {
         let base = self.spread_base_origin(viewport, spread_size);
         Pos2::new(
-            base.x + self.pan.x + offset.x,
-            base.y + self.pan.y + offset.y,
+            base.x + self.session.pan.x + offset.x,
+            base.y + self.session.pan.y + offset.y,
         )
     }
 
@@ -200,7 +201,7 @@ impl SuiSuiViewApp {
             FitMode::FitWidth => viewport.x / safe.x,
             FitMode::FitHeight => viewport.y / safe.y,
             FitMode::Original => source_pixel_scale(pixels_per_point),
-            FitMode::Manual => self.manual_zoom * source_pixel_scale(pixels_per_point),
+            FitMode::Manual => self.session.manual_zoom * source_pixel_scale(pixels_per_point),
         }
         .clamp(0.02, 32.0)
     }

@@ -27,7 +27,7 @@ impl SuiSuiViewApp {
         painter: &egui::Painter,
         rect: Rect,
     ) {
-        if !self.settings.show_page_arrows || self.source.is_none() {
+        if !self.settings.show_page_arrows || self.session.source.is_none() {
             return;
         }
         let Some(pointer_pos) = ctx.pointer_hover_pos() else {
@@ -86,7 +86,7 @@ impl SuiSuiViewApp {
     }
 
     pub(super) fn update_target_long_edge(&mut self, ctx: &egui::Context, viewport: Vec2) {
-        if self.source.is_none() {
+        if self.session.source.is_none() {
             return;
         }
 
@@ -105,9 +105,9 @@ impl SuiSuiViewApp {
         let previous_intent = self.current_prepared_target_intent();
         let next = self.target_long_edge_for(page_viewport, pixels_per_point);
         let next_intent = self.prepared_target_intent_for_target(next);
-        if next == self.target_long_edge {
-            self.view_target_settle.pending = None;
-            self.view_target_settle.applied = Some(signature);
+        if next == self.session.target_long_edge {
+            self.session.view_target_settle.pending = None;
+            self.session.view_target_settle.applied = Some(signature);
             return;
         }
 
@@ -120,7 +120,7 @@ impl SuiSuiViewApp {
         let now = Instant::now();
         if !self.view_target_change_applies_immediately(signature) {
             if let Some(remaining) =
-                view_target_settle_wait(&mut self.view_target_settle.pending, next, now)
+                view_target_settle_wait(&mut self.session.view_target_settle.pending, next, now)
             {
                 self.record_view_target_update(ctx, viewport, "settle_wait", next);
                 ctx.request_repaint_after(remaining);
@@ -131,16 +131,16 @@ impl SuiSuiViewApp {
         let leaving_high_target_intent = previous_intent.keeps_exact_prefetch_lightweight()
             && !next_intent.keeps_exact_prefetch_lightweight();
         self.record_view_target_update(ctx, viewport, "apply", next);
-        self.target_long_edge = next;
-        self.view_target_settle.pending = None;
-        self.view_target_settle.applied = Some(signature);
+        self.session.target_long_edge = next;
+        self.session.view_target_settle.pending = None;
+        self.session.view_target_settle.applied = Some(signature);
         if leaving_high_target_intent {
             self.schedule_original_inspection_cache_cleanup(ctx);
         }
         self.clear_pending_page_turns();
         self.worker.set_page(
             self.worker_center_page(),
-            self.last_nav_direction,
+            self.session.last_nav_direction,
             next,
             self.visible_page_count(),
             self.worker_options(),
@@ -154,7 +154,7 @@ impl SuiSuiViewApp {
     /// fit/view mode change, or a page turn (same viewport, different source
     /// pages) — none of which are the resize-motion case the debounce guards.
     fn view_target_change_applies_immediately(&self, signature: ViewTargetSignature) -> bool {
-        match self.view_target_settle.applied {
+        match self.session.view_target_settle.applied {
             None => true,
             Some(applied) => {
                 applied.mode != signature.mode || applied.viewport == signature.viewport
@@ -171,8 +171,8 @@ impl SuiSuiViewApp {
     ) {
         perf::record_target_long_edge_update(
             reason,
-            self.current_page,
-            self.target_long_edge,
+            self.session.current_page,
+            self.session.target_long_edge,
             next,
             viewport.x.round().max(1.0) as u32,
             viewport.y.round().max(1.0) as u32,
@@ -217,7 +217,7 @@ impl SuiSuiViewApp {
         }
         target_long_edge_for_view(
             self.fit_mode,
-            self.manual_zoom,
+            self.session.manual_zoom,
             page_viewport,
             pixels_per_point,
             &self.visible_original_page_sizes(),
@@ -241,14 +241,14 @@ impl SuiSuiViewApp {
         if !self.view_mode.is_smart() {
             return self.view_mode.step();
         }
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             return 2;
         };
         let page_count = source.page_count();
         if page_count == 0 {
             return 1;
         }
-        let page = self.current_page.min(page_count - 1);
+        let page = self.session.current_page.min(page_count - 1);
         let anchor = page - (page % 2);
         let Some(next) = anchor.checked_add(1).filter(|next| *next < page_count) else {
             return 1;
@@ -298,7 +298,7 @@ impl SuiSuiViewApp {
         }
 
         if response.dragged() {
-            self.pan += ui.input(|input| input.pointer.delta());
+            self.session.pan += ui.input(|input| input.pointer.delta());
         }
 
         if !response.hovered() {
@@ -320,13 +320,13 @@ impl SuiSuiViewApp {
         } else {
             let direct_scroll = self.settings.wheel_mode == WheelMode::ScrollWhenZoomed
                 && self.fit_mode == FitMode::Manual
-                && self.manual_zoom > 1.01;
+                && self.session.manual_zoom > 1.01;
             match route_wheel_scroll(scroll_y, direct_scroll) {
                 WheelScrollRoute::Ignore => {}
                 WheelScrollRoute::DirectScroll(points) => {
                     self.begin_wheel_behavior(ui, WheelBehavior::DirectScroll);
                     if points.abs() >= 1.0 {
-                        self.pan.y += points;
+                        self.session.pan.y += points;
                     }
                 }
                 WheelScrollRoute::PageTurn(points) => {

@@ -71,7 +71,7 @@ impl TextureSampling {
 
 impl SuiSuiViewApp {
     pub(in crate::app) fn current_prepared_target_intent(&self) -> PreparedTargetIntent {
-        self.prepared_target_intent_for_target(self.target_long_edge)
+        self.prepared_target_intent_for_target(self.session.target_long_edge)
     }
 
     pub(in crate::app) fn prepared_target_intent_for_target(
@@ -87,7 +87,7 @@ impl SuiSuiViewApp {
         let (fit_mode, manual_zoom) = if self.view_mode == ViewMode::VerticalStrip {
             (FitMode::FitWidth, 1.0)
         } else {
-            (self.fit_mode, self.manual_zoom)
+            (self.fit_mode, self.session.manual_zoom)
         };
         prepared_target_intent_for_view(fit_mode, manual_zoom, target_long_edge)
     }
@@ -121,14 +121,15 @@ impl SuiSuiViewApp {
         target_long_edge: u32,
     ) -> Option<PageCacheKey> {
         Some(PageCacheKey {
-            page_id: self.source.as_ref()?.page_id(index)?,
+            page_id: self.session.source.as_ref()?.page_id(index)?,
             target_long_edge,
             decode: self.decode_options(),
         })
     }
 
     pub(in crate::app) fn app_cached_page_refs(&self) -> Vec<CachedPageRef> {
-        self.decoded_pages
+        self.session
+            .decoded_pages
             .iter()
             .map(|(key, page)| {
                 CachedPageRef::new(
@@ -146,7 +147,7 @@ impl SuiSuiViewApp {
     pub(in crate::app) fn worker_cache_budget_bytes(&self) -> usize {
         worker_cache_budget_bytes_for(
             self.cpu_cache_budget_bytes(),
-            self.target_long_edge,
+            self.session.target_long_edge,
             self.visible_page_count(),
         )
     }
@@ -160,38 +161,46 @@ impl SuiSuiViewApp {
         if key.target_long_edge > MAX_TARGET_LONG_EDGE {
             let visible = self.visible_page_ids();
             let decode = self.decode_options();
-            touch_normal_navigation_page_keys(&mut self.decoded_pages, &visible, decode);
+            touch_normal_navigation_page_keys(&mut self.session.decoded_pages, &visible, decode);
         }
         if self
+            .session
             .decoded_pages
             .get(&key)
             .is_some_and(|cached| Arc::ptr_eq(cached, &page))
         {
             return;
         }
-        if let Some((evicted_key, evicted_page)) = self.decoded_pages.push(key, page.clone()) {
-            self.decoded_bytes = self.decoded_bytes.saturating_sub(evicted_page.byte_size);
+        if let Some((evicted_key, evicted_page)) =
+            self.session.decoded_pages.push(key, page.clone())
+        {
+            self.session.decoded_bytes = self
+                .session
+                .decoded_bytes
+                .saturating_sub(evicted_page.byte_size);
             self.drop_textures_for_page(evicted_key);
         }
-        self.decoded_bytes = self.decoded_bytes.saturating_add(page.byte_size);
+        self.session.decoded_bytes = self.session.decoded_bytes.saturating_add(page.byte_size);
     }
 
     pub(in crate::app) fn drop_textures_for_page(&mut self, page: PageCacheKey) {
         let stale_keys = self
+            .session
             .textures
             .iter()
             .filter_map(|(key, _entry)| (key.page == page).then_some(*key))
             .collect::<Vec<_>>();
         for key in stale_keys {
-            let _ = self.textures.pop(&key);
+            let _ = self.session.textures.pop(&key);
         }
     }
 
     fn drop_lower_resolution_pages_for(&mut self, key: PageCacheKey) {
-        let stale_keys = lower_resolution_page_keys(&self.decoded_pages, key);
+        let stale_keys = lower_resolution_page_keys(&self.session.decoded_pages, key);
         for stale_key in stale_keys {
-            if let Some(page) = self.decoded_pages.pop(&stale_key) {
-                self.decoded_bytes = self.decoded_bytes.saturating_sub(page.byte_size);
+            if let Some(page) = self.session.decoded_pages.pop(&stale_key) {
+                self.session.decoded_bytes =
+                    self.session.decoded_bytes.saturating_sub(page.byte_size);
                 self.drop_textures_for_page(stale_key);
             }
         }
@@ -200,12 +209,12 @@ impl SuiSuiViewApp {
     pub(in crate::app) fn prune_decoded_cache(&mut self) {
         let pinned = self.pinned_page_indices();
         let mut retained = Vec::new();
-        let max_pops = self.decoded_pages.len();
+        let max_pops = self.session.decoded_pages.len();
         let mut pops = 0usize;
 
         let budget_bytes = self.cpu_cache_budget_bytes();
-        while self.decoded_bytes > budget_bytes && pops < max_pops {
-            let Some((key, page)) = self.decoded_pages.pop_lru() else {
+        while self.session.decoded_bytes > budget_bytes && pops < max_pops {
+            let Some((key, page)) = self.session.decoded_pages.pop_lru() else {
                 break;
             };
             pops += 1;
@@ -215,12 +224,12 @@ impl SuiSuiViewApp {
                 continue;
             }
 
-            self.decoded_bytes = self.decoded_bytes.saturating_sub(page.byte_size);
+            self.session.decoded_bytes = self.session.decoded_bytes.saturating_sub(page.byte_size);
             self.drop_textures_for_page(key);
         }
 
         for (key, page) in retained {
-            self.decoded_pages.put(key, page);
+            self.session.decoded_pages.put(key, page);
         }
     }
 
@@ -233,10 +242,10 @@ impl SuiSuiViewApp {
 
         let pinned_pages = self.pinned_page_indices();
         let mut retained = Vec::new();
-        let max_pops = self.textures.len();
+        let max_pops = self.session.textures.len();
         let mut pops = 0usize;
         while texture_bytes > budget_bytes && pops < max_pops {
-            let Some((key, entry)) = self.textures.pop_lru() else {
+            let Some((key, entry)) = self.session.textures.pop_lru() else {
                 break;
             };
             pops += 1;
@@ -250,7 +259,7 @@ impl SuiSuiViewApp {
         }
 
         for (key, entry) in retained {
-            self.textures.put(key, entry);
+            self.session.textures.put(key, entry);
         }
     }
 
@@ -260,12 +269,12 @@ impl SuiSuiViewApp {
             super::gpu_paint::gpu_pool_bytes_live();
         perf::record_app_cache_snapshot(perf::AppCacheSnapshot {
             reason,
-            current_page: self.current_page,
-            target_long_edge: self.target_long_edge,
-            decoded_pages: self.decoded_pages.len(),
-            decoded_bytes: self.decoded_bytes,
+            current_page: self.session.current_page,
+            target_long_edge: self.session.target_long_edge,
+            decoded_pages: self.session.decoded_pages.len(),
+            decoded_bytes: self.session.decoded_bytes,
             decoded_budget_bytes: self.cpu_cache_budget_bytes(),
-            textures: self.textures.len(),
+            textures: self.session.textures.len(),
             texture_bytes: self.texture_cache_bytes(),
             gpu_source_texture_bytes,
             gpu_intermediate_texture_bytes,
@@ -274,7 +283,8 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn texture_cache_bytes(&self) -> usize {
-        self.textures
+        self.session
+            .textures
             .iter()
             .map(|(_key, entry)| entry.byte_size)
             .sum()
@@ -282,7 +292,7 @@ impl SuiSuiViewApp {
 
     pub(in crate::app) fn texture_cache_budget_bytes(&self) -> usize {
         texture_cache_budget_bytes_for(
-            self.target_long_edge,
+            self.session.target_long_edge,
             self.visible_page_count(),
             self.transition.is_some(),
             texture_cache_budget_cap_bytes(&self.settings),
@@ -291,8 +301,8 @@ impl SuiSuiViewApp {
 
     fn pinned_page_indices(&self) -> HashSet<PageCacheKey> {
         let mut pinned =
-            self.pin_keys_for_indices(&self.visible_page_indices(), self.target_long_edge);
-        if self.target_long_edge > MAX_TARGET_LONG_EDGE {
+            self.pin_keys_for_indices(&self.visible_page_indices(), self.session.target_long_edge);
+        if self.session.target_long_edge > MAX_TARGET_LONG_EDGE {
             pinned.extend(self.normal_navigation_pin_keys_for_visible_pages());
         }
         pinned.extend(self.full_quality_prefetch_pin_keys());
@@ -311,22 +321,22 @@ impl SuiSuiViewApp {
     }
 
     fn full_quality_prefetch_pin_keys(&self) -> HashSet<PageCacheKey> {
-        if !self.settings.prefetch_enabled || self.target_long_edge > MAX_TARGET_LONG_EDGE {
+        if !self.settings.prefetch_enabled || self.session.target_long_edge > MAX_TARGET_LONG_EDGE {
             return HashSet::new();
         }
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             return HashSet::new();
         };
         let indices = full_quality_prefetch_indices(
             self.worker_center_page(),
             source.page_count(),
-            self.last_nav_direction,
+            self.session.last_nav_direction,
         );
         self.exact_prefetch_pin_keys_for_indices(&indices, self.exact_prefetch_pin_budget_bytes())
     }
 
     fn queued_page_turn_pin_keys(&self) -> HashSet<PageCacheKey> {
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             return HashSet::new();
         };
         if source.page_count() == 0 {
@@ -334,14 +344,15 @@ impl SuiSuiViewApp {
         }
 
         let mut keys = HashSet::new();
-        let mut page = self.current_page;
+        let mut page = self.session.current_page;
         let mut direction = None;
         if let Some(pending) = self.pending_page_turn {
             page = pending.target;
             direction = Some(pending.direction);
-            keys.extend(
-                self.pin_keys_for_indices(&self.spread_indices_for(page), self.target_long_edge),
-            );
+            keys.extend(self.pin_keys_for_indices(
+                &self.spread_indices_for(page),
+                self.session.target_long_edge,
+            ));
         }
 
         let Some(queued) = self.queued_page_turns else {
@@ -381,7 +392,7 @@ impl SuiSuiViewApp {
         let mut keys = HashSet::new();
         let mut pinned_bytes = 0usize;
         for index in indices {
-            let Some(key) = self.page_key_at(*index, self.target_long_edge) else {
+            let Some(key) = self.page_key_at(*index, self.session.target_long_edge) else {
                 continue;
             };
             let Some(byte_size) = self.decoded_page_byte_size(key) else {
@@ -403,19 +414,19 @@ impl SuiSuiViewApp {
     ) -> HashSet<PageCacheKey> {
         if !self.settings.prefetch_enabled
             || !self.settings.progressive_preview_enabled
-            || self.target_long_edge > MAX_TARGET_LONG_EDGE
-            || self.target_long_edge <= PREVIEW_TARGET_LONG_EDGE
+            || self.session.target_long_edge > MAX_TARGET_LONG_EDGE
+            || self.session.target_long_edge <= PREVIEW_TARGET_LONG_EDGE
         {
             return HashSet::new();
         }
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             return HashSet::new();
         };
 
         let indices = preview_prefetch_indices(
             self.worker_center_page(),
             source.page_count(),
-            self.last_nav_direction,
+            self.session.last_nav_direction,
             self.visible_page_count(),
         );
         self.preview_pin_keys_for_indices(&indices, already_pinned, budget_bytes)
@@ -455,7 +466,7 @@ impl SuiSuiViewApp {
     }
 
     fn visible_page_ids(&self) -> Vec<PageId> {
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             return Vec::new();
         };
         self.spread_indices()
@@ -466,7 +477,7 @@ impl SuiSuiViewApp {
 
     fn normal_navigation_pin_keys_for_visible_pages(&self) -> HashSet<PageCacheKey> {
         normal_navigation_page_keys_in_cache(
-            &self.decoded_pages,
+            &self.session.decoded_pages,
             &self.visible_page_ids(),
             self.decode_options(),
         )
@@ -500,23 +511,28 @@ impl SuiSuiViewApp {
     }
 
     fn cached_decoded_bytes_for_keys(&self, keys: &HashSet<PageCacheKey>) -> usize {
-        self.decoded_pages
+        self.session
+            .decoded_pages
             .iter()
             .filter_map(|(key, page)| keys.contains(key).then_some(page.byte_size))
             .sum()
     }
 
     fn decoded_page_byte_size(&self, requested: PageCacheKey) -> Option<usize> {
-        self.decoded_pages
+        self.session
+            .decoded_pages
             .iter()
             .find_map(|(key, page)| (*key == requested).then_some(page.byte_size))
     }
 
     pub(in crate::app) fn best_page_key(&self, requested: PageCacheKey) -> Option<PageCacheKey> {
         if self.settings.progressive_preview_enabled {
-            best_page_key_in_cache(&self.decoded_pages, requested)
+            best_page_key_in_cache(&self.session.decoded_pages, requested)
         } else {
-            best_page_key_excluding_preview_fallback_in_cache(&self.decoded_pages, requested)
+            best_page_key_excluding_preview_fallback_in_cache(
+                &self.session.decoded_pages,
+                requested,
+            )
         }
     }
 
@@ -524,7 +540,7 @@ impl SuiSuiViewApp {
         &self,
         requested: PageCacheKey,
     ) -> Option<PageCacheKey> {
-        final_quality_page_key_in_cache(&self.decoded_pages, requested)
+        final_quality_page_key_in_cache(&self.session.decoded_pages, requested)
     }
 
     #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]

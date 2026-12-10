@@ -76,7 +76,7 @@ impl SuiSuiViewApp {
     fn bookmark_rows_height(&mut self, ctx: &egui::Context) -> f32 {
         let room = ctx.screen_rect().height() - POPOVER_CHROME_HEIGHT - POPOVER_SCREEN_MARGIN * 2.0;
         let max_height = room.max(BOOKMARK_ROWS_MIN_HEIGHT);
-        if self.bookmark_filter == BookmarkFilter::ThisBook && self.book_id.is_none() {
+        if self.bookmark_filter == BookmarkFilter::ThisBook && self.session.book_id.is_none() {
             return BOOKMARK_ROWS_MIN_HEIGHT;
         }
         self.refresh_bookmark_rows_if_needed();
@@ -144,14 +144,14 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn current_page_is_bookmarked(&self) -> bool {
-        let Some(book_id) = self.book_id.as_deref() else {
+        let Some(book_id) = self.session.book_id.as_deref() else {
             return false;
         };
         let Some(source_path) = self.current_bookmark_source_path() else {
             return false;
         };
         self.store
-            .cached_page_is_bookmarked(book_id, &source_path, self.current_page)
+            .cached_page_is_bookmarked(book_id, &source_path, self.session.current_page)
     }
 
     pub(in crate::app) fn toggle_current_page_bookmark(&mut self) {
@@ -159,7 +159,7 @@ impl SuiSuiViewApp {
             crate::core::stall_trace::scope(crate::core::stall_trace::Stage::BookmarkToggle);
         self.bookmark_delete_dialog = None;
         let i18n = self.i18n();
-        let Some(book_id) = self.book_id.clone() else {
+        let Some(book_id) = self.session.book_id.clone() else {
             self.notify(i18n.text("bookmark.no_book"));
             return;
         };
@@ -167,20 +167,26 @@ impl SuiSuiViewApp {
             self.notify(i18n.text("bookmark.no_path"));
             return;
         };
-        let page = self.current_page;
+        let page = self.session.current_page;
         let title = self.default_page_bookmark_title(page);
         let page_name = self
+            .session
             .source
             .as_ref()
             .and_then(|source| source.page_name(page))
             .map(str::to_owned);
         let source_title = self
+            .session
             .source
             .as_ref()
             .map(|source| source.title().to_owned())
             .unwrap_or_default();
-        let total_pages = self.source.as_ref().map_or(0, |source| source.page_count());
-        let prewarm_source = self.source.clone();
+        let total_pages = self
+            .session
+            .source
+            .as_ref()
+            .map_or(0, |source| source.page_count());
+        let prewarm_source = self.session.source.clone();
         let prewarm_path = source_path.to_string_lossy().to_string();
         let decode = self.decode_options();
         if let Err(error) =
@@ -224,7 +230,7 @@ impl SuiSuiViewApp {
     }
 
     fn current_bookmark_source_path(&self) -> Option<std::path::PathBuf> {
-        let source = self.source.as_ref()?;
+        let source = self.session.source.as_ref()?;
         Some(self.current_bookmark_path(source.as_ref()).to_path_buf())
     }
 
@@ -459,7 +465,7 @@ impl SuiSuiViewApp {
     }
 
     fn show_bookmark_rows(&mut self, ui: &mut egui::Ui, rows_height: f32) {
-        if self.bookmark_filter == BookmarkFilter::ThisBook && self.book_id.is_none() {
+        if self.bookmark_filter == BookmarkFilter::ThisBook && self.session.book_id.is_none() {
             empty_bookmark_message(
                 ui,
                 &self.i18n().text("bookmark.empty_this_book"),
@@ -507,13 +513,13 @@ impl SuiSuiViewApp {
 
     fn show_bookmark_row(&mut self, ui: &mut egui::Ui, row: BookmarkRow) {
         let active_path = self.current_bookmark_source_path();
-        let current_book = self.book_id.as_deref() == Some(row.book_id.as_str())
+        let current_book = self.session.book_id.as_deref() == Some(row.book_id.as_str())
             && active_path.as_ref().is_some_and(|path| {
                 row.known_path
                     .as_deref()
                     .is_some_and(|row_path| row_path == path.to_string_lossy().as_ref())
             });
-        let current = current_book && row.bookmark.page == self.current_page;
+        let current = current_book && row.bookmark.page == self.session.current_page;
         let frame = Frame::new()
             .fill(if current {
                 Color32::from_rgb(31, 35, 39)
@@ -610,7 +616,7 @@ impl SuiSuiViewApp {
         let removed = match scope {
             BookmarkFilter::All => self.store.clear_all_page_bookmarks(),
             BookmarkFilter::ThisBook => {
-                let Some(book_id) = self.book_id.clone() else {
+                let Some(book_id) = self.session.book_id.clone() else {
                     self.bookmark_delete_dialog = None;
                     self.notify(self.i18n().text("bookmark.no_delete_target"));
                     return;
@@ -668,7 +674,7 @@ impl SuiSuiViewApp {
         let source_path = self
             .current_bookmark_source_path()
             .map(|path| path.to_string_lossy().to_string());
-        let book_id = self.book_id.clone();
+        let book_id = self.session.book_id.clone();
         if let Some(count) =
             self.bookmark_rows
                 .scope_count(scope, book_id.as_deref(), source_path.as_deref())
@@ -684,7 +690,7 @@ impl SuiSuiViewApp {
         let _stall_scope =
             crate::core::stall_trace::scope(crate::core::stall_trace::Stage::BookmarkList);
         let filter = self.bookmark_filter;
-        let book_id = self.book_id.clone();
+        let book_id = self.session.book_id.clone();
         let source_path = self
             .current_bookmark_source_path()
             .map(|path| path.to_string_lossy().to_string());
@@ -704,7 +710,7 @@ impl SuiSuiViewApp {
         row: &BookmarkRow,
         current_book: bool,
     ) -> BookmarkThumbnailState {
-        let source = current_book.then(|| self.source.clone()).flatten();
+        let source = current_book.then(|| self.session.source.clone()).flatten();
         let decode = self.decode_options();
         self.ensure_bookmark_thumbnails().thumbnail(
             source,
@@ -725,8 +731,9 @@ impl SuiSuiViewApp {
                 .as_deref()
                 .is_some_and(|row_path| row_path == path.to_string_lossy().as_ref())
         });
-        if self.book_id.as_deref() == Some(row.book_id.as_str()) && current_bookmark_path {
+        if self.session.book_id.as_deref() == Some(row.book_id.as_str()) && current_bookmark_path {
             let target = self
+                .session
                 .source
                 .as_ref()
                 .and_then(|source| {
@@ -735,7 +742,7 @@ impl SuiSuiViewApp {
                     })
                 })
                 .unwrap_or(row.bookmark.page);
-            let direction = if target >= self.current_page {
+            let direction = if target >= self.session.current_page {
                 super::super::NavigationDirection::Forward
             } else {
                 super::super::NavigationDirection::Backward
@@ -756,6 +763,7 @@ impl SuiSuiViewApp {
 
     fn default_page_bookmark_title(&self, page: usize) -> String {
         let page_name = self
+            .session
             .source
             .as_ref()
             .and_then(|source| source.page_display_name(page))

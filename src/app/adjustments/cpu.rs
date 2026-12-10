@@ -348,7 +348,7 @@ impl SuiSuiViewApp {
         };
         let book = self.gpu_paint_book_key();
         let effects = self.display_effects();
-        if self.source.is_none()
+        if self.session.source.is_none()
             || self.can_paint_wgsl_effects()
             || effects == ViewEffects::default()
         {
@@ -367,22 +367,27 @@ impl SuiSuiViewApp {
                     effects,
                     sampling: self.texture_sampling_for_page_key(page),
                 };
-                if self.decoded_pages.peek(&page).is_some_and(|decoded| {
-                    Input {
-                        book,
-                        key,
-                        pixels: decoded.pixels.clone(),
-                        size: decoded.image_size(),
-                    }
-                    .reservation_bytes()
-                    .is_some_and(|bytes| bytes <= budget)
-                }) {
+                if self
+                    .session
+                    .decoded_pages
+                    .peek(&page)
+                    .is_some_and(|decoded| {
+                        Input {
+                            book,
+                            key,
+                            pixels: decoded.pixels.clone(),
+                            size: decoded.image_size(),
+                        }
+                        .reservation_bytes()
+                        .is_some_and(|bytes| bytes <= budget)
+                    })
+                {
                     keys.push(key);
                 }
             }
         };
         for index in self.visible_page_indices() {
-            add_page(index, self.target_long_edge);
+            add_page(index, self.session.target_long_edge);
         }
         if let Some(transition) = &self.transition {
             for &index in &transition.from_indices {
@@ -424,7 +429,9 @@ impl SuiSuiViewApp {
                 result.image,
                 crate::app::texture_options_for_sampling(key.sampling),
             );
-            self.textures.put(key, TextureEntry { texture, byte_size });
+            self.session
+                .textures
+                .put(key, TextureEntry { texture, byte_size });
             uploaded = true;
             break;
         }

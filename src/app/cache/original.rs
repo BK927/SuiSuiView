@@ -61,9 +61,9 @@ impl SuiSuiViewApp {
             return false;
         }
         if let Some(byte_size) =
-            drop_original_page_after_texture_upload_from_cache(&mut self.decoded_pages, key)
+            drop_original_page_after_texture_upload_from_cache(&mut self.session.decoded_pages, key)
         {
-            self.decoded_bytes = self.decoded_bytes.saturating_sub(byte_size);
+            self.session.decoded_bytes = self.session.decoded_bytes.saturating_sub(byte_size);
             true
         } else {
             false
@@ -75,17 +75,18 @@ impl SuiSuiViewApp {
             || !self
                 .current_prepared_target_intent()
                 .is_original_inspection()
-            || self.target_long_edge <= MAX_TARGET_LONG_EDGE
-            || self.source.is_none()
+            || self.session.target_long_edge <= MAX_TARGET_LONG_EDGE
+            || self.session.source.is_none()
         {
             return;
         }
 
         let missing_visible_original = self.spread_indices().iter().any(|index| {
-            let Some(key) = self.page_key_at(*index, self.target_long_edge) else {
+            let Some(key) = self.page_key_at(*index, self.session.target_long_edge) else {
                 return false;
             };
-            !self.page_errors.contains_key(&key) && self.decoded_pages.peek(&key).is_none()
+            !self.session.page_errors.contains_key(&key)
+                && self.session.decoded_pages.peek(&key).is_none()
         });
         if !missing_visible_original {
             return;
@@ -93,21 +94,23 @@ impl SuiSuiViewApp {
 
         self.worker.set_page(
             self.worker_center_page(),
-            self.last_nav_direction,
-            self.target_long_edge,
+            self.session.last_nav_direction,
+            self.session.target_long_edge,
             self.visible_page_count(),
             self.worker_options(),
         );
     }
 
     fn drop_original_inspection_cache_entries(&mut self) {
-        for (key, byte_size) in drop_original_inspection_pages_from_cache(&mut self.decoded_pages) {
-            self.decoded_bytes = self.decoded_bytes.saturating_sub(byte_size);
+        for (key, byte_size) in
+            drop_original_inspection_pages_from_cache(&mut self.session.decoded_pages)
+        {
+            self.session.decoded_bytes = self.session.decoded_bytes.saturating_sub(byte_size);
             self.drop_textures_for_page(key);
         }
 
-        for key in original_inspection_texture_keys(&self.textures) {
-            let _ = self.textures.pop(&key);
+        for key in original_inspection_texture_keys(&self.session.textures) {
+            let _ = self.session.textures.pop(&key);
         }
     }
 }

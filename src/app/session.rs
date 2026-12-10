@@ -1,0 +1,100 @@
+//! State whose lifetime is one open book.
+//!
+//! Everything in [`ReaderSession`] belongs to the book on screen: its source,
+//! position, decoded pages and textures, and what is known about its pages.
+//! `SuiSuiViewApp` keeps app-lifetime state (settings, renderer, worker,
+//! windows) and the few values that cross a book switch on purpose.
+
+use super::{
+    CurrentViewState, OpenOrigin, PageCacheKey, PageMetrics, TextureCacheKey, TextureEntry,
+    ViewTargetSettle,
+};
+use crate::core::effects::ViewEffects;
+use crate::core::source::{PageId, SharedSource};
+use crate::core::state::AppSettings;
+use crate::core::worker::{NavigationDirection, PageError, PendingWorkerEvent, PreparedPage};
+use egui::Vec2;
+use lru::LruCache;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Entry limit of the prepared-page LRU; bytes are budgeted separately.
+const DECODED_PAGE_ENTRIES: usize = 64;
+/// Entry limit of the texture LRU.
+const TEXTURE_ENTRIES: usize = 12;
+
+pub(in crate::app) struct ReaderSession {
+    // Identity. All four are `Some` while a book is open and `None` otherwise.
+    // A folder refresh swaps `source` for a rebuilt snapshot of the same book.
+    pub(in crate::app) source: Option<SharedSource>,
+    pub(in crate::app) book_id: Option<String>,
+    pub(in crate::app) open_origin: Option<OpenOrigin>,
+    pub(in crate::app) opened_path: Option<PathBuf>,
+
+    // Position and the book's own view.
+    pub(in crate::app) current_page: usize,
+    pub(in crate::app) manual_zoom: f32,
+    /// Which index the Smart two-page pairing grid starts on (0 or 1). A book
+    /// whose cover is a single page needs 1, so its interior spreads pair up the
+    /// way they were drawn. `ForceMovePages` sets it; persisted per book.
+    pub(in crate::app) smart_spread_phase: u8,
+    pub(in crate::app) effects: ViewEffects,
+    pub(in crate::app) pan: Vec2,
+    pub(in crate::app) last_nav_direction: NavigationDirection,
+    pub(in crate::app) target_long_edge: u32,
+    pub(in crate::app) view_target_settle: ViewTargetSettle,
+    pub(in crate::app) current_view_state: Option<CurrentViewState>,
+
+    // Prepared pages, textures and page facts. Their keys hold `PageId`s,
+    // which every source numbers from 0, so none of this may outlive the book.
+    pub(in crate::app) decoded_pages: LruCache<PageCacheKey, Arc<PreparedPage>>,
+    pub(in crate::app) decoded_bytes: usize,
+    pub(in crate::app) page_metrics: HashMap<PageId, PageMetrics>,
+    /// Bumped whenever known page dimensions change (page_metrics or
+    /// strip_dim_hints writes/clears); keys the strip's median-dims cache so the
+    /// per-frame median is recomputed only when it can differ.
+    pub(in crate::app) strip_dims_revision: u64,
+    /// `(revision, median)` memo for `strip_source_median_dims`; a Cell so the
+    /// read-only accessor can refresh it without threading `&mut` through every
+    /// caller. Recomputed only when `strip_dims_revision` moves.
+    pub(in crate::app) strip_median_cache: Cell<Option<(u64, Option<[u32; 2]>)>>,
+    /// Kept untranslated so the placeholder follows a UI language change.
+    pub(in crate::app) page_errors: HashMap<PageCacheKey, PageError>,
+    pub(in crate::app) textures: LruCache<TextureCacheKey, TextureEntry>,
+    pub(in crate::app) deferred_worker_events: VecDeque<PendingWorkerEvent>,
+    pub(in crate::app) debug_compare_inflight: HashSet<PageCacheKey>,
+}
+
+impl ReaderSession {
+    /// The session while no book is open. `target_long_edge` is the display
+    /// target the next open plans its first-page seed decode for.
+    pub(in crate::app) fn closed(settings: &AppSettings, target_long_edge: u32) -> Self {
+        Self {
+            source: None,
+            book_id: None,
+            open_origin: None,
+            opened_path: None,
+            current_page: 0,
+            manual_zoom: 1.0,
+            smart_spread_phase: 0,
+            effects: settings.view_adjustments.effects(Default::default()),
+            pan: Vec2::ZERO,
+            last_nav_direction: NavigationDirection::Forward,
+            target_long_edge,
+            view_target_settle: ViewTargetSettle::default(),
+            current_view_state: None,
+            decoded_pages: LruCache::new(NonZeroUsize::new(DECODED_PAGE_ENTRIES).unwrap()),
+            decoded_bytes: 0,
+            page_metrics: HashMap::new(),
+            strip_dims_revision: 0,
+            strip_median_cache: Cell::new(None),
+            page_errors: HashMap::new(),
+            textures: LruCache::new(NonZeroUsize::new(TEXTURE_ENTRIES).unwrap()),
+            deferred_worker_events: VecDeque::new(),
+            debug_compare_inflight: HashSet::new(),
+        }
+    }
+}

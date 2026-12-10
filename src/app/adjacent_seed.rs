@@ -73,7 +73,7 @@ impl SuiSuiViewApp {
         let Some(seed) = seeded_page else {
             return;
         };
-        if seed.index != self.current_page {
+        if seed.index != self.session.current_page {
             return;
         }
         self.insert_seeded_page_if_matching_target(Some(seed));
@@ -86,18 +86,19 @@ impl SuiSuiViewApp {
         let Some(seed) = seeded_page else {
             return;
         };
-        if seed.key.target_long_edge != self.target_long_edge
+        if seed.key.target_long_edge != self.session.target_long_edge
             || seed.key.decode != self.decode_options()
         {
             return;
         }
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             return;
         };
         if seed.index >= source.page_count() {
             return;
         }
-        self.page_metrics
+        self.session
+            .page_metrics
             .insert(seed.key.page_id, PageMetrics::from_page(&seed.page));
         self.note_strip_dims_changed();
         self.insert_prepared_page(seed.key, seed.page);
@@ -151,10 +152,10 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn request_adjacent_seed_prefetch(&mut self) {
-        if !perf::adjacent_seed_prefetch_enabled() || self.source.is_none() {
+        if !perf::adjacent_seed_prefetch_enabled() || self.session.source.is_none() {
             return;
         }
-        if self.target_long_edge > MAX_TARGET_LONG_EDGE {
+        if self.session.target_long_edge > MAX_TARGET_LONG_EDGE {
             self.clear_adjacent_seed_cache();
             return;
         }
@@ -184,7 +185,7 @@ impl SuiSuiViewApp {
         let Some(current) = self.current_book_reference_path() else {
             return;
         };
-        let target_long_edge = self.target_long_edge;
+        let target_long_edge = self.session.target_long_edge;
         let decode = self.decode_options();
         self.retain_adjacent_seed_caches_for_current(&current, target_long_edge, decode);
 
@@ -198,7 +199,7 @@ impl SuiSuiViewApp {
         let large_source_guard = perf::adjacent_seed_memory_guard_enabled();
         let seed_target_view = self.seed_target_view_for_open(None);
         let tx = self.adjacent_seed_tx.clone();
-        let seed_order = self.last_nav_direction;
+        let seed_order = self.session.last_nav_direction;
         let ctx = self.egui_ctx.clone();
 
         let _ = thread::Builder::new()
@@ -466,7 +467,8 @@ impl SuiSuiViewApp {
         let mut caches = std::mem::take(&mut self.adjacent_seed_cache);
         let cache = caches.remove(position);
         drop_adjacent_seed_caches_off_thread(caches);
-        if cache.target_long_edge != self.target_long_edge || cache.decode != self.decode_options()
+        if cache.target_long_edge != self.session.target_long_edge
+            || cache.decode != self.decode_options()
         {
             drop_adjacent_seed_caches_off_thread(vec![cache]);
             return None;
