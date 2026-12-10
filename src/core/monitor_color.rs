@@ -10,8 +10,17 @@ pub struct DisplayLut {
     pub rgba16: Vec<u16>,
 }
 
-pub fn build_display_lut(profile: &[u8]) -> Result<DisplayLut, String> {
-    let destination = Profile::new_icc(profile).map_err(|error| error.to_string())?;
+/// Why a display profile cannot drive the output transform. The app layer
+/// shows it in the UI language; `Unusable` keeps LittleCMS's own text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DisplayLutError {
+    Unusable(String),
+    NonFiniteColors,
+}
+
+pub fn build_display_lut(profile: &[u8]) -> Result<DisplayLut, DisplayLutError> {
+    let unusable = |error: lcms2::Error| DisplayLutError::Unusable(error.to_string());
+    let destination = Profile::new_icc(profile).map_err(unusable)?;
     let source = Profile::new_srgb();
     let transform = Transform::<[f32; 3], [f32; 3]>::new(
         &source,
@@ -20,7 +29,7 @@ pub fn build_display_lut(profile: &[u8]) -> Result<DisplayLut, String> {
         PixelFormat::RGB_FLT,
         Intent::RelativeColorimetric,
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(unusable)?;
     let mut row = vec![[0.0; 3]; LUT_EDGE as usize];
     let mut rgba16 = Vec::with_capacity(LUT_EDGE.pow(3) as usize * 4);
     for blue in 0..LUT_EDGE {
@@ -32,7 +41,7 @@ pub fn build_display_lut(profile: &[u8]) -> Result<DisplayLut, String> {
             transform.transform_in_place(&mut row);
             for pixel in &row {
                 if pixel.iter().any(|value| !value.is_finite()) {
-                    return Err("The display profile produced non-finite colors".to_owned());
+                    return Err(DisplayLutError::NonFiniteColors);
                 }
                 rgba16.extend(pixel.map(unit_to_half));
                 rgba16.push(0x3c00);
@@ -93,6 +102,9 @@ mod tests {
 
     #[test]
     fn display_lut_rejects_invalid_profile() {
-        assert!(build_display_lut(b"invalid ICC").is_err());
+        assert!(matches!(
+            build_display_lut(b"invalid ICC"),
+            Err(DisplayLutError::Unusable(_))
+        ));
     }
 }

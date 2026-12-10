@@ -1,6 +1,6 @@
 use super::gpu::OutputLut;
-use super::MonitorColorStatus;
-use crate::core::monitor_color::build_display_lut;
+use super::{MonitorColorFallback, MonitorColorStatus};
+use crate::core::monitor_color::{build_display_lut, DisplayLutError};
 use std::collections::{hash_map::DefaultHasher, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::Read;
@@ -8,7 +8,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 const RECHECK_INTERVAL: Duration = Duration::from_secs(5);
-const MAX_PROFILE_BYTES: u64 = 16 * 1024 * 1024;
+pub(super) const MAX_PROFILE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(super) struct LoadedProfile {
@@ -25,13 +25,18 @@ pub(super) struct ProfileLoader {
 }
 
 impl ProfileLoader {
-    pub fn start(ctx: egui::Context, state: egui_wgpu::RenderState) -> Result<Self, String> {
+    pub fn start(
+        ctx: egui::Context,
+        state: egui_wgpu::RenderState,
+    ) -> Result<Self, MonitorColorFallback> {
         let (requests, receiver) = mpsc::channel();
         let (sender, results) = mpsc::channel();
         std::thread::Builder::new()
             .name("suisuiview-display-profile".to_owned())
             .spawn(move || run(receiver, sender, ctx, state))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| MonitorColorFallback::WorkerStartFailed {
+                error: error.to_string(),
+            })?;
         Ok(Self { requests, results })
     }
 }
@@ -107,7 +112,7 @@ fn load_inner(
     display: &str,
     cache: &mut VecDeque<(u64, Arc<OutputLut>)>,
     state: &egui_wgpu::RenderState,
-) -> Result<(u64, Option<Arc<OutputLut>>, MonitorColorStatus), String> {
+) -> Result<(u64, Option<Arc<OutputLut>>, MonitorColorStatus), MonitorColorFallback> {
     #[cfg(target_os = "windows")]
     let path = super::windows::default_profile(display)?;
     #[cfg(not(target_os = "windows"))]
@@ -118,18 +123,23 @@ fn load_inner(
     let Some(path) = path else {
         return Ok((0, None, MonitorColorStatus::SystemSrgb));
     };
-    let metadata = std::fs::metadata(&path)
-        .map_err(|error| format!("Cannot open display profile: {error}"))?;
+    let metadata =
+        std::fs::metadata(&path).map_err(|error| MonitorColorFallback::ProfileOpenFailed {
+            error: error.to_string(),
+        })?;
     if metadata.len() > MAX_PROFILE_BYTES {
-        return Err("Display profile exceeds the 16 MiB limit".to_owned());
+        return Err(MonitorColorFallback::ProfileTooLarge);
     }
     // File reads, hashing and LittleCMS transforms all stay on this worker.
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     std::fs::File::open(&path)
         .and_then(|file| file.take(MAX_PROFILE_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|error| format!("Cannot read display profile: {error}"))?;
+        .map_err(|error| MonitorColorFallback::ProfileReadFailed {
+            error: error.to_string(),
+        })?;
+    // The file grew past the limit after the size check.
     if bytes.len() as u64 > MAX_PROFILE_BYTES {
-        return Err("Display profile grew beyond the limit".to_owned());
+        return Err(MonitorColorFallback::ProfileTooLarge);
     }
     let mut hasher = DefaultHasher::new();
     bytes.hash(&mut hasher);
@@ -140,7 +150,10 @@ fn load_inner(
         cache.push_front(entry);
         lut
     } else {
-        let values = build_display_lut(&bytes)?;
+        let values = build_display_lut(&bytes).map_err(|error| match error {
+            DisplayLutError::Unusable(error) => MonitorColorFallback::ProfileUnusable { error },
+            DisplayLutError::NonFiniteColors => MonitorColorFallback::ProfileNonFiniteColors,
+        })?;
         let lut = Arc::new(OutputLut::new(
             &state.device,
             &state.queue,

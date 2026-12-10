@@ -251,7 +251,7 @@ impl SuiSuiViewApp {
                     if settings.monitor_color_management {
                         let status = super::monitor_color::status(ctx);
                         let response = ui.small(status.label(i18n));
-                        if let Some(detail) = status.detail() {
+                        if let Some(detail) = status.detail(i18n) {
                             response.on_hover_text(detail);
                         }
                     }

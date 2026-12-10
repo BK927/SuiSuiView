@@ -22,8 +22,84 @@ pub(crate) enum MonitorColorStatus {
     },
     SystemSrgb,
     Fallback {
-        reason: String,
+        reason: MonitorColorFallback,
     },
+}
+
+/// Why monitor color management fell back to sRGB output. The hover text
+/// shows it in the UI language; `error` fields keep the text Windows or
+/// LittleCMS gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MonitorColorFallback {
+    WorkerStartFailed {
+        error: String,
+    },
+    WorkerStopped,
+    NoActiveDisplay,
+    RendererUnavailable,
+    WindowExceedsTextureLimit,
+    SceneBudgetExceeded,
+    /// A Windows color-system call failed with this Win32 error code.
+    ProfileQueryFailed {
+        call: &'static str,
+        code: u32,
+    },
+    InvalidProfileName,
+    ProfileOpenFailed {
+        error: String,
+    },
+    ProfileReadFailed {
+        error: String,
+    },
+    ProfileTooLarge,
+    ProfileUnusable {
+        error: String,
+    },
+    ProfileNonFiniteColors,
+}
+
+const MAX_SCENE_BYTES: u64 = 128 * 1024 * 1024;
+
+impl MonitorColorFallback {
+    pub(crate) fn text(&self, i18n: crate::core::i18n::I18n) -> String {
+        let mib = |bytes: u64| (bytes / (1024 * 1024)).to_string();
+        match self {
+            Self::WorkerStartFailed { error } => i18n.with_vars(
+                "adjust.monitor.reason.worker_start_failed",
+                &[("error", error.clone())],
+            ),
+            Self::WorkerStopped => i18n.text("adjust.monitor.reason.worker_stopped"),
+            Self::NoActiveDisplay => i18n.text("adjust.monitor.reason.no_display"),
+            Self::RendererUnavailable => i18n.text("adjust.monitor.reason.renderer_unavailable"),
+            Self::WindowExceedsTextureLimit => i18n.text("adjust.monitor.reason.window_too_large"),
+            Self::SceneBudgetExceeded => i18n.with_vars(
+                "adjust.monitor.reason.scene_budget",
+                &[("limit", mib(MAX_SCENE_BYTES))],
+            ),
+            Self::ProfileQueryFailed { call, code } => i18n.with_vars(
+                "adjust.monitor.reason.profile_query_failed",
+                &[("call", (*call).to_owned()), ("code", code.to_string())],
+            ),
+            Self::InvalidProfileName => i18n.text("adjust.monitor.reason.invalid_profile_name"),
+            Self::ProfileOpenFailed { error } => i18n.with_vars(
+                "adjust.monitor.reason.profile_open_failed",
+                &[("error", error.clone())],
+            ),
+            Self::ProfileReadFailed { error } => i18n.with_vars(
+                "adjust.monitor.reason.profile_read_failed",
+                &[("error", error.clone())],
+            ),
+            Self::ProfileTooLarge => i18n.with_vars(
+                "adjust.monitor.reason.profile_too_large",
+                &[("limit", mib(loader::MAX_PROFILE_BYTES))],
+            ),
+            Self::ProfileUnusable { error } => i18n.with_vars(
+                "adjust.monitor.reason.profile_unusable",
+                &[("error", error.clone())],
+            ),
+            Self::ProfileNonFiniteColors => i18n.text("adjust.monitor.reason.profile_non_finite"),
+        }
+    }
 }
 
 impl MonitorColorStatus {
@@ -39,9 +115,9 @@ impl MonitorColorStatus {
         }
     }
 
-    pub(crate) fn detail(&self) -> Option<&str> {
+    pub(crate) fn detail(&self, i18n: crate::core::i18n::I18n) -> Option<String> {
         match self {
-            Self::Fallback { reason } => Some(reason),
+            Self::Fallback { reason } => Some(reason.text(i18n)),
             _ => None,
         }
     }
@@ -113,7 +189,7 @@ impl MonitorColor {
             set_status(
                 ctx,
                 MonitorColorStatus::Fallback {
-                    reason: "No active display".to_owned(),
+                    reason: MonitorColorFallback::NoActiveDisplay,
                 },
             );
         }
@@ -132,7 +208,7 @@ impl MonitorColor {
                     set_status(
                         ctx,
                         MonitorColorStatus::Fallback {
-                            reason: "The display profile worker stopped".to_owned(),
+                            reason: MonitorColorFallback::WorkerStopped,
                         },
                     );
                     break;
@@ -178,7 +254,7 @@ impl MonitorColor {
             set_status(
                 ctx,
                 MonitorColorStatus::Fallback {
-                    reason: "The display composition renderer is unavailable".to_owned(),
+                    reason: MonitorColorFallback::RendererUnavailable,
                 },
             );
             return false;
@@ -194,7 +270,7 @@ impl MonitorColor {
             set_status(
                 ctx,
                 MonitorColorStatus::Fallback {
-                    reason: "The window exceeds the GPU texture limit".to_owned(),
+                    reason: MonitorColorFallback::WindowExceedsTextureLimit,
                 },
             );
             return false;
@@ -202,12 +278,12 @@ impl MonitorColor {
         let scene_bytes = u64::from(size[0])
             * u64::from(size[1])
             * u64::from(SCENE_FORMAT.block_copy_size(None).unwrap_or(8));
-        if scene_bytes > 128 * 1024 * 1024 {
+        if scene_bytes > MAX_SCENE_BYTES {
             self.scene = None;
             set_status(
                 ctx,
                 MonitorColorStatus::Fallback {
-                    reason: "Display color correction exceeds the 128 MiB scene budget".to_owned(),
+                    reason: MonitorColorFallback::SceneBudgetExceeded,
                 },
             );
             return false;

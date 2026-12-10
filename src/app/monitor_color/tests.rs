@@ -15,6 +15,61 @@ fn monitor_color_off_has_no_worker_or_gpu_state() {
 }
 
 #[test]
+fn monitor_color_fallback_reasons_are_localized() {
+    use super::{MonitorColorFallback, MonitorColorStatus};
+    use crate::core::i18n::{I18n, ResolvedLanguage};
+
+    let reasons = [
+        MonitorColorFallback::WorkerStartFailed {
+            error: "os error 8".to_owned(),
+        },
+        MonitorColorFallback::WorkerStopped,
+        MonitorColorFallback::NoActiveDisplay,
+        MonitorColorFallback::RendererUnavailable,
+        MonitorColorFallback::WindowExceedsTextureLimit,
+        MonitorColorFallback::SceneBudgetExceeded,
+        MonitorColorFallback::ProfileQueryFailed {
+            call: "WcsGetUsePerUserProfiles",
+            code: 5,
+        },
+        MonitorColorFallback::InvalidProfileName,
+        MonitorColorFallback::ProfileOpenFailed {
+            error: "os error 2".to_owned(),
+        },
+        MonitorColorFallback::ProfileReadFailed {
+            error: "os error 5".to_owned(),
+        },
+        MonitorColorFallback::ProfileTooLarge,
+        MonitorColorFallback::ProfileUnusable {
+            error: "Corrupted memory profile".to_owned(),
+        },
+        MonitorColorFallback::ProfileNonFiniteColors,
+    ];
+    let en = I18n::resolved(ResolvedLanguage::EnUs);
+    let ko = I18n::resolved(ResolvedLanguage::KoKr);
+    for reason in reasons {
+        let english = reason.text(en);
+        let korean = reason.text(ko);
+        assert!(!english.starts_with("adjust.monitor.reason."), "{english}");
+        assert!(!english.contains('{') && !korean.contains('{'), "{korean}");
+        assert_ne!(english, korean);
+        let status = MonitorColorStatus::Fallback { reason };
+        assert_eq!(status.detail(ko), Some(korean));
+    }
+    assert_eq!(
+        MonitorColorFallback::SceneBudgetExceeded.text(en),
+        "Display color correction exceeds the 128 MiB scene budget"
+    );
+    assert!(MonitorColorFallback::ProfileQueryFailed {
+        call: "GetColorDirectoryW",
+        code: 1168,
+    }
+    .text(ko)
+    .contains("GetColorDirectoryW"));
+    assert_eq!(MonitorColorStatus::SystemSrgb.detail(ko), None);
+}
+
+#[test]
 fn monitor_color_ignores_previous_monitor_completion() {
     let ctx = egui::Context::default();
     let mut controller = super::MonitorColor {

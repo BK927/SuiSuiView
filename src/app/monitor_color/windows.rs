@@ -1,6 +1,7 @@
 //! Only query the OS-visible STANDARD default. Do not enumerate installed ICC
 //! files: that would bypass Advanced Color's sRGB/synthetic-profile contract.
 #![allow(unsafe_code)]
+use super::MonitorColorFallback;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -16,12 +17,12 @@ use windows_sys::Win32::UI::ColorSystem::{
 const CLASS_MONITOR: u32 = u32::from_be_bytes(*b"mntr");
 const MAX_PROFILE_NAME_BYTES: u32 = 64 * 1024;
 
-pub(super) fn default_profile(display: &str) -> Result<Option<PathBuf>, String> {
+pub(super) fn default_profile(display: &str) -> Result<Option<PathBuf>, MonitorColorFallback> {
     let display: Vec<u16> = display.encode_utf16().chain(Some(0)).collect();
     let mut per_user = 0;
     // SAFETY: display is NUL-terminated and all output pointers are valid.
     if unsafe { WcsGetUsePerUserProfiles(display.as_ptr(), CLASS_MONITOR, &mut per_user) } == 0 {
-        return Err(last_error("Cannot query display profile policy"));
+        return Err(last_error("WcsGetUsePerUserProfiles"));
     }
     let scope = if per_user != 0 {
         WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER
@@ -49,13 +50,16 @@ pub(super) fn default_profile(display: &str) -> Result<Option<PathBuf>, String> 
         ) {
             return Ok(None);
         }
-        return Err(format!("Cannot query display profile ({error})"));
+        return Err(MonitorColorFallback::ProfileQueryFailed {
+            call: "WcsGetDefaultColorProfileSize",
+            code: error,
+        });
     }
     if bytes == 0 {
         return Ok(None);
     }
     if bytes > MAX_PROFILE_NAME_BYTES || bytes % 2 != 0 {
-        return Err("Invalid display profile name size".to_owned());
+        return Err(MonitorColorFallback::InvalidProfileName);
     }
     let mut name = vec![0; bytes as usize / 2];
     // SAFETY: name has exactly the byte capacity requested by the OS.
@@ -71,7 +75,7 @@ pub(super) fn default_profile(display: &str) -> Result<Option<PathBuf>, String> 
         )
     } == 0
     {
-        return Err(last_error("Cannot read display profile name"));
+        return Err(last_error("WcsGetDefaultColorProfile"));
     }
     let path = PathBuf::from(wide_string(&name));
     if path.as_os_str().is_empty() {
@@ -85,7 +89,7 @@ pub(super) fn default_profile(display: &str) -> Result<Option<PathBuf>, String> 
     unsafe { GetColorDirectoryW(std::ptr::null(), std::ptr::null_mut(), &mut directory_bytes) };
     if directory_bytes == 0 || directory_bytes > MAX_PROFILE_NAME_BYTES || directory_bytes % 2 != 0
     {
-        return Err(last_error("Cannot query color directory"));
+        return Err(last_error("GetColorDirectoryW"));
     }
     let mut directory = vec![0; directory_bytes as usize / 2];
     // SAFETY: directory provides the OS-requested writable byte capacity.
@@ -97,7 +101,7 @@ pub(super) fn default_profile(display: &str) -> Result<Option<PathBuf>, String> 
         )
     } == 0
     {
-        return Err(last_error("Cannot read color directory"));
+        return Err(last_error("GetColorDirectoryW"));
     }
     Ok(Some(PathBuf::from(wide_string(&directory)).join(path)))
 }
@@ -106,7 +110,8 @@ fn wide_string(value: &[u16]) -> OsString {
     OsString::from_wide(&value[..value.iter().position(|v| *v == 0).unwrap_or(value.len())])
 }
 
-fn last_error(context: &str) -> String {
+fn last_error(call: &'static str) -> MonitorColorFallback {
     // SAFETY: GetLastError has no preconditions and does not retain resources.
-    format!("{context} ({})", unsafe { GetLastError() })
+    let code = unsafe { GetLastError() };
+    MonitorColorFallback::ProfileQueryFailed { call, code }
 }
