@@ -599,8 +599,10 @@ mod tests {
     #[test]
     fn single_setting_update_preserves_notice() {
         let base = unique_base("state-domain-preservation");
-        let mut state = PersistedState::default();
-        state.fast_start_failure = Some(notice("existing", false));
+        let state = PersistedState {
+            fast_start_failure: Some(notice("existing", false)),
+            ..PersistedState::default()
+        };
         fs::create_dir_all(&base).unwrap();
         fs::write(
             base.join("state.json"),

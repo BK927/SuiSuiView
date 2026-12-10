@@ -313,7 +313,7 @@ mod tests {
         let h = 48;
         let gray = 120u8;
         let mut pixels = vec![0u8; w * h * 4];
-        for chunk in pixels.chunks_exact_mut(4) {
+        for chunk in pixels.as_chunks_mut::<4>().0 {
             chunk.copy_from_slice(&[gray, gray, gray, 255]);
         }
         deband_rgba(
@@ -327,7 +327,7 @@ mod tests {
                 grain: 0.8,
             },
         );
-        for chunk in pixels.chunks_exact(4) {
+        for chunk in pixels.as_chunks::<4>().0 {
             for &c in &chunk[..3] {
                 assert!(
                     (c as i32 - gray as i32).abs() <= 1,

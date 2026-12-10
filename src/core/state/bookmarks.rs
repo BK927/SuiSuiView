@@ -205,7 +205,7 @@ impl StateStore {
                     }
                 }
                 let mut ordered: Vec<(String, u64)> = candidates.into_iter().collect();
-                ordered.sort_by(|left, right| right.1.cmp(&left.1));
+                ordered.sort_by_key(|entry| std::cmp::Reverse(entry.1));
                 let mut records = Vec::with_capacity(limit.min(ordered.len()));
                 for (book_id, _) in ordered {
                     if records.len() >= limit {
@@ -221,7 +221,7 @@ impl StateStore {
                         }
                     }
                 }
-                records.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+                records.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at));
                 records.truncate(limit);
                 return records;
             }
@@ -237,7 +237,7 @@ impl StateStore {
                 .last()
                 .is_some_and(|path| !path.is_empty())
         });
-        records.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+        records.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at));
         records.truncate(limit);
         records
     }

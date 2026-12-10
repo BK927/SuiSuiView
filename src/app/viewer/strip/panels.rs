@@ -152,7 +152,7 @@ fn sample_row(
         count += 1;
         x += col_step;
     }
-    let mean = if count > 0 { sum / count } else { 0 };
+    let mean = sum.checked_div(count).unwrap_or(0);
     (max - min <= ROW_UNIFORM_SPREAD, mean)
 }
 

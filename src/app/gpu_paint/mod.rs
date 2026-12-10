@@ -262,7 +262,7 @@ impl CallbackTrait for GpuEffectCallback {
         };
         resources
             .display_scale_capture
-            .begin_draw(&self.ctx, source_slot, self.source_key);
+            .begin_draw(&self.ctx, source_slot);
         resources.request_inspection = self
             .inspection
             .map(|inspection| (inspection, destination_rect, self.draw_id));

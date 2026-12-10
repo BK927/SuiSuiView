@@ -193,10 +193,7 @@ impl MonitorColor {
                 },
             );
         }
-        loop {
-            let Some(loader) = &self.loader else {
-                break;
-            };
+        while let Some(loader) = &self.loader {
             match loader.results.try_recv() {
                 Ok(loaded) => self.accept_loaded(ctx, loaded),
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,

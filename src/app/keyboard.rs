@@ -41,7 +41,7 @@ impl SuiSuiViewApp {
             ctx.wants_keyboard_input(),
         );
         match route {
-            KeyboardRoute::Block | KeyboardRoute::DelegateToOverlay => return,
+            KeyboardRoute::Block | KeyboardRoute::DelegateToOverlay => (),
             KeyboardRoute::DismissOverlay => match layer {
                 KeyboardLayer::FastStartFailure => {
                     self.dismiss_fast_start_failure_notice();

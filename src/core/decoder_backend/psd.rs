@@ -38,7 +38,7 @@ fn rgba_from_u16_preview_colorspace(
         ColorSpace::RGB => {
             expect_len(pixels.len(), pixel_count * 3, "RGB16")?;
             let mut rgba = Vec::with_capacity(pixel_count * 4);
-            for rgb in pixels.chunks_exact(3) {
+            for rgb in pixels.as_chunks::<3>().0 {
                 rgba.extend_from_slice(&[
                     u16_preview_channel(rgb[0]),
                     u16_preview_channel(rgb[1]),
@@ -51,7 +51,7 @@ fn rgba_from_u16_preview_colorspace(
         ColorSpace::RGBA => {
             expect_len(pixels.len(), pixel_count * 4, "RGBA16")?;
             let mut rgba = Vec::with_capacity(pixel_count * 4);
-            for pixel in pixels.chunks_exact(4) {
+            for pixel in pixels.as_chunks::<4>().0 {
                 rgba.extend_from_slice(&[
                     u16_preview_channel(pixel[0]),
                     u16_preview_channel(pixel[1]),
@@ -73,7 +73,7 @@ fn rgba_from_u16_preview_colorspace(
         ColorSpace::LumaA => {
             expect_len(pixels.len(), pixel_count * 2, "luma-alpha16")?;
             let mut rgba = Vec::with_capacity(pixel_count * 4);
-            for pair in pixels.chunks_exact(2) {
+            for pair in pixels.as_chunks::<2>().0 {
                 let gray = u16_preview_channel(pair[0]);
                 rgba.extend_from_slice(&[gray, gray, gray, u16_preview_channel(pair[1])]);
             }

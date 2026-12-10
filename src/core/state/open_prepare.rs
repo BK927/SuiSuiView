@@ -714,13 +714,11 @@ fn reset_global_reading_position(record: &mut BookRecord) {
 fn migrate_manual_scope(source: &BookRecord, destination: &mut BookRecord, expected_path: &str) {
     destination
         .page_bookmarks
-        .extend(source.page_bookmarks.iter().filter_map(|bookmark| {
-            (bookmark.source_path == expected_path).then(|| {
+        .extend(source.page_bookmarks.iter().filter(|&bookmark| bookmark.source_path == expected_path).map(|bookmark| {
                 let mut bookmark = bookmark.clone();
                 bookmark.source_path = expected_path.to_owned();
                 bookmark
-            })
-        }));
+            }));
     destination.page_bookmarks.sort_by(page_bookmark_order);
 }
 

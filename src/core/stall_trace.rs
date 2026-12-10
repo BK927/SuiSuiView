@@ -36,10 +36,24 @@ mod enabled;
 #[cfg(feature = "stall-diagnostics")]
 pub use enabled::{scope, start_session};
 
+/// Zero-sized stand-in for the enabled build's guard, so call sites bind it
+/// the same way (`let _scope = scope(...)`) and it lives to the end of the
+/// scope in both builds.
 #[cfg(not(feature = "stall-diagnostics"))]
-#[inline]
-pub fn scope(_stage: Stage) {}
+pub struct Scope;
 
 #[cfg(not(feature = "stall-diagnostics"))]
 #[inline]
-pub fn start_session() {}
+pub fn scope(_stage: Stage) -> Scope {
+    Scope
+}
+
+/// Stand-in for the enabled build's session handle; see [`Scope`].
+#[cfg(not(feature = "stall-diagnostics"))]
+pub struct Session;
+
+#[cfg(not(feature = "stall-diagnostics"))]
+#[inline]
+pub fn start_session() -> Option<Session> {
+    None
+}

@@ -66,6 +66,9 @@ pub(super) fn clear_cache_on_source_or_decode_change(
     }
 }
 
+// One caller passes the previous and current context side by side, like
+// `clear_cache_on_source_or_decode_change`; a params struct would only rename them.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn clear_published_app_cache_hints_on_context_change(
     source: &Option<SharedSource>,
     previous_book_id: Option<&str>,

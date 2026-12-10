@@ -543,7 +543,9 @@ fn transpose_rgba_anti(width: usize, height: usize, rgba: &[u8]) -> Option<Vec<u
 }
 
 fn copy_reversed_rgba_row(src: &[u8], dst: &mut [u8]) {
-    for (src_pixel, dst_pixel) in src.chunks_exact(4).rev().zip(dst.chunks_exact_mut(4)) {
+    let (src_pixels, _) = src.as_chunks::<4>();
+    let (dst_pixels, _) = dst.as_chunks_mut::<4>();
+    for (src_pixel, dst_pixel) in src_pixels.iter().rev().zip(dst_pixels) {
         dst_pixel.copy_from_slice(src_pixel);
     }
 }

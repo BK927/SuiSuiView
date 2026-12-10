@@ -277,8 +277,8 @@ fn extract_tile_from_pixels(
 }
 
 fn page_is_unscaled_original(page: &PreparedPage) -> bool {
-    page.display_width == page.original_width as usize
-        && page.display_height == page.original_height as usize
+    page.display_width == page.original_width
+        && page.display_height == page.original_height
 }
 
 /// Higher mean composite score wins; within `PROBE_TIE_MARGIN` the two are a tie and FSR wins.

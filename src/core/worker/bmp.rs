@@ -148,7 +148,7 @@ fn sample_bmp_to_rgba(
         let output = &mut raw[output_start..output_end];
         match header.bits_per_pixel {
             24 | 32 => {
-                for (&source_offset, rgba) in x_offsets.iter().zip(output.chunks_exact_mut(4)) {
+                for (&source_offset, rgba) in x_offsets.iter().zip(output.as_chunks_mut::<4>().0) {
                     rgba.copy_from_slice(&[
                         row[source_offset + 2],
                         row[source_offset + 1],

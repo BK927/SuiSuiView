@@ -188,7 +188,7 @@ fn read_header_line(reader: &mut impl BufRead) -> Result<Option<String>, FrameEr
             return Err(FrameError::Malformed("stream ended inside a header".into()));
         }
         let newline = available.iter().position(|byte| *byte == b'\n');
-        let take = newline.map_or(available.len(), |position| position);
+        let take = newline.unwrap_or(available.len());
         line.extend_from_slice(&available[..take]);
         reader.consume(newline.map_or(take, |position| position + 1));
         if line.len() > MAX_HEADER_LINE_BYTES {

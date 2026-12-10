@@ -1,6 +1,6 @@
 //! On-demand observations of the branches that actually prepared a display.
 //! No timers, allocations or publication run while the scale tooltip is closed.
-use super::{GpuDisplayRect, GpuPaintSourceKey};
+use super::GpuDisplayRect;
 use crate::core::i18n::I18n;
 use crate::core::state::{
     WgpuDownscaleMethod, WgpuScaleDirection, WgpuScalePlan, WgpuUpscaleMethod,
@@ -51,7 +51,6 @@ pub(in crate::app) struct ActualDisplayScale {
 #[derive(Clone, Copy)]
 pub(in crate::app) struct DisplayScaleEntry {
     pub slot: u64,
-    pub source_key: GpuPaintSourceKey,
     pub actual: ActualDisplayScale,
     sr_upscaler: WgpuUpscaleMethod,
 }
@@ -113,12 +112,7 @@ pub(super) struct DisplayScaleCapture {
 }
 
 impl DisplayScaleCapture {
-    pub(super) fn begin_draw(
-        &mut self,
-        ctx: &egui::Context,
-        slot: u64,
-        source_key: GpuPaintSourceKey,
-    ) {
+    pub(super) fn begin_draw(&mut self, ctx: &egui::Context, slot: u64) {
         let pass = ctx.cumulative_pass_nr();
         if self.pass != Some(pass) {
             self.pass = Some(pass);
@@ -140,7 +134,6 @@ impl DisplayScaleCapture {
         {
             self.entries[index] = Some(DisplayScaleEntry {
                 slot,
-                source_key,
                 actual: ActualDisplayScale {
                     downscale: None,
                     upscaler: WgpuUpscaleMethod::None,
@@ -322,18 +315,7 @@ mod tests {
 
     #[test]
     fn actual_display_scale_replaces_fallback_with_ready_sr_and_bounds_slots() {
-        use crate::app::PageCacheKey;
-        use crate::core::source::PageId;
-        use crate::core::worker::DecodeOptions;
         let ctx = egui::Context::default();
-        let key = GpuPaintSourceKey {
-            book: 1,
-            page: PageCacheKey {
-                page_id: PageId(1),
-                target_long_edge: 64,
-                decode: DecodeOptions::default(),
-            },
-        };
         let display = GpuDisplayRect {
             origin: [0, 0],
             visible_size: [48, 48],
@@ -341,12 +323,12 @@ mod tests {
             full_size: [48, 48],
         };
         let mut capture = DisplayScaleCapture::default();
-        capture.begin_draw(&ctx, 1, key);
+        capture.begin_draw(&ctx, 1);
         assert!(!capture.enabled);
         request_capture(&ctx);
         // A real callback starts collecting once in the next prepare pass.
         capture.pass = None;
-        capture.begin_draw(&ctx, 1, key);
+        capture.begin_draw(&ctx, 1);
         let model = WgpuUpscaleMethod::WgslAnime4kV32CnnX2M;
         capture.resolve(
             1,
@@ -380,7 +362,7 @@ mod tests {
             DisplayScaleReason::SrPendingFallback
         );
         for slot in 2..20 {
-            capture.begin_draw(&ctx, slot, key);
+            capture.begin_draw(&ctx, slot);
         }
         assert_eq!(capture.entries.iter().flatten().count(), CAPACITY);
     }

@@ -464,11 +464,9 @@ pub(in crate::app) enum PageVisual {
         render_info: PageRenderInfo,
     },
     Loading {
-        index: usize,
         size: Option<Vec2>,
     },
     Failed {
-        index: usize,
         size: Option<Vec2>,
         message: String,
     },

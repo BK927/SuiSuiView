@@ -94,7 +94,7 @@ pub(super) fn run_thumbnail_worker(
                 let _ = event_tx.send(event);
                 ctx.request_repaint();
             }
-            BookmarkThumbnailCommand::ForgetRemoved { store } => pending_forget = Some(store),
+            BookmarkThumbnailCommand::ForgetRemoved { store } => pending_forget = Some(*store),
             BookmarkThumbnailCommand::Shutdown => break,
         }
     }

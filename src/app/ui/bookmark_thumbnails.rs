@@ -60,9 +60,10 @@ pub(super) enum BookmarkThumbnailCommand {
     },
     /// Delete cached thumbnails of bookmarks missing from `store`. The worker
     /// runs it once its queue is empty and keeps only the newest snapshot, so
-    /// thumbnail requests go first and a burst of deletions scans once.
+    /// thumbnail requests go first and a burst of deletions scans once. Boxed
+    /// so the rare snapshot does not inflate every queued `Request`.
     ForgetRemoved {
-        store: StateStore,
+        store: Box<StateStore>,
     },
     Shutdown,
 }
@@ -216,7 +217,9 @@ impl BookmarkThumbnails {
     pub(in crate::app) fn forget_removed_bookmarks(&mut self, store: StateStore) {
         let _ = self
             .command_tx
-            .send(BookmarkThumbnailCommand::ForgetRemoved { store });
+            .send(BookmarkThumbnailCommand::ForgetRemoved {
+                store: Box::new(store),
+            });
     }
 
     fn enqueue_request(

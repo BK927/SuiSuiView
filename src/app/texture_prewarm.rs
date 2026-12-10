@@ -264,6 +264,24 @@ fn opposite_direction(direction: NavigationDirection) -> NavigationDirection {
 }
 
 #[cfg(test)]
+fn prewarm_uses_egui_texture(
+    image_size: [usize; 2],
+    original_size: Vec2,
+    spread_scale: Option<f32>,
+    pixels_per_point: f32,
+    deband: ResolvedDeband,
+) -> bool {
+    prewarm_uses_egui_texture_with_downscale(
+        image_size,
+        original_size,
+        spread_scale,
+        pixels_per_point,
+        deband,
+        WGPU_DOWNSCALE_METHOD,
+    )
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -357,22 +375,4 @@ mod tests {
 
         assert_eq!(pages, vec![1, 2]);
     }
-}
-
-#[cfg(test)]
-fn prewarm_uses_egui_texture(
-    image_size: [usize; 2],
-    original_size: Vec2,
-    spread_scale: Option<f32>,
-    pixels_per_point: f32,
-    deband: ResolvedDeband,
-) -> bool {
-    prewarm_uses_egui_texture_with_downscale(
-        image_size,
-        original_size,
-        spread_scale,
-        pixels_per_point,
-        deband,
-        WGPU_DOWNSCALE_METHOD,
-    )
 }

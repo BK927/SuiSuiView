@@ -1071,12 +1071,12 @@ fn state_save_failure_text(i18n: crate::core::i18n::I18n, error: &std::io::Error
     i18n.with_vars("status.state_save_failed", &[("error", reason)])
 }
 
-fn reading_position_page_name_for_open<'a>(
+fn reading_position_page_name_for_open(
     origin: Option<OpenOrigin>,
     remember_archive_page_name: bool,
-    source: &'a dyn BookSource,
+    source: &dyn BookSource,
     page: usize,
-) -> Option<&'a str> {
+) -> Option<&str> {
     match origin {
         // A folder's content fingerprint changes whenever its page set changes.
         // Saving the name unconditionally lets automatic resume follow the same

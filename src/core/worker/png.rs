@@ -563,22 +563,26 @@ fn copy_png_row_to_rgba(
 
     match color_type {
         PngColorType::Grayscale => {
-            for (gray, rgba) in row[..width].iter().zip(output.chunks_exact_mut(4)) {
+            for (gray, rgba) in row[..width].iter().zip(output.as_chunks_mut::<4>().0) {
                 rgba.copy_from_slice(&[*gray, *gray, *gray, 255]);
             }
         }
         PngColorType::GrayscaleAlpha => {
             for (pair, rgba) in row[..expected_input]
-                .chunks_exact(2)
-                .zip(output.chunks_exact_mut(4))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(output.as_chunks_mut::<4>().0)
             {
                 rgba.copy_from_slice(&[pair[0], pair[0], pair[0], pair[1]]);
             }
         }
         PngColorType::Rgb => {
             for (rgb, rgba) in row[..expected_input]
-                .chunks_exact(3)
-                .zip(output.chunks_exact_mut(4))
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(output.as_chunks_mut::<4>().0)
             {
                 rgba.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
             }
@@ -621,20 +625,20 @@ fn sample_png_row_to_rgba(
     let output = &mut raw[output_start..output_end];
     match color_type {
         PngColorType::Grayscale => {
-            for (&source_x, rgba) in x_indices.iter().zip(output.chunks_exact_mut(4)) {
+            for (&source_x, rgba) in x_indices.iter().zip(output.as_chunks_mut::<4>().0) {
                 let gray = row[source_x];
                 rgba.copy_from_slice(&[gray, gray, gray, 255]);
             }
         }
         PngColorType::GrayscaleAlpha => {
-            for (&source_x, rgba) in x_indices.iter().zip(output.chunks_exact_mut(4)) {
+            for (&source_x, rgba) in x_indices.iter().zip(output.as_chunks_mut::<4>().0) {
                 let source_offset = source_x * 2;
                 let gray = row[source_offset];
                 rgba.copy_from_slice(&[gray, gray, gray, row[source_offset + 1]]);
             }
         }
         PngColorType::Rgb => {
-            for (&source_x, rgba) in x_indices.iter().zip(output.chunks_exact_mut(4)) {
+            for (&source_x, rgba) in x_indices.iter().zip(output.as_chunks_mut::<4>().0) {
                 let source_offset = source_x * 3;
                 rgba.copy_from_slice(&[
                     row[source_offset],
@@ -645,7 +649,7 @@ fn sample_png_row_to_rgba(
             }
         }
         PngColorType::Rgba => {
-            for (&source_x, rgba) in x_indices.iter().zip(output.chunks_exact_mut(4)) {
+            for (&source_x, rgba) in x_indices.iter().zip(output.as_chunks_mut::<4>().0) {
                 let source_offset = source_x * 4;
                 rgba.copy_from_slice(&row[source_offset..source_offset + 4]);
             }

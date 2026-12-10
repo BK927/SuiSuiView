@@ -42,7 +42,7 @@ pub(crate) fn luma_plane(rgba: &[u8], width: u32, height: u32) -> LumaPlane {
     let width = width as usize;
     let height = height as usize;
     let mut data = Vec::with_capacity(width * height);
-    for chunk in rgba.chunks_exact(4).take(width * height) {
+    for chunk in rgba.as_chunks::<4>().0.iter().take(width * height) {
         let y = 0.299 * chunk[0] as f32 + 0.587 * chunk[1] as f32 + 0.114 * chunk[2] as f32;
         data.push(y);
     }

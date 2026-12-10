@@ -410,10 +410,10 @@ impl ComputeProgram {
                         &views[write + (index - 2) % 2],
                     )
                 } else if index == upscale {
-                    let read = if blocks % 2 == 0 { 0 } else { 2 };
+                    let read = if blocks.is_multiple_of(2) { 0 } else { 2 };
                     (&views[read], &views[read + 1], &views[2 - read])
                 } else {
-                    let read = if blocks % 2 == 0 { 2 } else { 0 };
+                    let read = if blocks.is_multiple_of(2) { 2 } else { 0 };
                     (&views[read], &views[read], &views[read + 1])
                 };
                 entries.extend([

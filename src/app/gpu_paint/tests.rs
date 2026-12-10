@@ -737,7 +737,7 @@ fn render_gpu_frame(
         downscaler,
     );
     pixels
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .any(|pixel| pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0 || pixel[3] != 0)
 }
 
@@ -1029,7 +1029,7 @@ fn intermediates_survive_a_frame_whose_egui_encoder_is_dropped() {
             render_draw_state(&device, &queue, encoder, resources, draw_state, target_size);
         assert!(
             pixels
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .any(|pixel| pixel[3] != 0 && (pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0)),
             "the page must survive a frame whose egui encoder was never submitted"
         );
@@ -1104,7 +1104,7 @@ fn wgpu_output_dither_mixes_levels_and_tracks_ramp() {
 
         // (c) Alpha stays fully opaque everywhere.
         assert!(
-            pixels.chunks_exact(4).all(|pixel| pixel[3] == 255),
+            pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255),
             "output dither must leave alpha untouched"
         );
 

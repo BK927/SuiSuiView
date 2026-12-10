@@ -379,7 +379,7 @@ fn build_recent_index_from_disk(books_dir: &Path) -> io::Result<Vec<RecentBookSl
             });
         }
     }
-    entries.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at));
     entries.truncate(RECENT_INDEX_LIMIT);
     Ok(entries)
 }
@@ -667,7 +667,7 @@ impl SharedBookCatalogIndex {
                     book_id: record.book_id.clone(),
                     updated_at: record.updated_at,
                 });
-                entries.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+                entries.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at));
                 entries.truncate(RECENT_INDEX_LIMIT);
                 write_recent_index_disk(books_dir, next_rev, &entries);
                 Some(RecentIndexState {

@@ -288,7 +288,7 @@ fn verify_composite(
     receive.recv().unwrap().unwrap();
     let actual = readback.slice(..).get_mapped_range();
     let mut expected: Vec<[f32; 3]> = actual[..2048]
-        .chunks_exact(8)
+        .as_chunks::<8>().0.iter()
         .map(|pixel| {
             [0, 2, 4]
                 .map(|offset| half_to_float(u16::from_le_bytes([pixel[offset], pixel[offset + 1]])))
@@ -312,7 +312,7 @@ fn verify_composite(
     )
     .unwrap();
     transform.transform_in_place(&mut expected);
-    for (index, pixel) in actual[2048..].chunks_exact(4).enumerate() {
+    for (index, pixel) in actual[2048..].as_chunks::<4>().0.iter().enumerate() {
         assert_eq!(pixel[3], 255, "composition must precede output conversion");
         for channel in 0..3 {
             assert!(

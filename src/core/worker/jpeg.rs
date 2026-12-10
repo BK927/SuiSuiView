@@ -231,7 +231,7 @@ fn jpeg_pixels_to_rgba(
             }
         }
         PixelFormat::RGB24 => {
-            for rgb in pixels.chunks_exact(3) {
+            for rgb in pixels.as_chunks::<3>().0 {
                 rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
             }
         }

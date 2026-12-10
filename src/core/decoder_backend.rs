@@ -107,8 +107,9 @@ pub fn decode_zune_jpeg(bytes: &[u8]) -> Result<DecodedRgba, String> {
 }
 
 pub fn decode_png_crate(bytes: &[u8]) -> Result<DecodedRgba, String> {
-    let mut limits = png::Limits::default();
-    limits.bytes = MAX_BACKEND_DECODED_BYTES;
+    let limits = png::Limits {
+        bytes: MAX_BACKEND_DECODED_BYTES,
+    };
     let mut decoder = PngDecoder::new_with_limits(Cursor::new(bytes), limits);
     decoder.set_transformations(PngTransformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|error| error.to_string())?;
@@ -233,7 +234,12 @@ pub fn decode_gif_first_frame(bytes: &[u8]) -> Result<DecodedRgba, String> {
         && frame.top == 0
         && frame_width == width
         && frame_height == height
-        && frame.buffer.chunks_exact(4).all(|pixel| pixel[3] == 255)
+        && frame
+            .buffer
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255)
     {
         return DecodedRgba::new(width, height, frame.buffer.to_vec());
     }
@@ -324,7 +330,7 @@ fn rgba_from_rgb(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgba
     let pixel_count = checked_pixel_count(width, height)?;
     expect_len(pixels.len(), pixel_count * 3, "RGB")?;
     let mut rgba = Vec::with_capacity(checked_rgba_len(width, height)?);
-    for rgb in pixels.chunks_exact(3) {
+    for rgb in pixels.as_chunks::<3>().0 {
         rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
     }
     DecodedRgba::new(width, height, rgba)
@@ -334,7 +340,7 @@ fn rgba_from_bgr(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgba
     let pixel_count = checked_pixel_count(width, height)?;
     expect_len(pixels.len(), pixel_count * 3, "BGR")?;
     let mut rgba = Vec::with_capacity(checked_rgba_len(width, height)?);
-    for bgr in pixels.chunks_exact(3) {
+    for bgr in pixels.as_chunks::<3>().0 {
         rgba.extend_from_slice(&[bgr[2], bgr[1], bgr[0], 255]);
     }
     DecodedRgba::new(width, height, rgba)
@@ -344,7 +350,7 @@ fn rgba_from_bgra(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgb
     let rgba_len = checked_rgba_len(width, height)?;
     expect_len(pixels.len(), rgba_len, "BGRA")?;
     let mut rgba = Vec::with_capacity(rgba_len);
-    for bgra in pixels.chunks_exact(4) {
+    for bgra in pixels.as_chunks::<4>().0 {
         rgba.extend_from_slice(&[bgra[2], bgra[1], bgra[0], bgra[3]]);
     }
     DecodedRgba::new(width, height, rgba)
@@ -364,7 +370,7 @@ fn rgba_from_luma_alpha(pixels: Vec<u8>, width: u32, height: u32) -> Result<Deco
     let pixel_count = checked_pixel_count(width, height)?;
     expect_len(pixels.len(), pixel_count * 2, "luma-alpha")?;
     let mut rgba = Vec::with_capacity(checked_rgba_len(width, height)?);
-    for pair in pixels.chunks_exact(2) {
+    for pair in pixels.as_chunks::<2>().0 {
         rgba.extend_from_slice(&[pair[0], pair[0], pair[0], pair[1]]);
     }
     DecodedRgba::new(width, height, rgba)
@@ -532,7 +538,7 @@ fn decode_bmp_pixels(bytes: &[u8], header: &BmpHeader) -> Result<DecodedRgba, St
 }
 
 fn set_opaque_alpha(rgba: &mut [u8]) {
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel[3] = 255;
     }
 }

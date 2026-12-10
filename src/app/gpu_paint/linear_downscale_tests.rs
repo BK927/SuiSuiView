@@ -78,12 +78,12 @@ fn column_means(pixels: &[u8], size: [usize; 2], border: usize) -> Vec<f64> {
 }
 
 fn all_alpha_opaque(pixels: &[u8]) -> bool {
-    pixels.chunks_exact(4).all(|pixel| pixel[3] == 255)
+    pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255)
 }
 
 fn any_nonblank(pixels: &[u8]) -> bool {
     pixels
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .any(|pixel| pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0)
 }
 
@@ -101,7 +101,8 @@ fn wgpu_linear_downscale_gamma_vs_linear_measurement() {
         let render = |linear: bool, source_size: [usize; 2], target: [u32; 2], rgba: Vec<u8>| {
             let mut fixture = DownscaleSmokeFixture::with_rgba(&device, &queue, source_size, rgba);
             fixture.set_linear_downscale(linear);
-            let pixels = capture_gpu_frame(
+            
+            capture_gpu_frame(
                 &device,
                 &queue,
                 &mut fixture,
@@ -109,8 +110,7 @@ fn wgpu_linear_downscale_gamma_vs_linear_measurement() {
                 target,
                 WgpuUpscaleMethod::None,
                 WgpuDownscaleMethod::PyramidLanczos3,
-            );
-            pixels
+            )
         };
 
         // (a) CHECKER, 4x downscale (multi-stage pyramid).

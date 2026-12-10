@@ -30,12 +30,8 @@ fn cpu_geometry_pending_and_failed_preserve_rotation_flip_and_spread_size() {
                 };
                 let expected = spread_natural_size([page_visual_size(&ready), neighbor]);
                 for visual in [
-                    PageVisual::Loading {
-                        index: 0,
-                        size: Some(size),
-                    },
+                    PageVisual::Loading { size: Some(size) },
                     PageVisual::Failed {
-                        index: 0,
                         size: Some(size),
                         message: "memory budget".into(),
                     },
@@ -54,12 +50,8 @@ fn cpu_geometry_pending_and_failed_preserve_rotation_flip_and_spread_size() {
 #[test]
 fn cpu_geometry_unknown_source_retains_existing_placeholder() {
     for visual in [
-        PageVisual::Loading {
-            index: 0,
-            size: None,
-        },
+        PageVisual::Loading { size: None },
         PageVisual::Failed {
-            index: 0,
             size: None,
             message: "decode failed".into(),
         },

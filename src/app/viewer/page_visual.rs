@@ -9,7 +9,7 @@ impl SuiSuiViewApp {
         target_long_edge: u32,
     ) -> PageVisual {
         let Some(key) = self.page_key_at(index, target_long_edge) else {
-            return PageVisual::Loading { index, size: None };
+            return PageVisual::Loading { size: None };
         };
         if let Some(visual) = self.original_texture_only_visual(index, key) {
             return visual;
@@ -20,12 +20,11 @@ impl SuiSuiViewApp {
             }
             if let Some(error) = self.page_errors.get(&key) {
                 return PageVisual::Failed {
-                    index,
                     size: None,
                     message: crate::app::worker_events::page_error_text(error, self.i18n()),
                 };
             }
-            return PageVisual::Loading { index, size: None };
+            return PageVisual::Loading { size: None };
         };
         let use_wgsl_effects = self.can_paint_wgsl_effects();
         let sampling = self.texture_sampling_for_page_key(best_key);
@@ -112,7 +111,6 @@ impl SuiSuiViewApp {
                 self.request_cpu_adjustment(texture_key, page.pixels.clone(), page.image_size())
             {
                 return PageVisual::Failed {
-                    index,
                     size: Some(size),
                     message,
                 };
@@ -135,10 +133,7 @@ impl SuiSuiViewApp {
                     render_info: Some(PageRenderInfo::from_page(index, best_key, &page)),
                 };
             }
-            return PageVisual::Loading {
-                index,
-                size: Some(size),
-            };
+            return PageVisual::Loading { size: Some(size) };
         }
         let max_side = ctx.input(|input| input.max_texture_side);
         let image = Arc::new(crate::core::worker::color_image_within_texture_limit(

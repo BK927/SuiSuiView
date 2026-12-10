@@ -13,19 +13,12 @@ where
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
+#[derive(Default)]
 pub struct ExpertDownscale {
     #[serde(deserialize_with = "deserialize_or_default")]
     pub cpu: CpuDownscaleChoice,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub gpu: GpuDownscaleChoice,
-}
-impl Default for ExpertDownscale {
-    fn default() -> Self {
-        Self {
-            cpu: CpuDownscaleChoice::default(),
-            gpu: GpuDownscaleChoice::default(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]

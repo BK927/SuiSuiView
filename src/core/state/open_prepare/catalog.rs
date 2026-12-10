@@ -42,7 +42,7 @@ pub(super) fn begin_book_catalog_mutation(
     books_dir: &Path,
     stable_revision: u64,
 ) -> io::Result<u64> {
-    if stable_revision % 2 != 0 || read_book_catalog_revision(books_dir)? != stable_revision {
+    if !stable_revision.is_multiple_of(2) || read_book_catalog_revision(books_dir)? != stable_revision {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
             "book catalog is not at the expected stable revision",
@@ -57,7 +57,7 @@ pub(super) fn finish_book_catalog_mutation(
     books_dir: &Path,
     mutation_revision: u64,
 ) -> io::Result<()> {
-    if mutation_revision % 2 == 0 || read_book_catalog_revision(books_dir)? != mutation_revision {
+    if mutation_revision.is_multiple_of(2) || read_book_catalog_revision(books_dir)? != mutation_revision {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "book catalog mutation revision changed unexpectedly",

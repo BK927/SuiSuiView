@@ -1,7 +1,6 @@
 use crate::core::monitor_color::{DisplayLut, LUT_EDGE};
 use egui_wgpu::{CallbackResources, CallbackTrait};
 use std::sync::Arc;
-use wgpu;
 
 pub(super) struct OutputLut {
     pub pipeline: wgpu::RenderPipeline,

@@ -85,7 +85,7 @@ fn resize_luma_via_rgba(
     }
     let rgba = RgbaImage::from_raw(image.width(), image.height(), rgba)?;
     let resized = resize_rgba_fast(&rgba, width, height, resize_filter)?;
-    let gray: Vec<u8> = resized.as_raw().chunks_exact(4).map(|px| px[0]).collect();
+    let gray: Vec<u8> = resized.as_raw().as_chunks::<4>().0.iter().map(|px| px[0]).collect();
     GrayImage::from_raw(width, height, gray)
 }
 
@@ -283,7 +283,7 @@ mod tests {
                 let rgba_resized = resize_rgba_fast(&rgba, dst_w, dst_h, filter).unwrap();
                 let expected_red: Vec<u8> = rgba_resized
                     .as_raw()
-                    .chunks_exact(4)
+                    .as_chunks::<4>().0.iter()
                     .map(|px| px[0])
                     .collect();
                 assert_eq!(

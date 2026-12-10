@@ -117,7 +117,7 @@ fn sample_indexed_gif_to_rgba(
         }
 
         let output = &mut raw[output_start..output_end];
-        for (&source_x, rgba) in x_indices.iter().zip(output.chunks_exact_mut(4)) {
+        for (&source_x, rgba) in x_indices.iter().zip(output.as_chunks_mut::<4>().0) {
             let palette_index = usize::from(indices[source_row + source_x]);
             let Some(color) = rgba_palette.get(palette_index) else {
                 return Err("GIF frame referenced a missing palette entry".to_owned());
@@ -132,7 +132,9 @@ fn sample_indexed_gif_to_rgba(
 fn rgba_palette_lut(palette: &[u8], transparent: Option<u8>) -> Vec<[u8; 4]> {
     let transparent = transparent.map(usize::from);
     palette
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .enumerate()
         .map(|(index, rgb)| {
             [

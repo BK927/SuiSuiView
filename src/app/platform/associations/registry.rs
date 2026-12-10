@@ -17,12 +17,12 @@ impl Value {
         }
     }
     pub(super) fn as_string(&self) -> Option<String> {
-        if self.kind != REG_SZ || self.bytes.len() % 2 != 0 {
+        if self.kind != REG_SZ || !self.bytes.len().is_multiple_of(2) {
             return None;
         }
         let words: Vec<_> = self
             .bytes
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .map(|b| u16::from_le_bytes([b[0], b[1]]))
             .take_while(|&c| c != 0)
             .collect();
