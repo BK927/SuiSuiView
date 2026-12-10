@@ -824,6 +824,42 @@ fn an_unreadable_app_state_document_is_kept_aside_and_replaced() {
     remove_base(&base);
 }
 
+/// Settings added after a document was written (the default-app hint, the
+/// slideshow interval and the external editor) load with their defaults, and
+/// the settings the document holds are kept.
+#[test]
+fn an_app_state_document_without_newer_settings_loads_their_defaults() {
+    let base = unique_base("older-document");
+    drop(StateStore::open_in(&base));
+    {
+        let mut state = PersistedState::default();
+        state.settings.top_bar_pinned = !AppSettings::default().top_bar_pinned;
+        let mut document = serde_json::to_value(&state).unwrap();
+        let settings = document["settings"].as_object_mut().unwrap();
+        for key in [
+            "default_app_hint_shown",
+            "slideshow_interval_secs",
+            "external_editor_path",
+        ] {
+            assert!(settings.remove(key).is_some(), "{key}");
+        }
+        let conn = rusqlite::Connection::open(database(&base)).unwrap();
+        records::write_app_state(&conn, &document.to_string()).unwrap();
+    }
+
+    let store = StateStore::open_in(&base);
+    let settings = store.settings();
+    assert_eq!(
+        settings.top_bar_pinned,
+        !AppSettings::default().top_bar_pinned
+    );
+    assert!(!settings.default_app_hint_shown);
+    assert_eq!(settings.slideshow_interval_secs, 5);
+    assert!(settings.external_editor_path.is_empty());
+    drop(store);
+    remove_base(&base);
+}
+
 #[test]
 fn an_orphaned_wal_is_moved_out_of_the_new_database_s_way() {
     let base = unique_base("orphan-wal");
