@@ -1,8 +1,9 @@
-//! Reading `state.json` written by a different build.
+//! Reading the app state document (the database's `app_state` row, or a 1.0
+//! `state.json` being imported) written by a different build.
 //!
 //! A strict parse fails on a single value this build does not know, such as an
 //! upscaler or command removed in this version or added in a newer one. Failing
-//! the whole file would reset every setting and, because saves re-read the file
+//! the whole document would reset every setting and, because saves re-read it
 //! first, block every later save. Instead, values this build cannot read fall
 //! back to their defaults, list settings keep the entries it can read, and
 //! everything else is preserved.
@@ -11,9 +12,6 @@ use super::{AppSettings, FastStartFailureNotice, PersistedState, WindowPlacement
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{Map, Value};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) fn parse_persisted_state(text: &str) -> serde_json::Result<PersistedState> {
     // Text editors may save a hand-edited file with a UTF-8 BOM.
@@ -44,18 +42,6 @@ pub(super) fn parse_persisted_state(text: &str) -> serde_json::Result<PersistedS
         root.remove("fast_start_failure");
     }
     serde_json::from_value(Value::Object(root)).map_err(|_| strict_error)
-}
-
-/// Moves an unreadable state file aside so the next save can write a fresh
-/// one. The copy keeps the original bytes for inspection or recovery.
-pub(super) fn set_aside_unreadable_state(path: &Path) -> Option<PathBuf> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    let file_name = path.file_name()?.to_str()?;
-    let destination = path.with_file_name(format!("{file_name}.unreadable-{stamp}"));
-    fs::rename(path, &destination).ok()?;
-    Some(destination)
 }
 
 /// Starts from `T::default()` and adopts each input field whose value still
@@ -125,9 +111,8 @@ fn parses_as<T: DeserializeOwned>(value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_persisted_state, set_aside_unreadable_state};
+    use super::parse_persisted_state;
     use crate::state::{AppSettings, RendererMode, WgpuUpscaleMethod};
-    use std::fs;
 
     fn settings_json(settings: serde_json::Value) -> String {
         serde_json::json!({ "version": 4, "settings": settings }).to_string()
@@ -189,22 +174,6 @@ mod tests {
     #[test]
     fn text_that_is_not_json_is_still_an_error() {
         assert!(parse_persisted_state("{ truncated").is_err());
-    }
-
-    #[test]
-    fn unreadable_state_is_set_aside_with_its_original_bytes() {
-        let dir = std::env::temp_dir()
-            .join("suisuiview-tests")
-            .join(format!("unreadable-state-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("state.json");
-        fs::write(&path, b"{ truncated").unwrap();
-
-        let moved = set_aside_unreadable_state(&path).unwrap();
-
-        assert!(!path.exists());
-        assert_eq!(fs::read(&moved).unwrap(), b"{ truncated");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -607,39 +607,70 @@ fn smoke_real_zip_book_resume_round_trip() {
 #[test]
 fn bookmark_background_read_reports_io_error_and_retries() {
     let store = test_store("bookmark-read-error");
-    fs::create_dir_all(store.path.parent().unwrap()).unwrap();
-    fs::write(&store.books_dir, b"not a directory").unwrap();
-    assert!(store.try_all_page_bookmarks().is_err());
-    fs::remove_file(&store.books_dir).unwrap();
-    fs::create_dir_all(&store.books_dir).unwrap();
-    assert!(store.try_all_page_bookmarks().unwrap().is_empty());
-    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+    let database = store.path.clone();
+    let base = database.parent().unwrap().to_path_buf();
+    let background = store.fork_for_background();
+    drop(store);
+    // An unreadable library must not look like "no bookmarks left".
+    let moved = base.join("moved.db");
+    fs::rename(&database, &moved).unwrap();
+    assert!(background.try_all_page_bookmarks().is_err());
+    fs::rename(&moved, &database).unwrap();
+    assert!(background.try_all_page_bookmarks().unwrap().is_empty());
+    drop(background);
+    fs::remove_dir_all(base).unwrap();
 }
 
 #[test]
 fn bookmark_background_read_reports_malformed_current_record() {
     let store = test_store("bookmark-malformed-record");
-    fs::create_dir_all(&store.books_dir).unwrap();
-    fs::write(store.books_dir.join("book-1.json"), b"invalid json").unwrap();
-    assert!(store.try_page_bookmark_entries("book-1", Path::new("book.zip")).is_err());
-    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+    let conn = rusqlite::Connection::open(&store.path).unwrap();
+    conn.execute(
+        "INSERT INTO books (book_id, title, last_page, total_pages, reading_direction,
+             fit_mode, smart_spread_phase, updated_at)
+         VALUES ('book-1', 'Book', 'not a page', 2, 'RightToLeft', 'FitPage', 0, 1)",
+        [],
+    )
+    .unwrap();
+    assert!(store
+        .try_page_bookmark_entries("book-1", Path::new("book.zip"))
+        .is_err());
+    drop(conn);
+    let base = store.path.parent().unwrap().to_path_buf();
+    drop(store);
+    fs::remove_dir_all(base).unwrap();
 }
 
 #[test]
-fn current_page_star_uses_opened_snapshot_without_filesystem_reads() {
+fn current_page_star_uses_opened_snapshot_without_database_reads() {
     let store = test_store("bookmark-display-snapshot");
     let record: super::BookRecord = serde_json::from_str(r#"{
         "book_id":"book-1","title":"Book","last_page":0,"total_pages":2,
         "known_paths":["book.zip"],"reading_direction":"RightToLeft","fit_mode":"FitPage","updated_at":1,
         "page_bookmarks":[{"page":0,"source_path":"book.zip","title":"Cover","pinned":false,"created_at":1,"updated_at":1}]
     }"#).unwrap();
-    store.books.borrow_mut().records.insert("book-1".to_owned(), record);
-    // A redirect on disk must not trigger per-frame I/O. Disk-aware consumers
-    // still resolve it; display uses the last locally opened/mutated snapshot.
-    fs::create_dir_all(&store.books_dir).unwrap();
-    fs::write(store.books_dir.join("book-1.redirect"), b"redirect").unwrap();
+    store
+        .books
+        .borrow_mut()
+        .records
+        .insert("book-1".to_owned(), record);
+    // A stored redirect must not trigger per-frame I/O. Database-aware
+    // consumers still resolve it; display uses the last locally
+    // opened/mutated snapshot.
+    let conn = rusqlite::Connection::open(&store.path).unwrap();
+    conn.execute(
+        "INSERT INTO book_redirects (old_book_id, new_book_id) VALUES ('book-1', 'book-2')",
+        [],
+    )
+    .unwrap();
     assert!(store.cached_page_is_bookmarked("book-1", Path::new("book.zip"), 0));
     assert!(!store.cached_page_is_bookmarked("book-1", Path::new("book.zip"), 1));
-    assert!(store.try_page_bookmark_entries("book-1", Path::new("book.zip")).unwrap().is_empty());
-    fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+    assert!(store
+        .try_page_bookmark_entries("book-1", Path::new("book.zip"))
+        .unwrap()
+        .is_empty());
+    drop(conn);
+    let base = store.path.parent().unwrap().to_path_buf();
+    drop(store);
+    fs::remove_dir_all(base).unwrap();
 }

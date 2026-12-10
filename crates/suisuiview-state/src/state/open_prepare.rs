@@ -1,43 +1,29 @@
 //! Background book-record discovery and short UI-side open finalization.
 //!
-//! Discovery scans without holding the cross-process books lock and returns a
-//! revision-bound hint. The UI store later revalidates that hint under the lock
-//! before it can migrate an identity or resolve automatic resume state.
+//! Discovery reads one database snapshot on a background store and returns a
+//! revision-bound hint. The UI store later revalidates that hint inside a
+//! write transaction before it can migrate an identity or resolve automatic
+//! resume state.
 //!
 //! Adoption proof deliberately uses exact stored path text. Filesystem
 //! canonicalization can change without a catalog write (for example when a
 //! symlink is retargeted), so treating canonical aliases as proof would let an
 //! otherwise current revision miss a newly ambiguous candidate.
 
-mod catalog;
-
-use super::book_files;
 use super::bookmarks::{page_bookmark_order, path_key};
-use super::persistence::{
-    apply_global_reading_position, book_record_path, books_lock_path, merge_reading_record,
-    newest_position, read_book_record_fresh, write_book_record_atomic, ExclusiveFileLock,
-};
+use super::persistence::{apply_global_reading_position, merge_reading_record, newest_position};
+use super::storage::{self, records, TxError};
 use super::{
     BookRecord, BookRecordAdoption, FitMode, PageBookmark, PersistedState, ReadingDirection,
     StateStore,
 };
-pub(super) use catalog::read_book_redirect;
-use catalog::{
-    begin_book_catalog_mutation, book_redirect_path, finish_book_catalog_mutation,
-    read_book_catalog_revision, recover_book_record_migration, remove_book_migration_journal,
-    restore_book_record, stabilize_book_catalog_locked, write_book_migration_journal,
-    write_book_redirect, BookMigrationJournal,
-};
-use std::fs;
+use rusqlite::Connection;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
-use std::thread;
-use std::time::Duration;
-
-const DISCOVERY_RETRY_DELAY: Duration = Duration::from_millis(1);
 
 /// State finalized by the UI store after it revalidates a background adoption
-/// hint under the books lock.
+/// hint inside a write transaction.
 ///
 /// `reading_position` is derived only from the automatic `path_positions`
 /// domain. Manual page bookmarks stay behind the normal `StateStore` APIs.
@@ -45,9 +31,9 @@ const DISCOVERY_RETRY_DELAY: Duration = Duration::from_millis(1);
 pub struct PreparedBookState {
     pub adoption: BookRecordAdoption,
     pub reading_position: Option<super::ReadingPosition>,
-    /// True when the finalized book record (freshly read under the books lock)
+    /// True when the finalized book record (freshly read in the transaction)
     /// carries at least one manual page bookmark, so open-time rebase/remap
-    /// can skip locking entirely for unbookmarked books.
+    /// can skip a write transaction entirely for unbookmarked books.
     pub has_page_bookmarks: bool,
 }
 
@@ -102,46 +88,10 @@ impl From<io::Error> for PrepareBookForOpenError {
     }
 }
 
-pub(super) fn with_stable_book_catalog<R>(
-    books_dir: &Path,
-    access: impl FnOnce(u64) -> io::Result<R>,
-) -> io::Result<R> {
-    let _lock = ExclusiveFileLock::acquire(&books_lock_path(books_dir))?;
-    let revision = stabilize_book_catalog_locked(books_dir)?;
-    access(revision)
-}
-
-pub(super) fn run_book_catalog_mutation_locked<R>(
-    books_dir: &Path,
-    stable_revision: u64,
-    mutate: impl FnOnce() -> io::Result<R>,
-) -> io::Result<R> {
-    let mutation_revision = begin_book_catalog_mutation(books_dir, stable_revision)?;
-    let result = mutate();
-    if let Err(original) = result.as_ref() {
-        // A re-key can fail after its intent journal is durable. Complete that
-        // transaction before declaring the catalog stable again; single-file
-        // writers are atomic and recovery is a no-op for them.
-        if let Err(recovery_error) = recover_book_record_migration(books_dir) {
-            return Err(io::Error::new(
-                original.kind(),
-                format!(
-                    "book catalog mutation failed ({original}); recovery also failed ({recovery_error})"
-                ),
-            ));
-        }
-    }
-    let finish = finish_book_catalog_mutation(books_dir, mutation_revision);
-    match (result, finish) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Err(error), _) => Err(error),
-        (Ok(_), Err(error)) => Err(error),
-    }
-}
-
 impl StateStore {
     /// Copy immutable app state and buffered automatic positions for a loader
-    /// thread without carrying the UI store's parsed whole-library cache.
+    /// thread without carrying the UI store's parsed whole-library cache. The
+    /// copy opens its own connection on first use, on whichever thread uses it.
     pub fn fork_for_background(&self) -> Self {
         let state = PersistedState {
             version: self.state.version,
@@ -151,27 +101,33 @@ impl StateStore {
         };
         Self {
             path: self.path.clone(),
-            books_dir: self.books_dir.clone(),
+            db: self.db.fork(storage::BACKGROUND_BUSY_TIMEOUT),
             state,
             pending_books: self.pending_books.clone(),
             state_dirty: self.state_dirty,
             books: Default::default(),
-            shared_index: self.shared_index.clone(),
         }
     }
 
-    /// Scan for a possible adoption without taking the books lock or changing
+    /// Look for a possible adoption without taking the write lock or changing
     /// persistent state. Call this on `fork_for_background()`.
     pub fn discover_book_record_adoption(
         &self,
         book_id: &str,
         path: &Path,
     ) -> io::Result<BookRecordAdoptionHint> {
-        self.discover_book_record_adoption_unlocked(book_id, path)
+        let wanted = path_key(path);
+        let pending = &self.pending_books;
+        // One read transaction: the revision and every record read belong to
+        // the same snapshot, whatever other instances write meanwhile.
+        self.db.read(|tx| {
+            let revision = records::catalog_revision(tx)?;
+            discover_at_revision(tx, pending, book_id, &wanted, revision)
+        })
     }
 
     /// Revalidate a background hint and resolve the latest automatic resume in
-    /// a short O(1) books-lock transaction on the UI store.
+    /// a short write transaction on the UI store.
     pub fn prepare_book_for_open_from_hint(
         &mut self,
         book_id: &str,
@@ -213,90 +169,6 @@ impl StateStore {
         ))
     }
 
-    pub(super) fn discover_book_record_adoption_unlocked(
-        &self,
-        book_id: &str,
-        path: &Path,
-    ) -> io::Result<BookRecordAdoptionHint> {
-        let wanted = path_key(path);
-        let books_dir = &self.books_dir;
-        for attempt in 0..6 {
-            let revision = read_book_catalog_revision(books_dir)?;
-            if revision % 2 != 0 {
-                if attempt < 3 {
-                    thread::sleep(DISCOVERY_RETRY_DELAY);
-                    continue;
-                }
-                // An odd revision can be a live writer or a writer that
-                // crashed. After a short wait, serialize with writers and
-                // finish only the already-started catalog/journal recovery.
-                // This never adopts the current loader's candidate.
-                let _lock = ExclusiveFileLock::acquire(&books_lock_path(books_dir))?;
-                stabilize_book_catalog_locked(books_dir)?;
-                continue;
-            }
-            let hint =
-                self.discover_book_record_adoption_at_revision(book_id, &wanted, revision)?;
-            if read_book_catalog_revision(books_dir)? == revision {
-                return Ok(hint);
-            }
-        }
-        Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "book records changed during background discovery",
-        ))
-    }
-
-    fn discover_book_record_adoption_at_revision(
-        &self,
-        book_id: &str,
-        wanted: &str,
-        revision: u64,
-    ) -> io::Result<BookRecordAdoptionHint> {
-        let destination = self.active_record_with_pending_fresh(book_id)?;
-        let destination_has_exact_path = destination
-            .as_ref()
-            .is_some_and(|record| record_references_exact_path(record, wanted));
-        if destination_has_exact_path {
-            return Ok(BookRecordAdoptionHint::DestinationExact { revision });
-        }
-
-        let mut candidate_ids =
-            self.shared_index
-                .path_candidates(&self.books_dir, revision, wanted)?;
-        for pending in self.pending_books.values() {
-            if pending.book_id != book_id
-                && record_references_exact_path(pending, wanted)
-                && !candidate_ids.iter().any(|id| id == &pending.book_id)
-            {
-                candidate_ids.push(pending.book_id.clone());
-            }
-        }
-        candidate_ids.retain(|id| id != book_id);
-        candidate_ids.sort_unstable();
-        candidate_ids.dedup();
-
-        let mut exact = Vec::new();
-        for candidate_id in candidate_ids {
-            if let Some(record) = self.active_record_with_pending_fresh(&candidate_id)? {
-                if record_references_exact_path(&record, wanted) {
-                    exact.push(record.book_id);
-                    if exact.len() > 1 {
-                        break;
-                    }
-                }
-            }
-        }
-        Ok(match exact.as_slice() {
-            [] => BookRecordAdoptionHint::NotFound { revision },
-            [candidate] => BookRecordAdoptionHint::Candidate {
-                book_id: candidate.clone(),
-                revision,
-            },
-            _ => BookRecordAdoptionHint::Ambiguous { revision },
-        })
-    }
-
     pub(super) fn prepare_book_for_open_from_hint_transaction(
         &mut self,
         book_id: &str,
@@ -304,103 +176,99 @@ impl StateStore {
         allow_identity_match: bool,
         hint: BookRecordAdoptionHint,
     ) -> Result<PreparedBookState, PrepareBookForOpenError> {
-        let books_dir = self.books_dir.clone();
-        let _lock = ExclusiveFileLock::acquire(&books_lock_path(&books_dir))?;
-        let revision = stabilize_book_catalog_locked(&books_dir)?;
-        if hint.revision() != revision {
-            return Err(PrepareBookForOpenError::StaleHint);
-        }
         let wanted = path_key(path);
-        let mut pending_candidates = Vec::new();
-        for record in self.pending_books.values() {
-            if record.book_id == book_id
-                || !record_references_exact_path(record, &wanted)
-                || read_book_redirect(&books_dir, &record.book_id)?.is_some()
-            {
-                continue;
+        let pending = &self.pending_books;
+        let outcome = self.db.write(|tx| {
+            let revision = records::catalog_revision(tx)?;
+            if hint.revision() != revision {
+                return Ok(None);
             }
-            pending_candidates.push(record.book_id.as_str());
-        }
-        let pending_hint_matches = match &hint {
-            BookRecordAdoptionHint::Candidate {
-                book_id: candidate, ..
-            } => pending_candidates
-                .iter()
-                .all(|pending| *pending == candidate),
-            BookRecordAdoptionHint::DestinationExact { .. } => true,
-            BookRecordAdoptionHint::NotFound { .. } => pending_candidates.is_empty(),
-            // An already-ambiguous hint cannot become unsafe through another
-            // pending candidate because it never triggers a re-key.
-            BookRecordAdoptionHint::Ambiguous { .. } => true,
-        };
-        if !pending_hint_matches {
-            return Err(PrepareBookForOpenError::StaleHint);
-        }
-        // All hint kinds re-read the destination/candidate while holding the
-        // lock. Revision equality protects the on-disk catalog; these checks
-        // also cover the UI store's newer in-memory pending scope.
-        let destination = self.active_record_with_pending_fresh(book_id)?;
-        let hint_still_matches = match &hint {
-            BookRecordAdoptionHint::Candidate {
-                book_id: candidate, ..
-            } => {
-                let candidate_is_exact = self
-                    .active_record_with_pending_fresh(candidate)?
-                    .is_some_and(|record| record_references_exact_path(&record, &wanted));
-                let destination_is_exact = destination
-                    .as_ref()
-                    .is_some_and(|record| record_references_exact_path(record, &wanted));
-                candidate_is_exact && !destination_is_exact
-            }
-            BookRecordAdoptionHint::DestinationExact { .. } => destination
-                .as_ref()
-                .is_some_and(|record| record_references_exact_path(record, &wanted)),
-            BookRecordAdoptionHint::NotFound { .. } => destination
-                .as_ref()
-                .is_none_or(|record| !record_references_exact_path(record, &wanted)),
-            BookRecordAdoptionHint::Ambiguous { .. } => true,
-        };
-        if !hint_still_matches {
-            return Err(PrepareBookForOpenError::StaleHint);
-        }
-        let adoption = match hint {
-            BookRecordAdoptionHint::Candidate {
-                book_id: candidate, ..
-            } => {
-                let outcome = run_book_catalog_mutation_locked(&books_dir, revision, || {
-                    self.rekey_book_record_for_path_locked(&candidate, book_id, &wanted)
-                })?;
-                if outcome == BookRecordAdoption::Adopted {
-                    let updated = self.books.borrow().records.get(book_id).cloned();
-                    self.shared_index.record_path_scope_mutation_locked(
-                        &books_dir,
-                        revision,
-                        revision.saturating_add(2),
-                        book_id,
-                        updated.as_ref(),
-                        Some(&candidate),
-                    );
-                    self.shared_index.record_bookmark_mutation_locked(
-                        &books_dir,
-                        book_id,
-                        updated.as_ref(),
-                        Some(&candidate),
-                    );
-                    self.shared_index.record_recent_mutation_locked(
-                        &books_dir,
-                        book_id,
-                        updated.as_ref(),
-                        Some(&candidate),
-                    );
+            let mut pending_candidates = Vec::new();
+            for record in pending.values() {
+                if record.book_id == book_id
+                    || !record_references_exact_path(record, &wanted)
+                    || records::read_redirect(tx, &record.book_id)?.is_some()
+                {
+                    continue;
                 }
-                outcome
+                pending_candidates.push(record.book_id.as_str());
             }
-            BookRecordAdoptionHint::DestinationExact { .. }
-            | BookRecordAdoptionHint::NotFound { .. } => BookRecordAdoption::NotNeeded,
-            BookRecordAdoptionHint::Ambiguous { .. } => BookRecordAdoption::Ambiguous,
+            let pending_hint_matches = match &hint {
+                BookRecordAdoptionHint::Candidate {
+                    book_id: candidate, ..
+                } => pending_candidates
+                    .iter()
+                    .all(|pending| *pending == candidate),
+                BookRecordAdoptionHint::DestinationExact { .. } => true,
+                BookRecordAdoptionHint::NotFound { .. } => pending_candidates.is_empty(),
+                // An already-ambiguous hint cannot become unsafe through another
+                // pending candidate because it never triggers a re-key.
+                BookRecordAdoptionHint::Ambiguous { .. } => true,
+            };
+            if !pending_hint_matches {
+                return Ok(None);
+            }
+            // All hint kinds re-read the destination/candidate inside the
+            // transaction. Revision equality protects the stored catalog; these
+            // checks also cover the UI store's newer in-memory pending scope.
+            let destination = active_record_with_pending(tx, pending, book_id)?;
+            let hint_still_matches = match &hint {
+                BookRecordAdoptionHint::Candidate {
+                    book_id: candidate, ..
+                } => {
+                    let candidate_is_exact = active_record_with_pending(tx, pending, candidate)?
+                        .is_some_and(|record| record_references_exact_path(&record, &wanted));
+                    let destination_is_exact = destination
+                        .as_ref()
+                        .is_some_and(|record| record_references_exact_path(record, &wanted));
+                    candidate_is_exact && !destination_is_exact
+                }
+                BookRecordAdoptionHint::DestinationExact { .. } => destination
+                    .as_ref()
+                    .is_some_and(|record| record_references_exact_path(record, &wanted)),
+                BookRecordAdoptionHint::NotFound { .. } => destination
+                    .as_ref()
+                    .is_none_or(|record| !record_references_exact_path(record, &wanted)),
+                BookRecordAdoptionHint::Ambiguous { .. } => true,
+            };
+            if !hint_still_matches {
+                return Ok(None);
+            }
+            let (adoption, retired) = match &hint {
+                BookRecordAdoptionHint::Candidate {
+                    book_id: candidate, ..
+                } => {
+                    let adoption = rekey_book_record_for_path_locked(
+                        tx, pending, candidate, book_id, &wanted,
+                    )?;
+                    let retired =
+                        (adoption == BookRecordAdoption::Adopted).then(|| candidate.clone());
+                    (adoption, retired)
+                }
+                BookRecordAdoptionHint::DestinationExact { .. }
+                | BookRecordAdoptionHint::NotFound { .. } => (BookRecordAdoption::NotNeeded, None),
+                BookRecordAdoptionHint::Ambiguous { .. } => (BookRecordAdoption::Ambiguous, None),
+            };
+            // After a re-key both identities' buffered positions are part of the
+            // committed destination; merging them again would be redundant.
+            let record = if retired.is_some() {
+                records::read_record(tx, book_id)?
+            } else {
+                active_record_with_pending(tx, pending, book_id)?
+            };
+            Ok(Some((adoption, retired, record)))
+        })?;
+        let Some((adoption, retired, record)) = outcome else {
+            return Err(PrepareBookForOpenError::StaleHint);
         };
 
-        let record = self.active_record_with_pending_fresh(book_id)?;
+        if let Some(retired) = retired.as_deref() {
+            // The re-key folded both identities' buffered positions into the
+            // committed destination.
+            self.books.borrow_mut().records.remove(retired);
+            self.pending_books.remove(retired);
+            self.pending_books.remove(book_id);
+        }
         let has_page_bookmarks = record
             .as_ref()
             .is_some_and(|record| !record.page_bookmarks.is_empty());
@@ -441,153 +309,165 @@ impl StateStore {
             has_page_bookmarks,
         })
     }
+}
 
-    fn active_record_with_pending_fresh(&self, book_id: &str) -> io::Result<Option<BookRecord>> {
-        if read_book_redirect(&self.books_dir, book_id)?.is_some() {
-            return Ok(None);
-        }
-        let latest = read_book_record_fresh(&book_record_path(&self.books_dir, book_id), book_id)?;
-        Ok(match self.pending_books.get(book_id) {
-            Some(pending) => Some(merge_reading_record(latest, pending)),
-            None => latest,
-        })
+fn discover_at_revision(
+    conn: &Connection,
+    pending: &BTreeMap<String, BookRecord>,
+    book_id: &str,
+    wanted: &str,
+    revision: u64,
+) -> Result<BookRecordAdoptionHint, TxError> {
+    let destination = active_record_with_pending(conn, pending, book_id)?;
+    let destination_has_exact_path = destination
+        .as_ref()
+        .is_some_and(|record| record_references_exact_path(record, wanted));
+    if destination_has_exact_path {
+        return Ok(BookRecordAdoptionHint::DestinationExact { revision });
     }
 
-    /// Re-key a path-proven, single-scope record without opening a gap between
-    /// reading the source and committing the destination. Automatic resume and
-    /// manual bookmarks are copied through separate helpers so neither domain
-    /// can overwrite the other.
-    fn rekey_book_record_for_path_locked(
-        &mut self,
-        old_book_id: &str,
-        new_book_id: &str,
-        expected_path: &str,
-    ) -> io::Result<BookRecordAdoption> {
-        if old_book_id == new_book_id {
-            return Ok(BookRecordAdoption::NotNeeded);
-        }
-        if read_book_redirect(&self.books_dir, old_book_id)?.is_some() {
-            return Ok(BookRecordAdoption::NotNeeded);
-        }
-        let old_path = book_record_path(&self.books_dir, old_book_id);
-        let new_path = book_record_path(&self.books_dir, new_book_id);
-        let new_redirect_path = book_redirect_path(&self.books_dir, new_book_id);
-        let mut source = read_book_record_fresh(&old_path, old_book_id)?;
-        if let Some(pending) = self.pending_books.get(old_book_id) {
-            source = Some(merge_reading_record(source, pending));
-        }
-        let Some(source) = source else {
-            return Ok(BookRecordAdoption::NotNeeded);
-        };
-        if !record_references_exact_path(&source, expected_path) {
-            return Ok(BookRecordAdoption::NotNeeded);
-        }
-        // A single content identity can have several copies. Moving the entire
-        // record after proving only one path would steal the other copies'
-        // automatic positions and manual bookmarks, so fail closed here.
-        if record_has_other_path_scope(&source, expected_path) {
-            return Ok(BookRecordAdoption::Conflict);
-        }
-
-        let mut destination = read_book_record_fresh(&new_path, new_book_id)?;
-        let destination_before = destination.clone();
-        if let Some(pending) = self.pending_books.get(new_book_id) {
-            destination = Some(merge_reading_record(destination, pending));
-        }
-        let destination_had_scope = destination
-            .as_ref()
-            .is_some_and(|record| record_references_exact_path(record, expected_path));
-        if destination_had_scope
-            && !manual_scope_already_present(
-                destination.as_ref().expect("scope requires a record"),
-                &source,
-                expected_path,
-            )
+    let mut candidate_ids = records::books_referencing_path(conn, wanted)?;
+    for pending in pending.values() {
+        if pending.book_id != book_id
+            && record_references_exact_path(pending, wanted)
+            && !candidate_ids.iter().any(|id| id == &pending.book_id)
         {
-            return Ok(BookRecordAdoption::Conflict);
+            candidate_ids.push(pending.book_id.clone());
         }
-
-        let mut destination = destination.unwrap_or_else(|| {
-            let mut record = source.clone();
-            record.book_id = new_book_id.to_owned();
-            record.known_paths.clear();
-            record.path_positions.clear();
-            record.page_bookmarks.clear();
-            record.upscale_probe = None;
-            reset_global_reading_position(&mut record);
-            record
-        });
-        migrate_automatic_scope(
-            &source,
-            &mut destination,
-            expected_path,
-            destination_had_scope,
-        );
-        if !destination_had_scope {
-            migrate_manual_scope(&source, &mut destination, expected_path);
-        }
-        destination.updated_at = destination.updated_at.max(source.updated_at);
-        let journal = BookMigrationJournal {
-            old_book_id: old_book_id.to_owned(),
-            new_book_id: new_book_id.to_owned(),
-            destination: destination.clone(),
-        };
-        write_book_migration_journal(&self.books_dir, &journal)?;
-        write_book_record_atomic(&new_path, &destination)?;
-        let destination_redirect = match fs::read_to_string(&new_redirect_path) {
-            Ok(target) => Some(target),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => {
-                let _ = restore_book_record(&new_path, destination_before.as_ref());
-                return Err(error);
-            }
-        };
-        if destination_redirect.is_some() {
-            if let Err(error) = fs::remove_file(&new_redirect_path) {
-                let _ = restore_book_record(&new_path, destination_before.as_ref());
-                return Err(error);
-            }
-        }
-
-        // A process that opened the old identity before this transaction can
-        // still hold a deferred automatic position or accept a manual bookmark.
-        // Leave a durable redirect marker before removing the JSON so those
-        // stale writers drop their update instead of recreating the old record.
-        if let Err(error) = write_book_redirect(&self.books_dir, old_book_id, new_book_id) {
-            let rollback = restore_book_record(&new_path, destination_before.as_ref());
-            if let Some(target) = destination_redirect.as_deref() {
-                let _ = book_files::write_atomic(&new_redirect_path, target);
-            }
-            return match rollback {
-                Ok(()) => Err(error),
-                Err(rollback_error) => Err(io::Error::new(
-                    error.kind(),
-                    format!(
-                        "could not retire old book identity ({error}); destination rollback also failed ({rollback_error})"
-                    ),
-                )),
-            };
-        }
-
-        // The destination write is the commit point. From here on the app must
-        // resolve the new identity even if antivirus software or a transient
-        // handle prevents the obsolete source file from being removed.
-        let mut books = self.books.borrow_mut();
-        books.records.remove(old_book_id);
-        books.records.insert(new_book_id.to_owned(), destination);
-        drop(books);
-        self.pending_books.remove(old_book_id);
-        self.pending_books.remove(new_book_id);
-        if fs::remove_file(&old_path).is_err() {
-            let quarantine =
-                old_path.with_extension(format!("stale-rekey-{}.tmp", std::process::id()));
-            if fs::rename(&old_path, &quarantine).is_ok() {
-                let _ = fs::remove_file(quarantine);
-            }
-        }
-        remove_book_migration_journal(&self.books_dir)?;
-        Ok(BookRecordAdoption::Adopted)
     }
+    candidate_ids.retain(|id| id != book_id);
+    candidate_ids.sort_unstable();
+    candidate_ids.dedup();
+
+    let mut exact = Vec::new();
+    for candidate_id in candidate_ids {
+        // A candidate whose stored row cannot be decoded is skipped, as 1.0
+        // skipped a record file it could not parse: it is never re-keyed,
+        // merged or rewritten. Database failures still propagate.
+        let candidate = match active_record_with_pending(conn, pending, &candidate_id) {
+            Err(TxError::Sql(error)) if records::is_row_decode_error(&error) => None,
+            other => other?,
+        };
+        if let Some(record) = candidate {
+            if record_references_exact_path(&record, wanted) {
+                exact.push(record.book_id);
+                if exact.len() > 1 {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(match exact.as_slice() {
+        [] => BookRecordAdoptionHint::NotFound { revision },
+        [candidate] => BookRecordAdoptionHint::Candidate {
+            book_id: candidate.clone(),
+            revision,
+        },
+        _ => BookRecordAdoptionHint::Ambiguous { revision },
+    })
+}
+
+fn active_record_with_pending(
+    conn: &Connection,
+    pending: &BTreeMap<String, BookRecord>,
+    book_id: &str,
+) -> Result<Option<BookRecord>, TxError> {
+    if records::read_redirect(conn, book_id)?.is_some() {
+        return Ok(None);
+    }
+    let latest = records::read_record(conn, book_id)?;
+    Ok(match pending.get(book_id) {
+        Some(pending) => Some(merge_reading_record(latest, pending)),
+        None => latest,
+    })
+}
+
+/// Re-key a path-proven, single-scope record in the caller's transaction.
+/// Automatic resume and manual bookmarks are copied through separate helpers
+/// so neither domain can overwrite the other. The whole move — destination
+/// written, old identity redirected, old record removed — commits or rolls
+/// back as one.
+fn rekey_book_record_for_path_locked(
+    tx: &rusqlite::Transaction<'_>,
+    pending: &BTreeMap<String, BookRecord>,
+    old_book_id: &str,
+    new_book_id: &str,
+    expected_path: &str,
+) -> Result<BookRecordAdoption, TxError> {
+    if old_book_id == new_book_id {
+        return Ok(BookRecordAdoption::NotNeeded);
+    }
+    if records::read_redirect(tx, old_book_id)?.is_some() {
+        return Ok(BookRecordAdoption::NotNeeded);
+    }
+    let source_before = records::read_record(tx, old_book_id)?;
+    let mut source = source_before.clone();
+    if let Some(pending) = pending.get(old_book_id) {
+        source = Some(merge_reading_record(source, pending));
+    }
+    let Some(source) = source else {
+        return Ok(BookRecordAdoption::NotNeeded);
+    };
+    if !record_references_exact_path(&source, expected_path) {
+        return Ok(BookRecordAdoption::NotNeeded);
+    }
+    // A single content identity can have several copies. Moving the entire
+    // record after proving only one path would steal the other copies'
+    // automatic positions and manual bookmarks, so fail closed here.
+    if record_has_other_path_scope(&source, expected_path) {
+        return Ok(BookRecordAdoption::Conflict);
+    }
+
+    let destination_before = records::read_record(tx, new_book_id)?;
+    let mut destination = destination_before.clone();
+    if let Some(pending) = pending.get(new_book_id) {
+        destination = Some(merge_reading_record(destination, pending));
+    }
+    let destination_had_scope = destination
+        .as_ref()
+        .is_some_and(|record| record_references_exact_path(record, expected_path));
+    if destination_had_scope
+        && !manual_scope_already_present(
+            destination.as_ref().expect("scope requires a record"),
+            &source,
+            expected_path,
+        )
+    {
+        return Ok(BookRecordAdoption::Conflict);
+    }
+
+    let mut destination = destination.unwrap_or_else(|| {
+        let mut record = source.clone();
+        record.book_id = new_book_id.to_owned();
+        record.known_paths.clear();
+        record.path_positions.clear();
+        record.page_bookmarks.clear();
+        record.upscale_probe = None;
+        reset_global_reading_position(&mut record);
+        record
+    });
+    migrate_automatic_scope(
+        &source,
+        &mut destination,
+        expected_path,
+        destination_had_scope,
+    );
+    if !destination_had_scope {
+        migrate_manual_scope(&source, &mut destination, expected_path);
+    }
+    destination.updated_at = destination.updated_at.max(source.updated_at);
+
+    records::write_record(tx, &destination, destination_before.as_ref())?;
+    // Returning to an identity that was retired earlier reactivates it.
+    records::remove_redirect(tx, new_book_id)?;
+    // A process that opened the old identity before this transaction can
+    // still hold a deferred automatic position or accept a manual bookmark.
+    // The redirect makes those stale writers drop their update instead of
+    // recreating the old record.
+    records::write_redirect(tx, old_book_id, new_book_id)?;
+    records::delete_record(tx, old_book_id)?;
+    records::bump_catalog_revision(tx)?;
+    Ok(BookRecordAdoption::Adopted)
 }
 
 fn record_references_exact_path(record: &BookRecord, expected_path: &str) -> bool {
@@ -619,13 +499,6 @@ fn record_path_scope_fingerprint(record: &BookRecord) -> Vec<&str> {
     paths.sort_unstable();
     paths.dedup();
     paths
-}
-
-pub(super) fn record_path_scope_owned(record: &BookRecord) -> Vec<String> {
-    record_path_scope_fingerprint(record)
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
 }
 
 pub(super) fn book_record_path_scope_changed(

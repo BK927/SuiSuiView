@@ -1,3 +1,4 @@
+use super::storage::records;
 use super::{now_unix_nanos, FitMode, ReadingDirection, StateStore};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -187,12 +188,17 @@ impl StateStore {
         if limit == 0 {
             return Vec::new();
         }
-        if limit <= super::book_index::RECENT_INDEX_LIMIT {
-            if let Ok(slots) = self.shared_index.recent_book_slots(&self.books_dir) {
-                let mut candidates: BTreeMap<String, u64> = slots
-                    .into_iter()
-                    .map(|slot| (slot.book_id, slot.updated_at))
-                    .collect();
+        {
+            // Pending records can displace stored ones, so ask for enough
+            // stored candidates to fill `limit` whatever the pending set does.
+            let stored = self.db.read(|tx| {
+                Ok(records::recent_book_ids(
+                    tx,
+                    limit.saturating_add(self.pending_books.len()),
+                )?)
+            });
+            if let Ok(slots) = stored {
+                let mut candidates: BTreeMap<String, u64> = slots.into_iter().collect();
                 for pending in self.pending_books.values() {
                     if pending
                         .known_paths
@@ -249,7 +255,7 @@ impl StateStore {
     }
 
     pub fn try_all_page_bookmarks(&self) -> std::io::Result<Vec<PageBookmarkEntry>> {
-        let mut entries = self.shared_index.all_page_bookmarks(&self.books_dir)?;
+        let mut entries = self.db.read(|tx| Ok(records::all_bookmark_entries(tx)?))?;
         if !self.pending_books.is_empty() {
             for pending in self.pending_books.values() {
                 if pending.page_bookmarks.is_empty() {
@@ -287,13 +293,13 @@ impl StateStore {
             .unwrap_or_default()
     }
 
-    /// Counts without materializing the library: reads the shared revisioned
-    /// bookmark index without cloning every entry when no pending edits overlay it.
+    /// Counts without materializing the library: one indexed count when no
+    /// pending edits overlay it.
     pub fn all_page_bookmark_count(&self) -> usize {
         if self.pending_books.is_empty() {
             return self
-                .shared_index
-                .all_page_bookmark_count(&self.books_dir)
+                .db
+                .read(|tx| Ok(records::bookmark_count(tx)?))
                 .unwrap_or(0);
         }
         self.try_all_page_bookmarks()

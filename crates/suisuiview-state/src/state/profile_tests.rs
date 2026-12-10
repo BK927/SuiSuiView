@@ -20,11 +20,14 @@ fn profile_child_state_roundtrip() {
         .unwrap()
         .expect("child must be isolated");
     let mut store = StateStore::load();
-    assert_eq!(store.path(), directory.join("state.json"));
+    let database = directory.join(suisuiview_source::profile::STATE_DATABASE_FILE);
+    assert_eq!(store.path(), database);
     let mut settings = store.settings().clone();
     settings.single_instance = true;
     store.update_settings(settings).unwrap();
-    assert!(directory.join("state.json").is_file());
+    assert!(database.is_file());
+    // A new profile gets no 1.0 files.
+    assert!(!directory.join("state.json").exists());
     assert!(StateStore::load().settings().single_instance);
 }
 

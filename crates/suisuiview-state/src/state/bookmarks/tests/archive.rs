@@ -213,7 +213,7 @@ fn archive_rebase_reads_the_latest_cross_process_record() {
 }
 
 #[test]
-fn archive_rebase_refuses_to_overwrite_a_corrupt_record() {
+fn archive_rebase_refuses_to_overwrite_an_unreadable_record() {
     let base = unique_base("archive-bookmark-rebase-corrupt");
     fs::create_dir_all(&base).unwrap();
     let old_path = base.join("old.cbz");
@@ -230,15 +230,26 @@ fn archive_rebase_refuses_to_overwrite_a_corrupt_record() {
             Some("002.jpg".into()),
         )
         .unwrap();
-    let record_path = base.join("books").join("zip_corrupt.json");
-    let corrupt = b"{ truncated";
-    fs::write(&record_path, corrupt).unwrap();
+    // A value another build stored that this one cannot read.
+    let conn = rusqlite::Connection::open(&store.path).unwrap();
+    conn.execute(
+        "UPDATE books SET last_page = 'two' WHERE book_id = 'zip:corrupt'",
+        [],
+    )
+    .unwrap();
 
     let error = store
         .rebase_moved_archive_page_bookmarks("zip:corrupt", &new_path)
-        .expect_err("corrupt JSON must stop a bookmark-path rebase");
+        .expect_err("an unreadable record must stop a bookmark-path rebase");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-    assert_eq!(fs::read(record_path).unwrap(), corrupt);
+    let stored: String = conn
+        .query_row(
+            "SELECT last_page FROM books WHERE book_id = 'zip:corrupt'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "two");
 }
 
 #[cfg(windows)]

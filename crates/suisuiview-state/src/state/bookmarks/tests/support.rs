@@ -49,15 +49,7 @@ fn unique_base(name: &str) -> std::path::PathBuf {
 }
 
 fn store_at(base: &Path) -> StateStore {
-    StateStore {
-        path: base.join("state.json"),
-        books_dir: base.join("books"),
-        state: PersistedState::default(),
-        pending_books: Default::default(),
-        state_dirty: false,
-        books: Default::default(),
-        shared_index: Default::default(),
-    }
+    StateStore::open_in(base)
 }
 
 fn test_store(name: &str) -> StateStore {

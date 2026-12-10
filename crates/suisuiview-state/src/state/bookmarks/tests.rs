@@ -1,6 +1,6 @@
 use super::super::{
     AppSettings, BookRecordAdoption, BookRecordInput, FitMode, PageBookmarkPathRebase,
-    PersistedState, ReadingDirection, StateStore,
+    ReadingDirection, StateStore,
 };
 use std::fs;
 use std::path::Path;
