@@ -112,16 +112,20 @@ impl ImageInfoState {
 
 impl SuiSuiViewApp {
     pub(super) fn current_image_info_status(&mut self, ctx: &egui::Context) -> ImageInfoStatus {
-        let Some(source) = self.source.clone() else {
+        let Some(source) = self.session.source.clone() else {
             self.image_info.clear();
             return ImageInfoStatus::Empty;
         };
-        let Some(book_id) = self.book_id.clone() else {
+        let Some(book_id) = self.session.book_id.clone() else {
             self.image_info.clear();
             return ImageInfoStatus::Empty;
         };
 
-        let key = ImageInfoKey::new(book_id, source.source_instance_id(), self.current_page);
+        let key = ImageInfoKey::new(
+            book_id,
+            source.source_instance_id(),
+            self.session.current_page,
+        );
         self.image_info.drain(&key);
         if let Some(status) = self.image_info.status(&key) {
             return status;

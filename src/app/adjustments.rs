@@ -84,14 +84,14 @@ impl SuiSuiViewApp {
 
     pub(super) fn display_effects(&self) -> ViewEffects {
         if self.adjustments.uncorrected {
-            self.effects.uncorrected()
+            self.session.effects.uncorrected()
         } else {
-            self.effects.for_render()
+            self.session.effects.for_render()
         }
     }
 
     pub(super) fn schedule_adjustment_save(&mut self) {
-        self.settings.view_adjustments = self.effects.saved();
+        self.settings.view_adjustments = self.session.effects.saved();
         self.adjustments.save_at = Some(Instant::now() + Duration::from_millis(300));
         self.egui_ctx
             .request_repaint_after(Duration::from_millis(300));
@@ -121,7 +121,7 @@ impl SuiSuiViewApp {
         }
 
         let mut open = self.adjustments.open;
-        let mut effects = self.effects;
+        let mut effects = self.session.effects;
         let before = AdjustmentOptions::from(&self.settings);
         let mut settings = before;
         if open {
@@ -261,7 +261,7 @@ impl SuiSuiViewApp {
                 });
         }
         self.adjustments.open = open;
-        if effects != self.effects {
+        if effects != self.session.effects {
             self.update_effects(|value| *value = effects);
         }
         let decode_changed = self.settings.expert_downscale.cpu != settings.expert_downscale.cpu;
@@ -270,7 +270,7 @@ impl SuiSuiViewApp {
             let controls = settings;
             let mut settings = self.settings.clone();
             controls.apply(&mut settings);
-            settings.view_adjustments = self.effects.saved();
+            settings.view_adjustments = self.session.effects.saved();
             if decode_changed {
                 self.apply_settings(ctx, settings);
             } else {

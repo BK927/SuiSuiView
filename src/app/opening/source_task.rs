@@ -65,7 +65,7 @@ impl SuiSuiViewApp {
         sibling_direction: Option<isize>,
     ) {
         self.source_task_failure_action = failure_action;
-        self.pending_delete_dialog = None;
+        self.session.pending_delete_dialog = None;
         self.loader_generation = self.loader_generation.wrapping_add(1);
         let generation = self.loader_generation;
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -76,7 +76,7 @@ impl SuiSuiViewApp {
         let i18n = self.i18n();
         let store = self.store.fork_for_background();
         let settings = self.settings.clone();
-        let seed_target_long_edge = open_seed_target_long_edge(self.target_long_edge);
+        let seed_target_long_edge = open_seed_target_long_edge(self.session.target_long_edge);
         let seed_plan = self.open_seed_plan();
         let pending_jump = self.pending_bookmark_jump.clone();
         self.loader_pending = true;

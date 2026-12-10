@@ -120,7 +120,7 @@ impl SuiSuiViewApp {
         let i18n = self.i18n();
         // Display-cache payload estimates, not process RAM or driver VRAM. egui
         // viewer textures belong in the GPU figure; intermediate pins count once.
-        let live_ram_bytes = self.decoded_bytes;
+        let live_ram_bytes = self.session.decoded_bytes;
         let live_gpu_bytes =
             self.texture_cache_bytes() + gpu_paint::gpu_cached_texture_bytes_live();
         let dialog_size = dialog::bounded_dialog_size(
@@ -431,10 +431,10 @@ impl SuiSuiViewApp {
         let mut textures_invalidated = false;
 
         self.settings = settings;
-        self.effects = self
+        self.session.effects = self
             .settings
             .view_adjustments
-            .effects(self.effects.transform);
+            .effects(self.session.effects.transform);
         if !self.settings.top_bar_items.compare && self.debug_compare.enabled {
             self.set_debug_compare_enabled(false);
         }
@@ -449,7 +449,7 @@ impl SuiSuiViewApp {
         platform::apply_window_level(ctx, self.settings.always_on_top);
 
         if previous_renderer_mode != self.settings.renderer_mode {
-            match platform::restart_current_process(self.opened_path.as_deref()) {
+            match platform::restart_current_process(self.session.opened_path.as_deref()) {
                 Ok(()) => {
                     self.set_status(self.i18n().text("status.gpu_restart"));
                     self.close_requested = true;
@@ -470,27 +470,27 @@ impl SuiSuiViewApp {
         let decode_changed = previous_decode != self.decode_options();
         let preview_changed = previous_preview != self.settings.progressive_preview_enabled;
         if decode_changed || preview_changed {
-            self.decoded_pages.clear();
-            self.decoded_bytes = 0;
+            self.session.decoded_pages.clear();
+            self.session.decoded_bytes = 0;
             if decode_changed {
-                self.page_metrics.clear();
+                self.session.page_metrics.clear();
                 self.note_strip_dims_changed();
             }
-            self.textures.clear();
+            self.session.textures.clear();
             textures_invalidated = true;
-            self.page_errors.clear();
+            self.session.page_errors.clear();
         } else if previous_cache_budget != self.cpu_cache_budget_bytes() {
             self.prune_decoded_cache();
         }
         if previous_gpu_effect_mode != self.settings.gpu_effect_mode
             || previous_wgpu_upscale_method != self.settings.wgpu_upscale_method
         {
-            self.textures.clear();
+            self.session.textures.clear();
             textures_invalidated = true;
             ctx.request_repaint();
         }
 
-        if self.source.is_some()
+        if self.session.source.is_some()
             && (decode_changed
                 || preview_changed
                 || previous_prefetch != self.settings.prefetch_enabled
@@ -498,8 +498,8 @@ impl SuiSuiViewApp {
         {
             self.worker.set_page(
                 self.worker_center_page(),
-                self.last_nav_direction,
-                self.target_long_edge,
+                self.session.last_nav_direction,
+                self.session.target_long_edge,
                 self.visible_page_count(),
                 self.worker_options(),
             );

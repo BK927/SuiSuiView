@@ -122,7 +122,7 @@ impl SuiSuiViewApp {
         }
         self.debug_compare.enabled = enabled;
         self.debug_compare.loupe_page = None;
-        self.transition = None;
+        self.session.transition = None;
         if enabled {
             let current = self
                 .book_aware_wgpu_upscale_method(self.active_wgpu_upscale_method())
@@ -136,7 +136,7 @@ impl SuiSuiViewApp {
             };
             let side = CompareSide {
                 target: DebugCompareTarget::Current,
-                effects: self.effects,
+                effects: self.session.effects,
                 downscale: self.settings.expert_downscale.gpu,
                 linear: self.settings.linear_light_downscale,
                 deband: self.active_deband().strength(),
@@ -148,7 +148,7 @@ impl SuiSuiViewApp {
                 self.request_debug_compare_page(key);
             }
         } else {
-            self.debug_compare_inflight.clear();
+            self.session.debug_compare_inflight.clear();
         }
         self.egui_ctx.request_repaint();
     }

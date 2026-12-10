@@ -87,18 +87,19 @@ impl SuiSuiViewApp {
     /// folder source is open; debounced against an already-running rebuild for
     /// the same source instance.
     pub(in crate::app) fn request_folder_refresh(&mut self) {
-        if self.open_origin != Some(OpenOrigin::Folder) {
+        if self.session.open_origin != Some(OpenOrigin::Folder) {
             return;
         }
         let (Some(source), Some(book_id), Some(opened_path)) = (
-            self.source.as_ref(),
-            self.book_id.as_ref(),
-            self.opened_path.as_ref(),
+            self.session.source.as_ref(),
+            self.session.book_id.as_ref(),
+            self.session.opened_path.as_ref(),
         ) else {
             return;
         };
         let source_instance_id = source.source_instance_id();
         if self
+            .session
             .refresh_inflight
             .as_ref()
             .is_some_and(|ticket| ticket.source_instance_id == source_instance_id)
@@ -113,7 +114,7 @@ impl SuiSuiViewApp {
         let old_source = source.clone();
         let tx = self.refresh_tx.clone();
         let ctx = self.egui_ctx.clone();
-        self.refresh_inflight = Some(RefreshTicket {
+        self.session.refresh_inflight = Some(RefreshTicket {
             book_id: ticket.book_id.clone(),
             opened_path: ticket.opened_path.clone(),
             source_instance_id,
@@ -132,7 +133,7 @@ impl SuiSuiViewApp {
                 ctx.request_repaint();
             });
         if spawned.is_err() {
-            self.refresh_inflight = None;
+            self.session.refresh_inflight = None;
         }
     }
 
@@ -142,19 +143,20 @@ impl SuiSuiViewApp {
     pub(in crate::app) fn drain_refresh_outcomes(&mut self) {
         while let Ok(outcome) = self.refresh_rx.try_recv() {
             let current_instance = self
+                .session
                 .source
                 .as_ref()
                 .map(|source| source.source_instance_id());
             if !ticket_matches(
-                self.book_id.as_deref(),
-                self.opened_path.as_deref(),
+                self.session.book_id.as_deref(),
+                self.session.opened_path.as_deref(),
                 current_instance,
                 &outcome.ticket,
             ) {
                 continue;
             }
             // Consuming a matching ticket: this rebuild is no longer in flight.
-            self.refresh_inflight = None;
+            self.session.refresh_inflight = None;
             let Some(result) = outcome.result else {
                 continue;
             };
@@ -174,33 +176,36 @@ impl SuiSuiViewApp {
     }
 
     fn apply_refreshed_source(&mut self, new_source: SharedSource) {
-        let Some(old_source) = self.source.clone() else {
+        let Some(old_source) = self.session.source.clone() else {
             return;
         };
         let page_count = new_source.page_count();
-        self.current_page = remap_current_page(
+        self.session.current_page = remap_current_page(
             old_source.as_ref(),
             new_source.as_ref(),
-            self.current_page,
-            self.last_nav_direction,
+            self.session.current_page,
+            self.session.last_nav_direction,
         );
 
         // Retain id-keyed side maps only where the id still maps in `new_source`;
         // decoded/texture LRUs are bounded and identity-keyed, so vanished ids
         // simply age out instead of being force-evicted.
-        self.page_metrics
+        self.session
+            .page_metrics
             .retain(|page_id, _| new_source.page_index_for_id(*page_id).is_some());
-        self.strip_dim_hints
+        self.session
+            .strip_dim_hints
             .retain(|page_id, _| new_source.page_index_for_id(*page_id).is_some());
         self.note_strip_dims_changed();
-        self.page_errors
+        self.session
+            .page_errors
             .retain(|key, _| new_source.page_index_for_id(key.page_id).is_some());
 
         // Saved bookmarks are stored by page index, so the snapshot's new ordering
         // has to be written back or every bookmark past a removed file points one
         // image off. `page_name` is the identity to re-resolve them by; a name that
         // no longer exists means the file itself is gone.
-        if let Some(book_id) = self.book_id.clone() {
+        if let Some(book_id) = self.session.book_id.clone() {
             let source_path = old_source.source_path().to_path_buf();
             match self
                 .store
@@ -217,26 +222,26 @@ impl SuiSuiViewApp {
             }
         }
 
-        self.transition = None;
+        self.session.transition = None;
         // A page turn waiting on its target's decode requested this refresh's
         // snapshot swap; dropping it swallows the keypress outright. Carry the
         // target across by identity and re-issue it against the new snapshot once
         // the source is installed.
-        let pending_turn = self.pending_page_turn.take().and_then(|pending| {
+        let pending_turn = self.session.pending_page_turn.take().and_then(|pending| {
             let page_id = old_source.page_id(pending.target)?;
             let target = new_source.page_index_for_id(page_id)?;
             Some((target, pending.direction))
         });
         self.clear_pending_page_turns();
-        self.source = Some(new_source.clone());
+        self.session.source = Some(new_source.clone());
 
         // Instance change bumps the worker epoch; book_id equality preserves its
         // caches (LRU / source bytes / hints), so nothing re-decodes.
         self.worker.load_book(
             new_source,
             self.worker_center_page(),
-            self.last_nav_direction,
-            self.target_long_edge,
+            self.session.last_nav_direction,
+            self.session.target_long_edge,
             self.visible_page_count(),
             self.worker_options(),
         );

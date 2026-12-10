@@ -15,7 +15,11 @@ impl SuiSuiViewApp {
         ui.horizontal_centered(|ui| {
             let action_width = top_bar_action_width(ui.spacing().item_spacing.x);
             let left_width = (ui.available_width() - action_width).max(0.0);
-            let total_pages = self.source.as_ref().map_or(0, |source| source.page_count());
+            let total_pages = self
+                .session
+                .source
+                .as_ref()
+                .map_or(0, |source| source.page_count());
             let layout = responsive_top_bar_layout(
                 self.settings.top_bar_items,
                 left_width,

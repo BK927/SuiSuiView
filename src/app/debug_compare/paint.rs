@@ -16,8 +16,8 @@ impl SuiSuiViewApp {
     pub(in crate::app) fn begin_compare_frame(&mut self) {
         self.debug_compare.loupe_page = None;
         if self.debug_compare.enabled {
-            self.transition = None;
-            self.current_view_state = None;
+            self.session.transition = None;
+            self.session.current_view_state = None;
         }
     }
 

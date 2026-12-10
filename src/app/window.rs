@@ -197,7 +197,7 @@ impl SuiSuiViewApp {
         ) {
             self.window_size_save_block_until = Some(now + DPI_SIZE_GUARD_DURATION);
             self.view_target_update_block_until = Some(now + DPI_VIEW_TARGET_STABILITY_DELAY);
-            self.view_target_settle = ViewTargetSettle::default();
+            self.session.view_target_settle = ViewTargetSettle::default();
             self.egui_ctx
                 .request_repaint_after(DPI_VIEW_TARGET_STABILITY_DELAY);
             if let Some(previous_scale) = self.window_last_native_pixels_per_point {

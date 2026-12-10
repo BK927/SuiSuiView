@@ -61,7 +61,7 @@ enum DeleteDialogKeyboardAction {
 
 impl SuiSuiViewApp {
     pub(in crate::app) fn show_delete_confirmation_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut pending) = self.pending_delete_dialog.take() else {
+        let Some(mut pending) = self.session.pending_delete_dialog.take() else {
             return;
         };
         let i18n = self.i18n();
@@ -242,7 +242,7 @@ impl SuiSuiViewApp {
         } else if cancel_clicked {
             self.set_status(self.i18n().text("status.delete_cancelled"));
         } else {
-            self.pending_delete_dialog = Some(pending);
+            self.session.pending_delete_dialog = Some(pending);
         }
     }
 }

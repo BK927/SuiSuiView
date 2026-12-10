@@ -109,7 +109,13 @@ impl SuiSuiViewApp {
             })
             .unwrap_or_default();
         for event in events {
+            // A reply for a book that is no longer open was requested by an
+            // earlier session; this session's in-flight set never held it.
+            if self.session.book_id.as_deref() != Some(event.book_id.as_str()) {
+                continue;
+            }
             let Some(page_id) = self
+                .session
                 .source
                 .as_ref()
                 .and_then(|source| source.page_id(event.page_index))
@@ -121,11 +127,9 @@ impl SuiSuiViewApp {
                 target_long_edge: event.target_long_edge,
                 decode: event.decode,
             };
-            self.debug_compare_inflight.remove(&key);
+            self.session.debug_compare_inflight.remove(&key);
 
-            if self.book_id.as_deref() != Some(event.book_id.as_str())
-                || !self.is_relevant_debug_compare_key(key)
-            {
+            if !self.is_relevant_debug_compare_key(key) {
                 continue;
             }
 
@@ -137,7 +141,7 @@ impl SuiSuiViewApp {
                             self.i18n(),
                         ));
                     }
-                    self.page_errors.remove(&key);
+                    self.session.page_errors.remove(&key);
                     self.insert_prepared_page(key, page);
                     self.prune_decoded_cache();
                 }
@@ -157,19 +161,19 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn request_debug_compare_page(&mut self, key: PageCacheKey) {
-        if self.debug_compare_inflight.contains(&key) || self.best_page_key(key).is_some() {
+        if self.session.debug_compare_inflight.contains(&key) || self.best_page_key(key).is_some() {
             return;
         }
-        let Some(source) = self.source.as_ref().cloned() else {
+        let Some(source) = self.session.source.as_ref().cloned() else {
             return;
         };
         let Some(page_index) = source.page_index_for_id(key.page_id) else {
             return;
         };
-        let Some(book_id) = self.book_id.clone() else {
+        let Some(book_id) = self.session.book_id.clone() else {
             return;
         };
-        self.debug_compare_inflight.insert(key);
+        self.session.debug_compare_inflight.insert(key);
         let request = DebugCompareRequest {
             book_id,
             source,
@@ -186,7 +190,7 @@ impl SuiSuiViewApp {
         }
         self.visible_page_indices()
             .into_iter()
-            .filter_map(|index| self.page_key_at(index, self.target_long_edge))
+            .filter_map(|index| self.page_key_at(index, self.session.target_long_edge))
             .collect()
     }
 

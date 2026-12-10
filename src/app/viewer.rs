@@ -101,7 +101,7 @@ impl SuiSuiViewApp {
     ) -> Option<ColorImage> {
         let key = self.page_key_at(index, target_long_edge)?;
         let best_key = self.best_page_key(key)?;
-        let page = self.decoded_pages.peek(&best_key)?;
+        let page = self.session.decoded_pages.peek(&best_key)?;
         Some(apply_effects_to_image(
             &page.color_image(),
             self.display_effects(),
@@ -121,7 +121,7 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn spread_indices(&self) -> Vec<usize> {
-        self.spread_indices_for(self.current_page)
+        self.spread_indices_for(self.session.current_page)
     }
 
     pub(in crate::app) fn spread_indices_for(&self, page: usize) -> Vec<usize> {
@@ -133,7 +133,7 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn spread_indices_for_unordered(&self, page: usize) -> Vec<usize> {
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             return Vec::new();
         };
         let page_count = source.page_count();
@@ -158,23 +158,26 @@ impl SuiSuiViewApp {
         page: usize,
         page_count: usize,
     ) -> Vec<usize> {
-        smart_spread_indices_for_metrics(page, page_count, self.smart_spread_phase, |index| {
-            self.page_metrics_at(index)
-        })
+        smart_spread_indices_for_metrics(
+            page,
+            page_count,
+            self.session.smart_spread_phase,
+            |index| self.page_metrics_at(index),
+        )
     }
 
     /// Metrics for the page currently at `index`, resolved through the page's
     /// stable id (None when the index does not map or metrics have not arrived).
     pub(in crate::app) fn page_metrics_at(&self, index: usize) -> Option<PageMetrics> {
-        let page_id = self.source.as_ref()?.page_id(index)?;
-        self.page_metrics.get(&page_id).copied()
+        let page_id = self.session.source.as_ref()?.page_id(index)?;
+        self.session.page_metrics.get(&page_id).copied()
     }
 
     pub(in crate::app) fn visible_page_count(&self) -> usize {
         if self.view_mode == ViewMode::VerticalStrip {
             // Strip shows many pages; the worker's visible-page hint tracks the
             // last frame's virtualized window (at least one).
-            self.strip_visible_indices.len().max(1)
+            self.session.strip_visible_indices.len().max(1)
         } else {
             self.view_mode.step()
         }
@@ -185,14 +188,18 @@ impl SuiSuiViewApp {
     /// pinning and original-size probing see the strip's many visible pages.
     pub(in crate::app) fn visible_page_indices(&self) -> Vec<usize> {
         if self.view_mode == ViewMode::VerticalStrip {
-            self.strip_visible_indices.clone()
+            self.session.strip_visible_indices.clone()
         } else {
             self.spread_indices()
         }
     }
 
     pub(in crate::app) fn worker_center_page(&self) -> usize {
-        worker_center_page_for_mode(self.current_page, self.view_mode, self.smart_spread_phase)
+        worker_center_page_for_mode(
+            self.session.current_page,
+            self.view_mode,
+            self.session.smart_spread_phase,
+        )
     }
 
     pub(in crate::app) fn show_viewer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -213,8 +220,8 @@ impl SuiSuiViewApp {
         }
         self.show_context_menu(ctx, &response);
 
-        if self.source.is_none() {
-            self.current_view_state = None;
+        if self.session.source.is_none() {
+            self.session.current_view_state = None;
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
@@ -248,6 +255,7 @@ impl SuiSuiViewApp {
         // Elapsed is read once and reused below so the completion check and the
         // painted `t` cannot disagree across the TRANSITION_MS boundary.
         let transition = self
+            .session
             .transition
             .take()
             .map(|transition| {
@@ -258,7 +266,7 @@ impl SuiSuiViewApp {
         if let Some((transition, elapsed_ms)) = transition {
             let t = (elapsed_ms / TRANSITION_MS).clamp(0.0, 1.0);
             let paint = transition_paint_params(transition.style, t, transition.screen_sign, rect);
-            let current_target_long_edge = self.target_long_edge;
+            let current_target_long_edge = self.session.target_long_edge;
 
             self.paint_spread(
                 ctx,
@@ -295,7 +303,7 @@ impl SuiSuiViewApp {
             );
 
             if t < 1.0 {
-                self.transition = Some(transition);
+                self.session.transition = Some(transition);
             }
         } else {
             self.paint_spread(
@@ -304,7 +312,7 @@ impl SuiSuiViewApp {
                 SpreadPaint {
                     viewport: rect,
                     indices: &current_indices,
-                    target_long_edge: self.target_long_edge,
+                    target_long_edge: self.session.target_long_edge,
                     offset: Vec2::ZERO,
                     scale: Vec2::splat(1.0),
                     alpha: 1.0,
@@ -326,12 +334,16 @@ impl SuiSuiViewApp {
         if self.top_bar_is_visible(ctx) {
             return;
         }
-        let Some(source) = self.source.as_ref() else {
+        let Some(source) = self.session.source.as_ref() else {
             return;
         };
         let text = source
-            .page_display_path(self.current_page)
-            .or_else(|| source.page_name(self.current_page).map(ToOwned::to_owned))
+            .page_display_path(self.session.current_page)
+            .or_else(|| {
+                source
+                    .page_name(self.session.current_page)
+                    .map(ToOwned::to_owned)
+            })
             .unwrap_or_else(|| source.title().to_owned());
         let font = FontId::proportional(13.0);
         let galley = painter.layout_no_wrap(text, font, ui::theme::TEXT_PRIMARY);
@@ -388,8 +400,8 @@ impl SuiSuiViewApp {
         // sit entirely outside the viewport — zooming out with a large pan used
         // to leave the image lost off-window.
         if request.offset == Vec2::ZERO && request.alpha >= 1.0 {
-            self.pan = paint_helpers::clamp_pan_to_viewport(
-                self.pan,
+            self.session.pan = paint_helpers::clamp_pan_to_viewport(
+                self.session.pan,
                 request.viewport,
                 spread_size,
                 self.spread_base_origin(request.viewport, spread_size),
@@ -402,7 +414,7 @@ impl SuiSuiViewApp {
         let mut spread_uses_wgpu_paint_callback = false;
         let mut spread_needs_sibling_visible_hold = false;
         for (index, visual, size) in pages {
-            if index == self.current_page {
+            if index == self.session.current_page {
                 spread_contains_current = true;
             }
             let page_size = Vec2::new(
@@ -662,7 +674,7 @@ impl SuiSuiViewApp {
             return;
         }
 
-        let wait_key = (self.gpu_paint_book_key(), self.current_page);
+        let wait_key = (self.gpu_paint_book_key(), self.session.current_page);
         if self.sibling_book_wgpu_present_wait == Some(wait_key) {
             // A clean single-turn WGPU present is already final quality: clear
             // the pending gate without entering a Bilinear fallback hold.
@@ -691,8 +703,8 @@ impl SuiSuiViewApp {
         if !settled {
             return;
         }
-        if state.page_index == self.current_page {
-            self.current_view_state = Some(state);
+        if state.page_index == self.session.current_page {
+            self.session.current_view_state = Some(state);
         }
     }
 
@@ -702,8 +714,8 @@ impl SuiSuiViewApp {
         if !settled {
             return;
         }
-        if index == self.current_page {
-            self.current_view_state = None;
+        if index == self.session.current_page {
+            self.session.current_view_state = None;
         }
     }
 }

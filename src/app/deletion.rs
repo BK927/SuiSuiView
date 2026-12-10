@@ -58,7 +58,7 @@ impl DeleteOpenPlan {
                 );
                 return;
             }
-            perf::record_adjacent_seed_prefetch_hit(false, app.target_long_edge);
+            perf::record_adjacent_seed_prefetch_hit(false, app.session.target_long_edge);
         }
 
         app.open_path_after_successful_delete(
@@ -90,11 +90,11 @@ impl SuiSuiViewApp {
         };
 
         if should_confirm_delete(mode, self.settings.confirm_delete) {
-            self.edge_prompt = None;
+            self.session.edge_prompt = None;
             self.close_bookmark_popover();
             self.clear_pending_page_turns();
             self.clear_pending_sibling_book_turns();
-            self.pending_delete_dialog = Some(PendingDeleteDialog::new(mode, plan));
+            self.session.pending_delete_dialog = Some(PendingDeleteDialog::new(mode, plan));
             return;
         }
 
@@ -146,19 +146,23 @@ impl SuiSuiViewApp {
     }
 
     fn current_delete_after_plan(&self) -> Option<DeleteAfterPlan> {
-        let source = self.source.as_ref()?;
-        delete_after_plan_for(self.open_origin?, source.as_ref(), self.current_page)
+        let source = self.session.source.as_ref()?;
+        delete_after_plan_for(
+            self.session.open_origin?,
+            source.as_ref(),
+            self.session.current_page,
+        )
     }
 
     fn reload_current_book_after_delete_failure(&mut self) -> bool {
-        let Some(source) = self.source.clone() else {
+        let Some(source) = self.session.source.clone() else {
             return false;
         };
         self.worker.load_book(
             source,
             self.worker_center_page(),
-            self.last_nav_direction,
-            self.target_long_edge,
+            self.session.last_nav_direction,
+            self.session.target_long_edge,
             self.visible_page_count(),
             self.worker_options(),
         );

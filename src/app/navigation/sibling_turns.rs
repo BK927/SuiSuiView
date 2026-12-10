@@ -136,7 +136,7 @@ impl SuiSuiViewApp {
     }
 
     fn queue_sibling_book_turn(&mut self, direction: isize, cancellable: bool) {
-        self.edge_prompt = None;
+        self.session.edge_prompt = None;
         let was_reserved = self.sibling_book_turn_reserved();
         reserve_sibling_book_turn(
             &mut self.pending_sibling_book_turn,
@@ -192,14 +192,14 @@ impl SuiSuiViewApp {
                 );
                 return;
             }
-            perf::record_adjacent_seed_prefetch_hit(false, self.target_long_edge);
+            perf::record_adjacent_seed_prefetch_hit(false, self.session.target_long_edge);
         }
         self.open_sibling_async(current, direction);
     }
 
     pub(in crate::app) fn current_book_reference_path(&self) -> Option<PathBuf> {
-        let source = self.source.as_ref()?;
-        match self.open_origin? {
+        let source = self.session.source.as_ref()?;
+        match self.session.open_origin? {
             OpenOrigin::ZipCbz | OpenOrigin::PluginFile | OpenOrigin::PluginRemote => {
                 Some(source.source_path().to_path_buf())
             }

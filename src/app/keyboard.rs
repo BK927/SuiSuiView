@@ -53,7 +53,7 @@ impl SuiSuiViewApp {
                     self.bookmark_delete_dialog = None;
                 }
                 KeyboardLayer::EdgePrompt => {
-                    self.edge_prompt = None;
+                    self.session.edge_prompt = None;
                 }
                 KeyboardLayer::BookmarkPopover => {
                     self.close_bookmark_popover();
@@ -101,10 +101,10 @@ impl SuiSuiViewApp {
             self.fast_start_failure_notice
                 .as_ref()
                 .is_some_and(|notice| !notice.shown),
-            self.pending_delete_dialog.is_some(),
+            self.session.pending_delete_dialog.is_some(),
             self.pending_gpu_acceleration.is_some(),
             self.bookmark_delete_dialog.is_some(),
-            self.edge_prompt.is_some(),
+            self.session.edge_prompt.is_some(),
             self.bookmark_popover_open,
         );
         if layer == KeyboardLayer::Viewer && (self.settings_open || self.about_open) {
@@ -176,7 +176,7 @@ impl SuiSuiViewApp {
             AppCommand::ForceMovePages(delta) => self.force_move_pages(delta),
             AppCommand::Home => self.set_page(0, NavigationDirection::Backward),
             AppCommand::End => {
-                if let Some(source) = self.source.as_ref() {
+                if let Some(source) = self.session.source.as_ref() {
                     self.set_page(
                         source.page_count().saturating_sub(1),
                         NavigationDirection::Forward,

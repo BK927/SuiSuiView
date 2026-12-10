@@ -231,7 +231,7 @@ impl SuiSuiViewApp {
 
     pub(in crate::app::ui) fn show_page_group(&mut self, ui: &mut egui::Ui) {
         let i18n = self.i18n();
-        let has_book = self.source.is_some();
+        let has_book = self.session.source.is_some();
         let previous = ui
             .add_enabled(
                 has_book,
@@ -242,8 +242,12 @@ impl SuiSuiViewApp {
             self.previous_page();
         }
 
-        let total_pages = self.source.as_ref().map_or(0, |source| source.page_count());
-        let mut page = self.current_page.saturating_add(1) as i64;
+        let total_pages = self
+            .session
+            .source
+            .as_ref()
+            .map_or(0, |source| source.page_count());
+        let mut page = self.session.current_page.saturating_add(1) as i64;
         let response = ui.add_enabled(
             has_book,
             egui::DragValue::new(&mut page)
@@ -253,7 +257,7 @@ impl SuiSuiViewApp {
         );
         if response.changed() {
             let target = page.saturating_sub(1) as usize;
-            let direction = if target >= self.current_page {
+            let direction = if target >= self.session.current_page {
                 super::super::NavigationDirection::Forward
             } else {
                 super::super::NavigationDirection::Backward
@@ -320,7 +324,7 @@ impl SuiSuiViewApp {
                 if ui.button("-").clicked() {
                     self.adjust_zoom(0.9);
                 }
-                ui.label(format!("{:.0}%", self.manual_zoom * 100.0));
+                ui.label(format!("{:.0}%", self.session.manual_zoom * 100.0));
                 if ui.button("+").clicked() {
                     self.adjust_zoom(1.1);
                 }
@@ -347,7 +351,7 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app::ui) fn show_debug_compare_group(&mut self, ui: &mut egui::Ui) {
-        let has_book = self.source.is_some();
+        let has_book = self.session.source.is_some();
         let response = ui.add_enabled(
             has_book,
             egui::Button::new(self.i18n().text("topbar.compare"))
@@ -370,7 +374,7 @@ impl SuiSuiViewApp {
         let bookmarked = self.current_page_is_bookmarked();
         let response = bookmark_toolbar_button(
             ui,
-            self.source.is_some(),
+            self.session.source.is_some(),
             bookmarked,
             self.bookmark_popover_open,
         );
@@ -396,29 +400,29 @@ impl SuiSuiViewApp {
         // stale one from the departing/arriving side must never be reused, and
         // neither may a queued smooth-scroll debt.
         if entering_strip || leaving_strip {
-            self.strip_anchor = None;
-            self.strip_scroll_pending_px = 0.0;
-            self.strip_flick_pending_px = 0.0;
+            self.session.strip_anchor = None;
+            self.session.strip_scroll_pending_px = 0.0;
+            self.session.strip_flick_pending_px = 0.0;
         }
         if entering_strip {
             self.clear_pending_page_turns();
-            self.transition = None;
-            self.pan = Vec2::ZERO;
+            self.session.transition = None;
+            self.session.pan = Vec2::ZERO;
             // Strip is fit-width by definition; forces the fit and persists it via
             // the immediate save path. Remember what it displaced so the strip's
             // canon default cannot leak into the paged view, or into the book
             // record, once the reader toggles back.
-            self.paged_fit_mode_before_strip = Some(self.fit_mode);
+            self.session.paged_fit_mode_before_strip = Some(self.fit_mode);
             self.set_fit_mode(FitMode::FitWidth);
         }
         if leaving_strip {
             self.restore_paged_fit_after_strip();
         }
-        if self.source.is_some() {
+        if self.session.source.is_some() {
             self.worker.set_page(
                 self.worker_center_page(),
-                self.last_nav_direction,
-                self.target_long_edge,
+                self.session.last_nav_direction,
+                self.session.target_long_edge,
                 self.visible_page_count(),
                 self.worker_options(),
             );

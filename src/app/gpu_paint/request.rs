@@ -12,8 +12,8 @@ use std::hash::{Hash, Hasher};
 impl SuiSuiViewApp {
     pub(in crate::app) fn gpu_paint_book_key(&self) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        self.book_id.hash(&mut hasher);
-        self.opened_path.hash(&mut hasher);
+        self.session.book_id.hash(&mut hasher);
+        self.session.opened_path.hash(&mut hasher);
         hasher.finish()
     }
 

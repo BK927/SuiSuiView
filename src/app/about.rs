@@ -162,11 +162,12 @@ impl SuiSuiViewApp {
     }
 
     fn has_image_info_target(&self) -> bool {
-        self.book_id.is_some()
+        self.session.book_id.is_some()
             && self
+                .session
                 .source
                 .as_ref()
-                .is_some_and(|source| self.current_page < source.page_count())
+                .is_some_and(|source| self.session.current_page < source.page_count())
     }
 }
 
@@ -393,17 +394,17 @@ fn show_detail_tags_card(
 }
 
 fn show_file_location_card(ui: &mut egui::Ui, app: &SuiSuiViewApp, info: &ImageInfo, i18n: I18n) {
-    let Some(source) = app.source.as_ref() else {
+    let Some(source) = app.session.source.as_ref() else {
         return;
     };
     let page_name = source
-        .page_display_name(app.current_page)
+        .page_display_name(app.session.current_page)
         .unwrap_or_default();
     let page_name = page_name.as_ref();
     let display_path = source
-        .page_display_path(app.current_page)
+        .page_display_path(app.session.current_page)
         .unwrap_or_else(|| "-".to_owned());
-    let page_file_path = source.page_file_path(app.current_page);
+    let page_file_path = source.page_file_path(app.session.current_page);
     let file_name = page_file_path
         .as_deref()
         .and_then(Path::file_name)
@@ -440,7 +441,7 @@ fn show_file_location_card(ui: &mut egui::Ui, app: &SuiSuiViewApp, info: &ImageI
                 ),
                 (
                     &i18n.text("about.image.file.current_page"),
-                    format!("{} / {}", app.current_page + 1, source.page_count()),
+                    format!("{} / {}", app.session.current_page + 1, source.page_count()),
                 ),
                 (
                     &i18n.text("about.image.file.source_bytes"),
@@ -452,7 +453,7 @@ fn show_file_location_card(ui: &mut egui::Ui, app: &SuiSuiViewApp, info: &ImageI
 }
 
 fn show_view_state_card(ui: &mut egui::Ui, app: &SuiSuiViewApp, i18n: I18n) {
-    let transform = app.effects.transform;
+    let transform = app.session.effects.transform;
     info_card(ui, &i18n.text("about.image.view.title"), |ui| {
         info_grid(
             ui,
@@ -488,11 +489,11 @@ fn show_view_state_card(ui: &mut egui::Ui, app: &SuiSuiViewApp, i18n: I18n) {
                 ),
                 (
                     &i18n.text("about.image.view.invert"),
-                    on_off(app.effects.invert_colors, i18n),
+                    on_off(app.session.effects.invert_colors, i18n),
                 ),
                 (
                     &i18n.text("about.image.view.filter"),
-                    app.effects.filter.label_i18n(i18n),
+                    app.session.effects.filter.label_i18n(i18n),
                 ),
                 (
                     &i18n.text("about.image.view.exif_orientation"),
@@ -721,7 +722,8 @@ fn view_mode_label(mode: ViewMode, i18n: I18n) -> String {
 }
 
 fn actual_decode_label(app: &SuiSuiViewApp, i18n: I18n) -> String {
-    app.current_view_state
+    app.session
+        .current_view_state
         .as_ref()
         .map(|state| state.decode_backend.label().to_owned())
         .unwrap_or_else(|| unknown(i18n))
@@ -731,6 +733,7 @@ fn actual_target_intent_label(app: &SuiSuiViewApp, i18n: I18n) -> String {
     use crate::core::worker::PreparedTargetIntent;
 
     match app
+        .session
         .current_view_state
         .as_ref()
         .map(|state| state.target_intent)
@@ -747,7 +750,7 @@ fn actual_target_intent_label(app: &SuiSuiViewApp, i18n: I18n) -> String {
 }
 
 fn actual_scaler_filter_label(app: &SuiSuiViewApp, i18n: I18n) -> String {
-    let Some(state) = app.current_view_state.as_ref() else {
+    let Some(state) = app.session.current_view_state.as_ref() else {
         return unknown(i18n);
     };
     format!(

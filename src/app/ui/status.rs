@@ -20,7 +20,7 @@ impl SuiSuiViewApp {
                     ui.spinner();
                 }
                 ui.label(&self.status);
-                if self.source.is_some() {
+                if self.session.source.is_some() {
                     ui.separator();
                     let i18n = self.i18n();
                     ui.label(i18n.with_vars(
@@ -28,7 +28,10 @@ impl SuiSuiViewApp {
                         &[
                             (
                                 "used",
-                                format!("{:.1}", self.decoded_bytes as f32 / (1024.0 * 1024.0)),
+                                format!(
+                                    "{:.1}",
+                                    self.session.decoded_bytes as f32 / (1024.0 * 1024.0)
+                                ),
                             ),
                             (
                                 "budget",

@@ -52,7 +52,7 @@ impl SuiSuiViewApp {
                     edit_effects(ui, &mut side.effects, i18n);
                     edit_side_quality(ui, &mut side, i18n);
                     if ui.button(i18n.text("compare.reset")).clicked() {
-                        side.effects = self.effects;
+                        side.effects = self.session.effects;
                         side.target = DebugCompareTarget::Current;
                         side.downscale = self.settings.expert_downscale.gpu;
                         side.linear = self.settings.linear_light_downscale;

@@ -134,13 +134,15 @@ impl SuiSuiViewApp {
                 WorkerEventRoute::PaintCritical => {
                     decoded_cache_changed |= self.handle_worker_event(event.into_event());
                 }
-                WorkerEventRoute::Background => self.deferred_worker_events.push_back(event),
+                WorkerEventRoute::Background => {
+                    self.session.deferred_worker_events.push_back(event)
+                }
             }
         };
 
         let mut deferred_processed = 0;
         while deferred_worker_event_allowed(deferred_processed, started.elapsed()) {
-            let Some(event) = self.deferred_worker_events.pop_front() else {
+            let Some(event) = self.session.deferred_worker_events.pop_front() else {
                 break;
             };
             deferred_processed += 1;
@@ -152,7 +154,7 @@ impl SuiSuiViewApp {
             }
         }
 
-        if receive_limit_hit || !self.deferred_worker_events.is_empty() {
+        if receive_limit_hit || !self.session.deferred_worker_events.is_empty() {
             self.egui_ctx
                 .request_repaint_after(TEXTURE_PRESENT_REPAINT_DELAY);
         }
@@ -193,8 +195,8 @@ impl SuiSuiViewApp {
             ),
         };
         let source_is_current = worker_event_source_is_current(
-            self.book_id.as_deref(),
-            self.source.as_deref(),
+            self.session.book_id.as_deref(),
+            self.session.source.as_deref(),
             book_id,
             source_instance_id,
         );
@@ -204,7 +206,8 @@ impl SuiSuiViewApp {
         {
             return WorkerEventRoute::DropStale;
         }
-        let Some(page_index) = resolve_worker_event_index(self.source.as_deref(), page_id) else {
+        let Some(page_index) = resolve_worker_event_index(self.session.source.as_deref(), page_id)
+        else {
             return WorkerEventRoute::DropStale;
         };
         worker_event_route_for(
@@ -219,23 +222,25 @@ impl SuiSuiViewApp {
     fn worker_event_page_is_paint_critical(&self, index: usize) -> bool {
         let paged_visible;
         let visible_indices = if self.view_mode == ViewMode::VerticalStrip {
-            self.strip_visible_indices.as_slice()
+            self.session.strip_visible_indices.as_slice()
         } else {
             paged_visible = self.spread_indices();
             paged_visible.as_slice()
         };
         let pending_indices = self
+            .session
             .pending_page_turn
             .map(|pending| self.spread_indices_for(pending.target))
             .unwrap_or_default();
         let transition_indices = self
+            .session
             .transition
             .as_ref()
             .map(|transition| transition.from_indices.as_slice())
             .unwrap_or_default();
         worker_event_page_is_paint_critical_for(
             index,
-            self.current_page,
+            self.session.current_page,
             visible_indices,
             &pending_indices,
             transition_indices,
@@ -252,8 +257,8 @@ impl SuiSuiViewApp {
                 decode,
                 page,
             } if worker_event_source_is_current(
-                self.book_id.as_deref(),
-                self.source.as_deref(),
+                self.session.book_id.as_deref(),
+                self.session.source.as_deref(),
                 &book_id,
                 source_instance_id,
             ) && decode == self.decode_options()
@@ -261,7 +266,8 @@ impl SuiSuiViewApp {
             {
                 // Drop events for pages that vanished from the current snapshot
                 // mid-flight so orphaned ids never enter the cache.
-                let Some(index) = resolve_worker_event_index(self.source.as_deref(), page_id)
+                let Some(index) =
+                    resolve_worker_event_index(self.session.source.as_deref(), page_id)
                 else {
                     return false;
                 };
@@ -270,11 +276,12 @@ impl SuiSuiViewApp {
                     target_long_edge: page.target_long_edge,
                     decode,
                 };
-                self.page_errors.remove(&key);
+                self.session.page_errors.remove(&key);
                 if let Some(notice) = page.notice.as_ref() {
                     self.set_status(page_notice_text(notice, self.i18n()));
                 }
-                self.page_metrics
+                self.session
+                    .page_metrics
                     .insert(page_id, PageMetrics::from_page(&page));
                 self.note_strip_dims_changed();
                 self.insert_prepared_page(key, page.clone());
@@ -298,18 +305,19 @@ impl SuiSuiViewApp {
                 decode,
                 error,
             } if worker_event_source_is_current(
-                self.book_id.as_deref(),
-                self.source.as_deref(),
+                self.session.book_id.as_deref(),
+                self.session.source.as_deref(),
                 &book_id,
                 source_instance_id,
             ) && decode == self.decode_options()
                 && self.target_is_relevant(target_long_edge) =>
             {
-                let Some(index) = resolve_worker_event_index(self.source.as_deref(), page_id)
+                let Some(index) =
+                    resolve_worker_event_index(self.session.source.as_deref(), page_id)
                 else {
                     return false;
                 };
-                self.page_errors.insert(
+                self.session.page_errors.insert(
                     PageCacheKey {
                         page_id,
                         target_long_edge,
@@ -319,8 +327,9 @@ impl SuiSuiViewApp {
                 );
                 // A folder page that failed because its file vanished (not a
                 // corrupt decode) means the snapshot is stale; rebuild it.
-                if self.open_origin == Some(OpenOrigin::Folder)
+                if self.session.open_origin == Some(OpenOrigin::Folder)
                     && self
+                        .session
                         .source
                         .as_deref()
                         .is_some_and(|source| refresh::folder_page_file_vanished(source, index))
@@ -336,8 +345,9 @@ impl SuiSuiViewApp {
 
     pub(in crate::app) fn target_is_relevant(&self, target_long_edge: u32) -> bool {
         (self.settings.progressive_preview_enabled && target_long_edge == PREVIEW_TARGET_LONG_EDGE)
-            || target_long_edge == self.target_long_edge
+            || target_long_edge == self.session.target_long_edge
             || self
+                .session
                 .transition
                 .as_ref()
                 .is_some_and(|transition| target_long_edge == transition.target_long_edge)
@@ -350,7 +360,7 @@ impl SuiSuiViewApp {
     pub(in crate::app) fn decode_options_for_fit(&self, fit_mode: FitMode) -> DecodeOptions {
         let allow_display_upscale = should_allow_cpu_display_upscale(
             fit_mode,
-            self.manual_zoom,
+            self.session.manual_zoom,
             self.configured_wgpu_upscale_method_for_fit(fit_mode) != WgpuUpscaleMethod::None,
             self.glow_upscale_kernel_for_fit(fit_mode).is_some(),
             self.settings.cpu_upscale_filter,
