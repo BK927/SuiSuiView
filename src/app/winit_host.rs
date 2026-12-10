@@ -117,7 +117,6 @@ pub(crate) enum HostFailureStage {
     WgpuPrewarm,
     WgpuSurfaceAttach,
     WgpuRenderState,
-    Unknown,
 }
 
 impl HostFailureStage {
@@ -130,7 +129,6 @@ impl HostFailureStage {
             Self::WgpuPrewarm => "wgpu_prewarm",
             Self::WgpuSurfaceAttach => "wgpu_surface_attach",
             Self::WgpuRenderState => "wgpu_render_state",
-            Self::Unknown => "unknown",
         }
     }
 
@@ -596,7 +594,6 @@ mod stage_tests {
             HostFailureStage::WgpuPrewarm,
             HostFailureStage::WgpuSurfaceAttach,
             HostFailureStage::WgpuRenderState,
-            HostFailureStage::Unknown,
         ] {
             assert!(stage.should_demote_gpu(), "{} must demote", stage.key());
         }
