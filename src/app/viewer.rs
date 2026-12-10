@@ -255,6 +255,7 @@ impl SuiSuiViewApp {
         // Elapsed is read once and reused below so the completion check and the
         // painted `t` cannot disagree across the TRANSITION_MS boundary.
         let transition = self
+            .session
             .transition
             .take()
             .map(|transition| {
@@ -302,7 +303,7 @@ impl SuiSuiViewApp {
             );
 
             if t < 1.0 {
-                self.transition = Some(transition);
+                self.session.transition = Some(transition);
             }
         } else {
             self.paint_spread(

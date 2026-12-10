@@ -408,7 +408,7 @@ impl SuiSuiViewApp {
         // A confirmation is bound to the source that produced its delete plan.
         // Installing any new source makes that plan stale, so remove the dialog
         // before the new book can appear behind it.
-        self.pending_delete_dialog = None;
+        self.session.pending_delete_dialog = None;
         let book_id = source.book_id().to_owned();
         let page_count = source.page_count();
         let bookmark_path =
@@ -549,8 +549,8 @@ impl SuiSuiViewApp {
         self.clear_strip_dim_scan_state();
         self.kick_strip_dim_scan();
         self.session.page_errors.clear();
-        self.edge_prompt = None;
-        self.transition = None;
+        self.session.edge_prompt = None;
+        self.session.transition = None;
         self.clear_pending_page_turns();
         self.session.last_nav_direction = initial_direction;
         self.session.view_target_settle = ViewTargetSettle::default();

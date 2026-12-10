@@ -90,11 +90,11 @@ impl SuiSuiViewApp {
         };
 
         if should_confirm_delete(mode, self.settings.confirm_delete) {
-            self.edge_prompt = None;
+            self.session.edge_prompt = None;
             self.close_bookmark_popover();
             self.clear_pending_page_turns();
             self.clear_pending_sibling_book_turns();
-            self.pending_delete_dialog = Some(PendingDeleteDialog::new(mode, plan));
+            self.session.pending_delete_dialog = Some(PendingDeleteDialog::new(mode, plan));
             return;
         }
 

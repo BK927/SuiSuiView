@@ -224,10 +224,10 @@ impl SuiSuiViewApp {
         if self.session.source.is_none() {
             return;
         }
-        if !should_open_edge_prompt(self.edge_prompt, direction) {
+        if !should_open_edge_prompt(self.session.edge_prompt, direction) {
             return;
         }
-        self.edge_prompt = Some(EdgePrompt::new(direction));
+        self.session.edge_prompt = Some(EdgePrompt::new(direction));
     }
 
     pub(in crate::app) fn edge_page_action_for_current_book(&self) -> EdgePageAction {
@@ -286,11 +286,11 @@ impl SuiSuiViewApp {
         if target == self.session.current_page {
             return;
         }
-        if self.pending_page_turn.is_some() || self.page_turn_paint_hold {
+        if self.session.pending_page_turn.is_some() || self.session.page_turn_paint_hold {
             self.queue_page_turn(direction);
             return;
         }
-        self.edge_prompt = None;
+        self.session.edge_prompt = None;
 
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         let turn_started = Instant::now();
@@ -304,7 +304,7 @@ impl SuiSuiViewApp {
         perf::record_page_turn_request(cache_state, target, self.session.target_long_edge);
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         if cache_state.cached() {
-            self.page_turn_started_at = None;
+            self.session.page_turn_started_at = None;
             perf::record_page_turn_ready(
                 turn_started,
                 cache_state,
@@ -312,7 +312,7 @@ impl SuiSuiViewApp {
                 self.session.target_long_edge,
             );
         } else {
-            self.page_turn_started_at = Some((target, turn_started));
+            self.session.page_turn_started_at = Some((target, turn_started));
         }
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         self.record_cache_snapshot("page_turn");
@@ -326,47 +326,47 @@ impl SuiSuiViewApp {
     }
 
     fn defer_page_turn(&mut self, target: usize, direction: NavigationDirection) {
-        self.pending_page_turn = Some(super::PendingPageTurn { target, direction });
+        self.session.pending_page_turn = Some(super::PendingPageTurn { target, direction });
         self.session.last_nav_direction = direction;
         self.request_pending_page_turn_work();
     }
 
     pub(in crate::app) fn commit_pending_page_turn_if_ready(&mut self) {
-        let Some(pending) = self.pending_page_turn else {
+        let Some(pending) = self.session.pending_page_turn else {
             return;
         };
         if !self.page_turn_target_ready(pending.target) {
             return;
         }
-        self.pending_page_turn = None;
+        self.session.pending_page_turn = None;
         self.commit_page_turn(pending.target, pending.direction);
-        self.page_turn_paint_hold = true;
+        self.session.page_turn_paint_hold = true;
         self.egui_ctx
             .request_repaint_after(Duration::from_millis(16));
     }
 
     fn queue_page_turn(&mut self, direction: NavigationDirection) {
-        self.edge_prompt = None;
-        if let Some(pending) = self.pending_page_turn {
+        self.session.edge_prompt = None;
+        if let Some(pending) = self.session.pending_page_turn {
             if pending.direction != direction {
                 self.cancel_or_rewind_queued_page_turn(direction);
                 return;
             }
         }
 
-        push_queued_page_turn(&mut self.queued_page_turns, direction);
+        push_queued_page_turn(&mut self.session.queued_page_turns, direction);
         self.request_pending_page_turn_work();
         self.egui_ctx
             .request_repaint_after(Duration::from_millis(16));
     }
 
     fn cancel_or_rewind_queued_page_turn(&mut self, direction: NavigationDirection) {
-        match self.queued_page_turns.as_mut() {
+        match self.session.queued_page_turns.as_mut() {
             Some(queued) if queued.remaining > 1 => {
                 queued.remaining -= 1;
             }
             Some(_) => {
-                self.queued_page_turns = None;
+                self.session.queued_page_turns = None;
             }
             None => {
                 self.clear_pending_page_turns();
@@ -376,11 +376,11 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn drive_queued_page_turn_after_paint(&mut self, ctx: &egui::Context) {
-        self.page_turn_paint_hold = false;
-        if self.pending_page_turn.is_some() {
+        self.session.page_turn_paint_hold = false;
+        if self.session.pending_page_turn.is_some() {
             return;
         }
-        let Some(mut queued) = self.queued_page_turns.take() else {
+        let Some(mut queued) = self.session.queued_page_turns.take() else {
             return;
         };
         if queued.remaining == 0 {
@@ -391,10 +391,11 @@ impl SuiSuiViewApp {
 
         if let Some(target) = self.page_turn_target(direction) {
             if queued.remaining > 0 {
-                self.queued_page_turns = Some(queued);
+                self.session.queued_page_turns = Some(queued);
             }
             self.set_page(target, direction);
-            if self.queued_page_turns.is_some() || self.pending_page_turn.is_some() {
+            if self.session.queued_page_turns.is_some() || self.session.pending_page_turn.is_some()
+            {
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
         } else {
@@ -403,23 +404,23 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn clear_pending_page_turns(&mut self) {
-        self.pending_page_turn = None;
-        self.queued_page_turns = None;
-        self.page_turn_paint_hold = false;
+        self.session.pending_page_turn = None;
+        self.session.queued_page_turns = None;
+        self.session.page_turn_paint_hold = false;
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         {
-            self.page_turn_started_at = None;
+            self.session.page_turn_started_at = None;
         }
     }
 
     pub(in crate::app) fn clear_queued_page_turns(&mut self) {
-        self.queued_page_turns = None;
+        self.session.queued_page_turns = None;
     }
 
     /// Re-send only when opening/reservation state changes. Preserve any visible
     /// page turn already waiting for its decode while updating prefetch policy.
     pub(in crate::app) fn refresh_worker_prefetch(&self) {
-        if self.pending_page_turn.is_some() {
+        if self.session.pending_page_turn.is_some() {
             self.request_pending_page_turn_work();
         } else if self.session.source.is_some() {
             self.worker.set_page(
@@ -433,7 +434,7 @@ impl SuiSuiViewApp {
     }
 
     fn request_pending_page_turn_work(&self) {
-        let Some(pending) = self.pending_page_turn else {
+        let Some(pending) = self.session.pending_page_turn else {
             return;
         };
         self.worker.set_page(
@@ -452,7 +453,8 @@ impl SuiSuiViewApp {
     fn queued_worker_visible_page_count(&self) -> usize {
         self.visible_page_count()
             .saturating_add(
-                self.queued_page_turns
+                self.session
+                    .queued_page_turns
                     .map(|queued| queued.remaining)
                     .unwrap_or(0),
             )
@@ -481,11 +483,13 @@ impl SuiSuiViewApp {
 
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         if self
+            .session
             .page_turn_started_at
             .as_ref()
             .is_some_and(|(page, _started)| *page == target)
         {
             let (_page, started) = self
+                .session
                 .page_turn_started_at
                 .take()
                 .expect("checked pending page turn");
@@ -499,7 +503,7 @@ impl SuiSuiViewApp {
 
         let transition_style = self.active_page_transition_style();
         if transition_style != PageTransitionStyle::None {
-            self.transition = Some(Transition {
+            self.session.transition = Some(Transition {
                 from_indices: previous_indices,
                 target_long_edge: self.session.target_long_edge,
                 started_at: Instant::now(),
@@ -507,7 +511,7 @@ impl SuiSuiViewApp {
                 style: transition_style,
             });
         } else {
-            self.transition = None;
+            self.session.transition = None;
         }
 
         self.worker.set_page(

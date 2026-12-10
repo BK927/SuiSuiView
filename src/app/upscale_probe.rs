@@ -321,10 +321,10 @@ impl SuiSuiViewApp {
         if let Some(worker) = self.upscale_probe_worker.as_ref() {
             worker.set_generation(self.upscale_probe_generation);
         }
-        self.probe_page_results.clear();
-        self.probed_page_ids.clear();
-        self.upscale_probe_failures = 0;
-        self.book_upscale_decision = None;
+        self.session.probe_page_results.clear();
+        self.session.probed_page_ids.clear();
+        self.session.upscale_probe_failures = 0;
+        self.session.book_upscale_decision = None;
     }
 
     /// Seed the decision from a persisted probe record so an already-decided book skips probing.
@@ -339,7 +339,7 @@ impl SuiSuiViewApp {
             return;
         }
         if let Some(method) = method_for_probe_token(&probe.winner) {
-            self.book_upscale_decision = Some(method);
+            self.session.book_upscale_decision = Some(method);
         }
     }
 
@@ -387,10 +387,10 @@ impl SuiSuiViewApp {
     ) {
         if self.settings.wgpu_upscale_method != WgpuUpscaleMethod::Auto
             || self.active_wgpu_upscale_method() != WgpuUpscaleMethod::Auto
-            || self.book_upscale_decision.is_some()
-            || self.upscale_probe_failures >= PROBE_FAILURE_LIMIT
-            || self.probed_page_ids.len() >= PROBE_PAGES
-            || self.probed_page_ids.contains(&key.page_id)
+            || self.session.book_upscale_decision.is_some()
+            || self.session.upscale_probe_failures >= PROBE_FAILURE_LIMIT
+            || self.session.probed_page_ids.len() >= PROBE_PAGES
+            || self.session.probed_page_ids.contains(&key.page_id)
         {
             return;
         }
@@ -407,13 +407,13 @@ impl SuiSuiViewApp {
         }
 
         let page_id = key.page_id;
-        self.probed_page_ids.insert(page_id);
+        self.session.probed_page_ids.insert(page_id);
         let generation = self.upscale_probe_generation;
         if !self
             .ensure_upscale_probe_worker()
             .enqueue(generation, page_id, page)
         {
-            self.probed_page_ids.remove(&page_id);
+            self.session.probed_page_ids.remove(&page_id);
         }
     }
 
@@ -429,9 +429,9 @@ impl SuiSuiViewApp {
     ) {
         if self.settings.wgpu_upscale_method != WgpuUpscaleMethod::Auto
             || self.active_wgpu_upscale_method() != WgpuUpscaleMethod::Auto
-            || self.book_upscale_decision.is_some()
-            || self.upscale_probe_failures >= PROBE_FAILURE_LIMIT
-            || self.probed_page_ids.len() >= PROBE_PAGES
+            || self.session.book_upscale_decision.is_some()
+            || self.session.upscale_probe_failures >= PROBE_FAILURE_LIMIT
+            || self.session.probed_page_ids.len() >= PROBE_PAGES
         {
             return;
         }
@@ -447,7 +447,7 @@ impl SuiSuiViewApp {
         };
         let end = (start + PROBE_PAGES + 1).min(page_count);
         for candidate_index in start..end {
-            if self.probed_page_ids.len() >= PROBE_PAGES {
+            if self.session.probed_page_ids.len() >= PROBE_PAGES {
                 break;
             }
             let Some(candidate_key) = self.page_key_at(candidate_index, key.target_long_edge)
@@ -486,17 +486,18 @@ impl SuiSuiViewApp {
             let _ = event.page_id;
             match event.result {
                 Some(result) => {
-                    self.upscale_probe_failures = 0;
-                    self.probe_page_results.push(result);
+                    self.session.upscale_probe_failures = 0;
+                    self.session.probe_page_results.push(result);
                 }
                 None => {
-                    self.upscale_probe_failures = self.upscale_probe_failures.saturating_add(1);
+                    self.session.upscale_probe_failures =
+                        self.session.upscale_probe_failures.saturating_add(1);
                 }
             }
             changed = true;
         }
 
-        if changed && self.book_upscale_decision.is_none() {
+        if changed && self.session.book_upscale_decision.is_none() {
             self.maybe_finalize_upscale_decision();
         }
     }
@@ -507,27 +508,29 @@ impl SuiSuiViewApp {
             .source
             .as_ref()
             .map_or(0, |source| source.page_count());
-        let ready = self.probe_page_results.len() >= PROBE_PAGES
-            || (!self.probe_page_results.is_empty() && page_count < PROBE_PAGES);
+        let ready = self.session.probe_page_results.len() >= PROBE_PAGES
+            || (!self.session.probe_page_results.is_empty() && page_count < PROBE_PAGES);
         if !ready {
             return;
         }
 
-        let count = self.probe_page_results.len() as f64;
+        let count = self.session.probe_page_results.len() as f64;
         let mean_neural = self
+            .session
             .probe_page_results
             .iter()
             .map(|result| result.score_neural)
             .sum::<f64>()
             / count;
         let mean_fsr = self
+            .session
             .probe_page_results
             .iter()
             .map(|result| result.score_fsr)
             .sum::<f64>()
             / count;
         let winner = decide(mean_neural, mean_fsr);
-        self.book_upscale_decision = Some(winner);
+        self.session.book_upscale_decision = Some(winner);
         self.egui_ctx.request_repaint();
         self.persist_upscale_decision(winner, mean_neural, mean_fsr);
     }
@@ -550,7 +553,7 @@ impl SuiSuiViewApp {
             winner: winner.token().to_owned(),
             neural_score: mean_neural as f32,
             fsr_score: mean_fsr as f32,
-            pages: self.probe_page_results.len().min(u8::MAX as usize) as u8,
+            pages: self.session.probe_page_results.len().min(u8::MAX as usize) as u8,
             version: UPSCALE_PROBE_VERSION,
         };
         let Some((title, total_pages)) = self
@@ -579,7 +582,7 @@ impl SuiSuiViewApp {
         &self,
         fallback: WgpuUpscaleMethod,
     ) -> (WgpuUpscaleMethod, UpscaleDecisionOrigin) {
-        route_book_upscale(fallback, self.book_upscale_decision)
+        route_book_upscale(fallback, self.session.book_upscale_decision)
     }
 }
 

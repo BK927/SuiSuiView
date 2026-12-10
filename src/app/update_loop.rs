@@ -125,7 +125,7 @@ impl SuiSuiViewApp {
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         perf::record_app_update_phase(phase_started, "prewarm_neighbor_textures");
 
-        if self.transition.is_some() {
+        if self.session.transition.is_some() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
         // While a zoom gesture is in motion the cheap trilinear-mipmap downscale is
@@ -145,7 +145,7 @@ impl SuiSuiViewApp {
         perf::record_ui_update(
             update_started,
             self.session.source.is_some(),
-            self.transition.is_some(),
+            self.session.transition.is_some(),
         );
     }
 }

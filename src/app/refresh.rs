@@ -99,6 +99,7 @@ impl SuiSuiViewApp {
         };
         let source_instance_id = source.source_instance_id();
         if self
+            .session
             .refresh_inflight
             .as_ref()
             .is_some_and(|ticket| ticket.source_instance_id == source_instance_id)
@@ -113,7 +114,7 @@ impl SuiSuiViewApp {
         let old_source = source.clone();
         let tx = self.refresh_tx.clone();
         let ctx = self.egui_ctx.clone();
-        self.refresh_inflight = Some(RefreshTicket {
+        self.session.refresh_inflight = Some(RefreshTicket {
             book_id: ticket.book_id.clone(),
             opened_path: ticket.opened_path.clone(),
             source_instance_id,
@@ -132,7 +133,7 @@ impl SuiSuiViewApp {
                 ctx.request_repaint();
             });
         if spawned.is_err() {
-            self.refresh_inflight = None;
+            self.session.refresh_inflight = None;
         }
     }
 
@@ -155,7 +156,7 @@ impl SuiSuiViewApp {
                 continue;
             }
             // Consuming a matching ticket: this rebuild is no longer in flight.
-            self.refresh_inflight = None;
+            self.session.refresh_inflight = None;
             let Some(result) = outcome.result else {
                 continue;
             };
@@ -221,12 +222,12 @@ impl SuiSuiViewApp {
             }
         }
 
-        self.transition = None;
+        self.session.transition = None;
         // A page turn waiting on its target's decode requested this refresh's
         // snapshot swap; dropping it swallows the keypress outright. Carry the
         // target across by identity and re-issue it against the new snapshot once
         // the source is installed.
-        let pending_turn = self.pending_page_turn.take().and_then(|pending| {
+        let pending_turn = self.session.pending_page_turn.take().and_then(|pending| {
             let page_id = old_source.page_id(pending.target)?;
             let target = new_source.page_index_for_id(page_id)?;
             Some((target, pending.direction))

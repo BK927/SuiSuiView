@@ -1,7 +1,6 @@
 use crate::core::source::BookSource;
 use crate::core::state::{
     AppSettings, BookRecordInput, FastStartFailureNotice, FitMode, ReadingDirection, StateStore,
-    WgpuUpscaleMethod,
 };
 use crate::core::worker::{NavigationDirection, PageWorker, DEFAULT_TARGET_LONG_EDGE};
 use crossbeam_channel::{unbounded, Receiver, Sender};
@@ -198,7 +197,6 @@ pub struct SuiSuiViewApp {
     loader_pending: bool,
     refresh_tx: Sender<RefreshOutcome>,
     refresh_rx: Receiver<RefreshOutcome>,
-    refresh_inflight: Option<RefreshTicket>,
     adjacent_seed_tx: Sender<AdjacentSeedEvent>,
     adjacent_seed_rx: Receiver<AdjacentSeedEvent>,
     adjacent_seed_generation: u64,
@@ -227,10 +225,6 @@ pub struct SuiSuiViewApp {
     debug_compare_worker: Option<DebugCompareWorker>,
     upscale_probe_worker: Option<upscale_probe::UpscaleProbeWorker>,
     upscale_probe_generation: u64,
-    probe_page_results: Vec<upscale_probe::PageProbeResult>,
-    probed_page_ids: HashSet<crate::core::source::PageId>,
-    upscale_probe_failures: usize,
-    book_upscale_decision: Option<WgpuUpscaleMethod>,
     strip_dim_scan_generation: u64,
     strip_dim_scan: Option<StripDimScanWorker>,
     strip_last_scroll_dir: NavigationDirection,
@@ -241,10 +235,6 @@ pub struct SuiSuiViewApp {
     /// paint callbacks. Inert (and never compiled) unless Glow is the runtime
     /// renderer and a kernel filter is routed; latches `failed` on broken drivers.
     glow_scale: Arc<Mutex<GlowScaleState>>,
-    transition: Option<Transition>,
-    pending_page_turn: Option<PendingPageTurn>,
-    queued_page_turns: Option<QueuedPageTurns>,
-    page_turn_paint_hold: bool,
     /// The one sibling-book turn that has been committed but not started yet.
     /// Unlike `queued_sibling_book_turns` a key release never takes it back --
     /// see `reserve_sibling_book_turn`.
@@ -273,8 +263,6 @@ pub struct SuiSuiViewApp {
     toast_updated_at: Instant,
     pending_state_save_at: Option<Instant>,
     #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
-    page_turn_started_at: Option<(usize, Instant)>,
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
     open_to_first_visible_trace: Option<perf::OpenToFirstVisibleTrace>,
     #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
     auto_page_turn_driver: Option<perf::AutoPageTurnDriver>,
@@ -287,8 +275,6 @@ pub struct SuiSuiViewApp {
     bookmark_delete_dialog: Option<BookmarkDeleteDialog>,
     bookmark_rows: BookmarkRowsCache,
     pending_bookmark_jump: Option<PendingBookmarkJump>,
-    pending_delete_dialog: Option<PendingDeleteDialog>,
-    edge_prompt: Option<EdgePrompt>,
 }
 
 fn install_ipc_wake_callback(
@@ -361,7 +347,6 @@ impl SuiSuiViewApp {
             loader_pending,
             refresh_tx,
             refresh_rx,
-            refresh_inflight: None,
             adjacent_seed_tx,
             adjacent_seed_rx,
             adjacent_seed_generation: 0,
@@ -383,10 +368,6 @@ impl SuiSuiViewApp {
             debug_compare_worker: None,
             upscale_probe_worker: None,
             upscale_probe_generation: 0,
-            probe_page_results: Vec::new(),
-            probed_page_ids: HashSet::new(),
-            upscale_probe_failures: 0,
-            book_upscale_decision: None,
             strip_dim_scan_generation: 0,
             strip_dim_scan: None,
             strip_last_scroll_dir: NavigationDirection::Forward,
@@ -396,10 +377,6 @@ impl SuiSuiViewApp {
             gpu_effects_available: false,
             gpu_target_format: None,
             glow_scale: Arc::new(Mutex::new(GlowScaleState::new())),
-            transition: None,
-            pending_page_turn: None,
-            queued_page_turns: None,
-            page_turn_paint_hold: false,
             pending_sibling_book_turn: None,
             queued_sibling_book_turns: VecDeque::new(),
             sibling_book_visual_pending: false,
@@ -425,8 +402,6 @@ impl SuiSuiViewApp {
             toast_updated_at: Instant::now(),
             pending_state_save_at: None,
             #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
-            page_turn_started_at: None,
-            #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
             open_to_first_visible_trace: None,
             #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
             auto_page_turn_driver: perf::AutoPageTurnDriver::from_env(),
@@ -439,8 +414,6 @@ impl SuiSuiViewApp {
             bookmark_delete_dialog: None,
             bookmark_rows: BookmarkRowsCache::default(),
             pending_bookmark_jump: None,
-            pending_delete_dialog: None,
-            edge_prompt: None,
         };
         if let Some((origin, started_at)) = startup_open_trace {
             #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -683,7 +656,7 @@ impl SuiSuiViewApp {
         self.source_task.cancel();
         self.loader_generation = self.loader_generation.wrapping_add(1);
         self.loader_pending = false;
-        self.refresh_inflight = None;
+        self.session.refresh_inflight = None;
         self.bookmark_rows.clear();
         self.pending_bookmark_jump = None;
         self.session.source = None;
@@ -696,8 +669,8 @@ impl SuiSuiViewApp {
         self.session.manual_zoom = 1.0;
         self.session.effects = self.settings.view_adjustments.effects(Default::default());
         self.session.current_view_state = None;
-        self.edge_prompt = None;
-        self.pending_delete_dialog = None;
+        self.session.edge_prompt = None;
+        self.session.pending_delete_dialog = None;
         self.session.deferred_worker_events.clear();
         self.session.decoded_pages.clear();
         self.session.decoded_bytes = 0;
@@ -721,10 +694,10 @@ impl SuiSuiViewApp {
         self.session.page_errors.clear();
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         {
-            self.page_turn_started_at = None;
+            self.session.page_turn_started_at = None;
             self.open_to_first_visible_trace = None;
         }
-        self.transition = None;
+        self.session.transition = None;
         self.clear_pending_page_turns();
         self.clear_pending_sibling_book_turns();
         self.sibling_book_visual_pending = false;

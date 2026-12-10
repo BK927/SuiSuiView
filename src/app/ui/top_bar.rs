@@ -406,7 +406,7 @@ impl SuiSuiViewApp {
         }
         if entering_strip {
             self.clear_pending_page_turns();
-            self.transition = None;
+            self.session.transition = None;
             self.session.pan = Vec2::ZERO;
             // Strip is fit-width by definition; forces the fit and persists it via
             // the immediate save path. Remember what it displaced so the strip's

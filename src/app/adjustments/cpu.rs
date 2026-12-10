@@ -389,7 +389,7 @@ impl SuiSuiViewApp {
         for index in self.visible_page_indices() {
             add_page(index, self.session.target_long_edge);
         }
-        if let Some(transition) = &self.transition {
+        if let Some(transition) = &self.session.transition {
             for &index in &transition.from_indices {
                 add_page(index, transition.target_long_edge);
             }

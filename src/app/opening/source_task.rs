@@ -65,7 +65,7 @@ impl SuiSuiViewApp {
         sibling_direction: Option<isize>,
     ) {
         self.source_task_failure_action = failure_action;
-        self.pending_delete_dialog = None;
+        self.session.pending_delete_dialog = None;
         self.loader_generation = self.loader_generation.wrapping_add(1);
         let generation = self.loader_generation;
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]

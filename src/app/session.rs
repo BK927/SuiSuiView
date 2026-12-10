@@ -5,13 +5,15 @@
 //! `SuiSuiViewApp` keeps app-lifetime state (settings, renderer, worker,
 //! windows) and the few values that cross a book switch on purpose.
 
+use super::upscale_probe::PageProbeResult;
 use super::{
-    CurrentViewState, OpenOrigin, PageCacheKey, PageMetrics, StripAnchor, TextureCacheKey,
-    TextureEntry, ViewTargetSettle,
+    CurrentViewState, EdgePrompt, OpenOrigin, PageCacheKey, PageMetrics, PendingDeleteDialog,
+    PendingPageTurn, QueuedPageTurns, RefreshTicket, StripAnchor, TextureCacheKey, TextureEntry,
+    Transition, ViewTargetSettle,
 };
 use crate::core::effects::ViewEffects;
 use crate::core::source::{PageId, SharedSource};
-use crate::core::state::{AppSettings, FitMode};
+use crate::core::state::{AppSettings, FitMode, WgpuUpscaleMethod};
 use crate::core::worker::{NavigationDirection, PageError, PendingWorkerEvent, PreparedPage};
 use egui::Vec2;
 use lru::LruCache;
@@ -97,6 +99,27 @@ pub(in crate::app) struct ReaderSession {
     /// from already-decoded pixels; an empty list is a cached "analysed, none".
     /// PageId-keyed so folder refreshes stay safe.
     pub(in crate::app) strip_panel_gutters: HashMap<PageId, Arc<[(f32, f32)]>>,
+
+    // Upscale probe results for this book. The probe worker and its reply
+    // generation are app state; see `SuiSuiViewApp::replace_session`.
+    pub(in crate::app) probe_page_results: Vec<PageProbeResult>,
+    pub(in crate::app) probed_page_ids: HashSet<PageId>,
+    pub(in crate::app) upscale_probe_failures: usize,
+    pub(in crate::app) book_upscale_decision: Option<WgpuUpscaleMethod>,
+
+    // Page turns inside the book.
+    pub(in crate::app) transition: Option<Transition>,
+    pub(in crate::app) pending_page_turn: Option<PendingPageTurn>,
+    pub(in crate::app) queued_page_turns: Option<QueuedPageTurns>,
+    pub(in crate::app) page_turn_paint_hold: bool,
+    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    pub(in crate::app) page_turn_started_at: Option<(usize, Instant)>,
+
+    // Prompts and requests bound to this book.
+    pub(in crate::app) edge_prompt: Option<EdgePrompt>,
+    /// A confirmation is bound to the source that produced its delete plan.
+    pub(in crate::app) pending_delete_dialog: Option<PendingDeleteDialog>,
+    pub(in crate::app) refresh_inflight: Option<RefreshTicket>,
 }
 
 impl ReaderSession {
@@ -135,6 +158,19 @@ impl ReaderSession {
             strip_flick_pending_px: 0.0,
             paged_fit_mode_before_strip: None,
             strip_panel_gutters: HashMap::new(),
+            probe_page_results: Vec::new(),
+            probed_page_ids: HashSet::new(),
+            upscale_probe_failures: 0,
+            book_upscale_decision: None,
+            transition: None,
+            pending_page_turn: None,
+            queued_page_turns: None,
+            page_turn_paint_hold: false,
+            #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+            page_turn_started_at: None,
+            edge_prompt: None,
+            pending_delete_dialog: None,
+            refresh_inflight: None,
         }
     }
 }

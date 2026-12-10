@@ -294,7 +294,7 @@ impl SuiSuiViewApp {
         texture_cache_budget_bytes_for(
             self.session.target_long_edge,
             self.visible_page_count(),
-            self.transition.is_some(),
+            self.session.transition.is_some(),
             texture_cache_budget_cap_bytes(&self.settings),
         )
     }
@@ -308,7 +308,7 @@ impl SuiSuiViewApp {
         pinned.extend(self.full_quality_prefetch_pin_keys());
         pinned.extend(self.queued_page_turn_pin_keys());
         pinned.extend(self.debug_compare_pin_keys());
-        if let Some(transition) = self.transition.as_ref() {
+        if let Some(transition) = self.session.transition.as_ref() {
             pinned.extend(
                 self.pin_keys_for_indices(&transition.from_indices, transition.target_long_edge),
             );
@@ -346,7 +346,7 @@ impl SuiSuiViewApp {
         let mut keys = HashSet::new();
         let mut page = self.session.current_page;
         let mut direction = None;
-        if let Some(pending) = self.pending_page_turn {
+        if let Some(pending) = self.session.pending_page_turn {
             page = pending.target;
             direction = Some(pending.direction);
             keys.extend(self.pin_keys_for_indices(
@@ -355,7 +355,7 @@ impl SuiSuiViewApp {
             ));
         }
 
-        let Some(queued) = self.queued_page_turns else {
+        let Some(queued) = self.session.queued_page_turns else {
             return keys;
         };
         let direction = direction.unwrap_or(queued.direction);

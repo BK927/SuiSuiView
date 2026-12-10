@@ -228,10 +228,12 @@ impl SuiSuiViewApp {
             paged_visible.as_slice()
         };
         let pending_indices = self
+            .session
             .pending_page_turn
             .map(|pending| self.spread_indices_for(pending.target))
             .unwrap_or_default();
         let transition_indices = self
+            .session
             .transition
             .as_ref()
             .map(|transition| transition.from_indices.as_slice())
@@ -345,6 +347,7 @@ impl SuiSuiViewApp {
         (self.settings.progressive_preview_enabled && target_long_edge == PREVIEW_TARGET_LONG_EDGE)
             || target_long_edge == self.session.target_long_edge
             || self
+                .session
                 .transition
                 .as_ref()
                 .is_some_and(|transition| target_long_edge == transition.target_long_edge)

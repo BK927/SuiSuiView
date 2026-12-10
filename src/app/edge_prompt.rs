@@ -23,15 +23,15 @@ impl EdgePrompt {
 
 impl SuiSuiViewApp {
     pub(in crate::app) fn show_edge_prompt(&mut self, ctx: &egui::Context) {
-        let Some(prompt) = self.edge_prompt else {
+        let Some(prompt) = self.session.edge_prompt else {
             return;
         };
         if self.session.source.is_none() {
-            self.edge_prompt = None;
+            self.session.edge_prompt = None;
             return;
         }
         if self.settings_open || self.about_open || self.bookmark_popover_open {
-            self.edge_prompt = None;
+            self.session.edge_prompt = None;
             return;
         }
 
@@ -79,7 +79,7 @@ impl SuiSuiViewApp {
                                     CommandId::PreviousBook,
                                 );
                                 if edge_prompt_button(ui, &previous_label).clicked() {
-                                    self.edge_prompt = None;
+                                    self.session.edge_prompt = None;
                                     self.open_sibling_book(-1);
                                 }
 
@@ -87,7 +87,7 @@ impl SuiSuiViewApp {
                                 let next_label =
                                     self.edge_action_button_text(&next_file, CommandId::NextBook);
                                 if edge_prompt_button(ui, &next_label).clicked() {
-                                    self.edge_prompt = None;
+                                    self.session.edge_prompt = None;
                                     self.open_sibling_book(1);
                                 }
                             });
@@ -109,12 +109,12 @@ impl SuiSuiViewApp {
             (clicked_outside, hovered)
         });
         if clicked_outside {
-            self.edge_prompt = None;
+            self.session.edge_prompt = None;
             return;
         }
 
         if edge_prompt_should_auto_dismiss(prompt, hovered, Instant::now()) {
-            self.edge_prompt = None;
+            self.session.edge_prompt = None;
         } else {
             ctx.request_repaint_after(Duration::from_millis(100));
         }

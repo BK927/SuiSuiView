@@ -122,7 +122,7 @@ impl SuiSuiViewApp {
         }
         self.debug_compare.enabled = enabled;
         self.debug_compare.loupe_page = None;
-        self.transition = None;
+        self.session.transition = None;
         if enabled {
             let current = self
                 .book_aware_wgpu_upscale_method(self.active_wgpu_upscale_method())

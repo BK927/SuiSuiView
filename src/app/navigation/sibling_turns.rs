@@ -136,7 +136,7 @@ impl SuiSuiViewApp {
     }
 
     fn queue_sibling_book_turn(&mut self, direction: isize, cancellable: bool) {
-        self.edge_prompt = None;
+        self.session.edge_prompt = None;
         let was_reserved = self.sibling_book_turn_reserved();
         reserve_sibling_book_turn(
             &mut self.pending_sibling_book_turn,

@@ -84,8 +84,8 @@ impl SuiSuiViewApp {
             && self.display_effects() == ViewEffects::default()
             && self.active_wgpu_upscale_method() == WgpuUpscaleMethod::None
             && !self.debug_compare.enabled
-            && self.transition.is_none()
-            && self.pending_page_turn.is_none()
+            && self.session.transition.is_none()
+            && self.session.pending_page_turn.is_none()
     }
 
     fn prewarm_spread_scale(&self, ctx: &egui::Context, indices: &[usize]) -> Option<f32> {
