@@ -196,6 +196,67 @@ fn clipboard_chords_keep_their_key_and_drop_control_text() {
         .any(|event| matches!(event, egui::Event::Text(_))));
 }
 
+/// T, P, Ctrl+E and Ctrl+P from the window procedure reach the app's command
+/// map as the overview, slideshow, external editor and print commands.
+#[test]
+#[ignore = "creates a native window; run locally with --ignored"]
+fn viewer_shortcuts_reach_the_command_map() {
+    use crate::app::commands::{collect_keyboard_actions, AppCommand, KeyboardAction};
+
+    let (shared, window) = test_window();
+    // (virtual key, scancode, the WM_CHAR the key produces)
+    let press = |vk: u32, scancode: u32, character: u32| {
+        send(
+            &window,
+            WM_KEYDOWN,
+            vk as WPARAM,
+            key_lparam(scancode, false, false),
+        );
+        send(
+            &window,
+            WM_CHAR,
+            character as WPARAM,
+            key_lparam(scancode, false, false),
+        );
+        send(
+            &window,
+            WM_KEYUP,
+            vk as WPARAM,
+            key_lparam(scancode, false, true),
+        );
+    };
+    press(0x54, 0x14, 't' as u32);
+    press(0x50, 0x19, 'p' as u32);
+    {
+        let _ctrl = HeldKeys::new(&[VK_CONTROL, VK_LCONTROL]);
+        press(0x45, 0x12, 0x05);
+        press(0x50, 0x19, 0x10);
+    }
+    let raw = shared.take_egui_input(1.0);
+    let settings = crate::core::state::AppSettings::default();
+    let ctx = egui::Context::default();
+    let mut commands = Vec::new();
+    let _ = ctx.run(raw, |ctx| {
+        commands = ctx.input(|input| collect_keyboard_actions(input, &settings));
+    });
+    let commands: Vec<_> = commands
+        .into_iter()
+        .filter_map(|action| match action {
+            KeyboardAction::Command { command, .. } => Some(command),
+            KeyboardAction::Release(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        commands,
+        vec![
+            AppCommand::ToggleOverview,
+            AppCommand::ToggleSlideshow,
+            AppCommand::OpenInExternalEditor,
+            AppCommand::Print,
+        ]
+    );
+}
+
 #[test]
 #[ignore = "creates a native window; run locally with --ignored"]
 fn wheel_and_extra_buttons_match_egui_winit() {
