@@ -11,13 +11,13 @@ use super::{
     BookSource, PageReadCompression, PageReadHint, PageReadSourceKind, SharedSource, SourceError,
     MAX_SOURCE_PAGE_BYTES,
 };
-use suisuiview_foundation::natural::cmp_natural;
 use blake3::Hasher;
 use sevenz_rust2::{Archive, EncoderMethod, Password};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use suisuiview_foundation::natural::cmp_natural;
 
 mod stream;
 
@@ -171,8 +171,9 @@ impl BookSource for SevenZSource {
     }
 
     fn read_page(&self, index: usize) -> Result<Vec<u8>, SourceError> {
-        let _stall_scope =
-            suisuiview_foundation::stall_trace::scope(suisuiview_foundation::stall_trace::Stage::ReadPage);
+        let _stall_scope = suisuiview_foundation::stall_trace::scope(
+            suisuiview_foundation::stall_trace::Stage::ReadPage,
+        );
         let page = self.page(index)?;
         if page.encrypted {
             return Err(SourceError::Unsupported(format!(
