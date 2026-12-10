@@ -179,6 +179,10 @@ pub struct SuiSuiViewApp {
     settings_section: settings::SettingsSection,
     #[cfg(target_os = "windows")]
     file_association_selection: file_associations::FileAssociationSelection,
+    #[cfg(target_os = "windows")]
+    default_app_check: file_associations::DefaultAppCheck,
+    #[cfg(target_os = "windows")]
+    default_app_hint: file_associations::DefaultAppHint,
     pending_gpu_acceleration: Option<bool>,
     startup_reveal_pending: bool,
     // Set when the app asks to close (esc-to-quit, restart, etc). The winit
@@ -351,6 +355,10 @@ impl SuiSuiViewApp {
             settings_section: settings::SettingsSection::default(),
             #[cfg(target_os = "windows")]
             file_association_selection: file_associations::FileAssociationSelection::default(),
+            #[cfg(target_os = "windows")]
+            default_app_check: file_associations::DefaultAppCheck::default(),
+            #[cfg(target_os = "windows")]
+            default_app_hint: file_associations::DefaultAppHint::default(),
             pending_gpu_acceleration: None,
             startup_reveal_pending,
             close_requested: false,
@@ -450,6 +458,8 @@ impl SuiSuiViewApp {
         } else if let Some(path) = startup_open_path {
             app.open_path(path);
         }
+        #[cfg(target_os = "windows")]
+        app.start_default_app_hint_check();
         perf::record_app_new(app_started);
         app
     }

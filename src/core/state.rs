@@ -467,6 +467,10 @@ pub struct AppSettings {
     /// plugins stay off until they appear here.
     #[serde(default)]
     pub enabled_plugins: Vec<String>,
+    /// The one-time "make SuiSuiView the default app" hint has been shown to
+    /// a registered copy (Windows only).
+    #[serde(default)]
+    pub default_app_hint_shown: bool,
 }
 
 impl AppSettings {
@@ -615,6 +619,7 @@ impl Default for AppSettings {
             mouse_bindings: default_mouse_bindings(),
             seen_commands: CommandId::ALL.to_vec(),
             enabled_plugins: Vec::new(),
+            default_app_hint_shown: false,
         }
     }
 }

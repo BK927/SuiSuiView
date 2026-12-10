@@ -1,9 +1,108 @@
-use super::settings::setting_group;
+use super::settings::{setting_group, SettingsSection};
 use super::ui::theme;
 use super::{platform, SuiSuiViewApp};
 use crate::core::i18n::I18n;
-use egui::{self, RichText};
+use crossbeam_channel::{bounded, Receiver};
+use egui::{self, Color32, RichText, Stroke};
 use std::collections::BTreeSet;
+use std::time::Duration;
+
+/// How long the first-start hint waits before reading the registry, so the
+/// check stays off the startup path.
+const DEFAULT_APP_HINT_DELAY: Duration = Duration::from_secs(2);
+
+/// Which of this copy's file types Windows opens with SuiSuiView.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::app) struct DefaultAppReport {
+    /// Types this copy is registered for: the installer's or the settings
+    /// page's registration, or the Store package's manifest.
+    registered: Vec<String>,
+    /// Registered types that still open with another app.
+    not_default: Vec<String>,
+}
+
+impl DefaultAppReport {
+    fn read() -> Self {
+        let targets = available_targets();
+        let registered = if platform::is_packaged() {
+            // The package declares the default selection in its manifest.
+            FileAssociationSelection::default()
+                .selected_extensions(&targets)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        } else {
+            platform::registered_file_extensions(&all_known_extensions(&targets))
+                .unwrap_or_default()
+        };
+        let not_default = platform::extensions_not_defaulted(&registered);
+        Self {
+            registered,
+            not_default,
+        }
+    }
+
+    /// The first-start hint is for a registered copy that is not the default
+    /// for all of its types yet.
+    fn hint_worth_showing(&self) -> bool {
+        !self.registered.is_empty() && !self.not_default.is_empty()
+    }
+}
+
+/// Reads a [`DefaultAppReport`] on a short-lived thread; the registry reads
+/// never run on the UI thread.
+fn spawn_default_app_report(ctx: &egui::Context, delay: Duration) -> Receiver<DefaultAppReport> {
+    let (sender, receiver) = bounded(1);
+    let ctx = ctx.clone();
+    // If the thread cannot start, the receiver reports a disconnected channel,
+    // which callers treat as "no report".
+    let _ = std::thread::Builder::new()
+        .name("suisuiview-default-apps".to_owned())
+        .spawn(move || {
+            std::thread::sleep(delay);
+            let _ = sender.send(DefaultAppReport::read());
+            ctx.request_repaint();
+        });
+    receiver
+}
+
+/// The settings page's view of the default-app state.
+#[derive(Default)]
+pub(in crate::app) struct DefaultAppCheck {
+    pending: Option<Receiver<DefaultAppReport>>,
+    report: Option<DefaultAppReport>,
+}
+
+impl DefaultAppCheck {
+    fn restart(&mut self, ctx: &egui::Context) {
+        self.pending = Some(spawn_default_app_report(ctx, Duration::ZERO));
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        if self.report.is_none() && self.pending.is_none() {
+            self.restart(ctx);
+        }
+        if let Some(pending) = &self.pending {
+            match pending.try_recv() {
+                Ok(report) => {
+                    self.report = Some(report);
+                    self.pending = None;
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => self.pending = None,
+                Err(crossbeam_channel::TryRecvError::Empty) => {}
+            }
+        }
+    }
+}
+
+/// The one-time hint after an installer or settings-page registration.
+#[derive(Default)]
+pub(in crate::app) enum DefaultAppHint {
+    #[default]
+    Inactive,
+    Checking(Receiver<DefaultAppReport>),
+    Visible,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FileAssociationCategory {
@@ -157,10 +256,13 @@ impl FileAssociationSelection {
 
 impl SuiSuiViewApp {
     pub(in crate::app) fn show_file_association_settings(&mut self, ui: &mut egui::Ui, i18n: I18n) {
+        self.show_default_app_guidance(ui, i18n);
         if platform::is_packaged() {
-            self.show_packaged_file_association_note(ui, i18n);
+            // The Store package declares its file types in its manifest, so
+            // there is nothing to register here.
             return;
         }
+        ui.add_space(8.0);
         let targets = available_targets();
         self.file_association_selection
             .sync_with_registration(&targets);
@@ -328,6 +430,8 @@ impl SuiSuiViewApp {
                 &[("error", error)],
             )),
         }
+        let ctx = self.egui_ctx.clone();
+        self.default_app_check.restart(&ctx);
     }
 
     fn unregister_file_associations(&mut self, targets: &[FileAssociationTarget], i18n: I18n) {
@@ -339,6 +443,8 @@ impl SuiSuiViewApp {
                 &[("error", error)],
             )),
         }
+        let ctx = self.egui_ctx.clone();
+        self.default_app_check.restart(&ctx);
     }
 
     fn open_windows_default_apps(&mut self, i18n: I18n) {
@@ -351,23 +457,200 @@ impl SuiSuiViewApp {
         }
     }
 
-    /// The Store package declares its file types in its manifest, so there is
-    /// nothing to register here; only the Windows default-app choice remains.
-    fn show_packaged_file_association_note(&mut self, ui: &mut egui::Ui, i18n: I18n) {
+    /// Explains how to make SuiSuiView the default app. Windows lets only the
+    /// user choose defaults, so the app opens the right Settings page, says
+    /// what to click, and shows which registered types are not defaulted yet.
+    fn show_default_app_guidance(&mut self, ui: &mut egui::Ui, i18n: I18n) {
+        let ctx = ui.ctx().clone();
+        self.default_app_check.poll(&ctx);
+        let packaged = platform::is_packaged();
+        let description = if packaged {
+            i18n.text("settings.file_associations.packaged_desc")
+        } else {
+            i18n.text("settings.file_associations.default.desc")
+        };
         setting_group(
             ui,
-            &i18n.text("settings.file_associations.actions.title"),
-            &i18n.text("settings.file_associations.packaged_desc"),
+            &i18n.text("settings.file_associations.default.title"),
+            &description,
             |ui| {
-                if ui
-                    .button(i18n.text("settings.file_associations.open_default_apps"))
-                    .clicked()
-                {
-                    self.open_windows_default_apps(i18n);
+                let registered = self
+                    .default_app_check
+                    .report
+                    .as_ref()
+                    .is_none_or(|report| !report.registered.is_empty());
+                if !packaged && !registered {
+                    step_label(
+                        ui,
+                        &i18n.text("settings.file_associations.default.step_register"),
+                    );
                 }
+                for step in [
+                    "settings.file_associations.default.step_open",
+                    "settings.file_associations.default.step_choose",
+                    "settings.file_associations.default.step_repeat",
+                ] {
+                    step_label(ui, &i18n.text(step));
+                }
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(i18n.text("settings.file_associations.open_default_apps"))
+                        .clicked()
+                    {
+                        self.open_windows_default_apps(i18n);
+                    }
+                    let checking = self.default_app_check.pending.is_some();
+                    if ui
+                        .add_enabled(
+                            !checking,
+                            egui::Button::new(
+                                i18n.text("settings.file_associations.default.check_again"),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        self.default_app_check.restart(&ctx);
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(default_app_status_text(
+                        self.default_app_check.report.as_ref(),
+                        self.default_app_check.pending.is_some(),
+                        i18n,
+                    ))
+                    .size(12.0)
+                    .color(theme::TEXT_MUTED),
+                );
             },
         );
     }
+
+    /// Starts the one-time hint's check unless it already ran to completion.
+    pub(in crate::app) fn start_default_app_hint_check(&mut self) {
+        if cfg!(test) || self.settings.default_app_hint_shown {
+            return;
+        }
+        self.default_app_hint = DefaultAppHint::Checking(spawn_default_app_report(
+            &self.egui_ctx,
+            DEFAULT_APP_HINT_DELAY,
+        ));
+    }
+
+    /// A small card in the corner, shown on one start after SuiSuiView was
+    /// registered for file types and is not their default yet. It never
+    /// blocks the viewer and is remembered in settings as soon as it shows.
+    pub(in crate::app) fn show_default_app_hint(&mut self, ctx: &egui::Context) {
+        if let DefaultAppHint::Checking(pending) = &self.default_app_hint {
+            let report = match pending.try_recv() {
+                Ok(report) => report,
+                Err(crossbeam_channel::TryRecvError::Empty) => return,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    self.default_app_hint = DefaultAppHint::Inactive;
+                    return;
+                }
+            };
+            self.default_app_hint = if report.hint_worth_showing() {
+                DefaultAppHint::Visible
+            } else {
+                DefaultAppHint::Inactive
+            };
+            // A registered copy needs the hint at most once; an unregistered
+            // one is checked again on a later start, after a registration.
+            if !report.registered.is_empty() {
+                let mut settings = self.settings.clone();
+                settings.default_app_hint_shown = true;
+                self.apply_settings(ctx, settings);
+            }
+            self.default_app_check.report = Some(report);
+        }
+        if !matches!(self.default_app_hint, DefaultAppHint::Visible) || self.settings_open {
+            return;
+        }
+        let i18n = self.i18n();
+        let mut show_settings = false;
+        let mut dismiss = false;
+        egui::Area::new(egui::Id::new("default_app_hint"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(23, 25, 29))
+                    .stroke(Stroke::new(1.0_f32, theme::SUBTLE_STROKE))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(egui::Margin::symmetric(16, 14))
+                    .show(ui, |ui| {
+                        ui.set_max_width(340.0);
+                        ui.label(
+                            RichText::new(i18n.text("hint.default_app.title"))
+                                .size(15.0)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(i18n.text("hint.default_app.body"))
+                                .size(12.5)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(i18n.text("hint.default_app.show"))
+                                        .fill(theme::ACCENT),
+                                )
+                                .clicked()
+                            {
+                                show_settings = true;
+                            }
+                            if ui.button(i18n.text("hint.default_app.dismiss")).clicked() {
+                                dismiss = true;
+                            }
+                        });
+                    });
+            });
+        if show_settings {
+            self.settings_section = SettingsSection::FileAssociations;
+            self.settings_open = true;
+        }
+        if show_settings || dismiss {
+            self.default_app_hint = DefaultAppHint::Inactive;
+        }
+    }
+}
+
+fn step_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(13.0).color(theme::TEXT_PRIMARY));
+}
+
+fn default_app_status_text(
+    report: Option<&DefaultAppReport>,
+    checking: bool,
+    i18n: I18n,
+) -> String {
+    let Some(report) = report.filter(|_| !checking) else {
+        return i18n.text("settings.file_associations.default.status_checking");
+    };
+    let count = report.registered.len();
+    if count == 0 {
+        return i18n.text("settings.file_associations.default.status_unregistered");
+    }
+    if report.not_default.is_empty() {
+        return i18n.with_vars(
+            "settings.file_associations.default.status_all",
+            &[("count", count.to_string())],
+        );
+    }
+    i18n.with_vars(
+        "settings.file_associations.default.status_some",
+        &[
+            ("defaulted", (count - report.not_default.len()).to_string()),
+            ("count", count.to_string()),
+            ("extensions", report.not_default.join(", ")),
+        ],
+    )
 }
 
 fn available_targets() -> Vec<FileAssociationTarget> {
@@ -520,7 +803,47 @@ const BASE_TARGETS: &[FileAssociationTarget] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::{available_targets, FileAssociationCategory, FileAssociationSelection};
+    use super::{
+        available_targets, default_app_status_text, DefaultAppReport, FileAssociationCategory,
+        FileAssociationSelection,
+    };
+    use crate::core::i18n::{I18n, ResolvedLanguage};
+
+    fn report(registered: &[&str], not_default: &[&str]) -> DefaultAppReport {
+        DefaultAppReport {
+            registered: registered.iter().map(|e| (*e).to_owned()).collect(),
+            not_default: not_default.iter().map(|e| (*e).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn hint_shows_only_for_a_registered_copy_that_is_not_yet_the_default() {
+        assert!(!report(&[], &[]).hint_worth_showing());
+        assert!(!report(&[".jpg", ".cbz"], &[]).hint_worth_showing());
+        assert!(report(&[".jpg", ".cbz"], &[".cbz"]).hint_worth_showing());
+    }
+
+    #[test]
+    fn status_lists_the_types_still_opening_elsewhere() {
+        let i18n = I18n::resolved(ResolvedLanguage::EnUs);
+        let some = default_app_status_text(
+            Some(&report(&[".jpg", ".png", ".cbz"], &[".png", ".cbz"])),
+            false,
+            i18n,
+        );
+        assert!(some.contains("1 of 3"), "{some}");
+        assert!(some.contains(".png, .cbz"), "{some}");
+        let all = default_app_status_text(Some(&report(&[".jpg"], &[])), false, i18n);
+        assert!(all.contains('1'), "{all}");
+        assert_eq!(
+            default_app_status_text(Some(&report(&[".jpg"], &[])), true, i18n),
+            i18n.text("settings.file_associations.default.status_checking")
+        );
+        assert_eq!(
+            default_app_status_text(None, false, i18n),
+            i18n.text("settings.file_associations.default.status_checking")
+        );
+    }
 
     #[test]
     fn default_selection_includes_images_and_cbz_but_not_zip() {

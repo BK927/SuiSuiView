@@ -168,14 +168,15 @@ instructions; the application offers Korean, English, and automatic selection.
 
 MSI and portable copies use separate per-user file registrations. Registering
 formats makes SuiSuiView available in Open with / Default apps; Windows still
-asks you to choose the default application. Generic ZIP remains opt-in. Keep a
-portable folder in a permanent location after registering it, and unregister
-that copy before moving or deleting it.
+asks you to choose the default application (see File Associations And Default
+Apps below). Generic ZIP remains opt-in. Keep a portable folder in a permanent
+location after registering it, and unregister that copy before moving or
+deleting it.
 
 The Microsoft Store edition is an MSIX package built from the same verified ZIP
 (`scripts/build_msix.py`; the Store signs it). Its manifest declares the image
-and CBZ file types, so Settings > File associations only opens Windows Default
-Apps there. It keeps its own settings and bookmarks, and Windows removes them
+and CBZ file types, so Settings > File associations only shows the default-app
+guidance there. It keeps its own settings and bookmarks, and Windows removes them
 when the app is uninstalled. On its first start, if the PC already has ZIP or
 MSI data, it copies that data once (settings, reading positions, bookmarks and
 plugins). The original stays unchanged, and the two are not kept in sync
@@ -290,9 +291,10 @@ per-book file.
   estimate of cached display-image and GPU texture bytes. This is not total
   process RAM or physical VRAM usage. Image information reports the actual
   decoder and preparation path.
-- File associations: on Windows, add SuiSuiView to Open with and Default Apps
-  for selected image and comic file types. Windows still asks you to choose the
-  default app. The section shows what this copy has registered.
+- File associations: on Windows, explains how to make SuiSuiView the default
+  app and which of its file types still open with another app, and adds
+  SuiSuiView to Open with and Default Apps for selected image and comic file
+  types. The section shows what this copy has registered.
 - Plugins: lists the plugins installed in the profile's `plugins` folder, what
   each one opens and the permissions it declares, and turns them on or off.
   Installed plugins stay off until you enable them. A plugin's own settings
@@ -310,6 +312,36 @@ PNG row decoding is independent of these display-preparation switches.
 The UI language can be set to system default, Korean, or English. UI text and
 state words such as Default, Off, and Experimental are localized, while
 technical names such as JPEG and ZIP/CBZ stay in English.
+
+## File Associations And Default Apps
+
+SuiSuiView never changes which app opens your files: Windows lets only you
+choose default apps. The MSI registers SuiSuiView for the image types and CBZ
+so it appears in Open with; a portable copy registers only when you select
+Register and open Default Apps in Settings > File associations; the Microsoft
+Store edition declares the same types in its manifest.
+
+To make SuiSuiView the default app:
+
+1. Open Settings (`F5`) > File associations and select Open Default Apps.
+   Windows Settings opens SuiSuiView's own page under Apps > Default apps (a
+   portable copy that is not registered yet gets the general Default apps
+   page).
+2. If that page has a Set default button at the top, select it to use
+   SuiSuiView for all of its file types. Otherwise select a file type such as
+   `.jpg`, choose SuiSuiView, and select Set default.
+3. Repeat step 2 for each type you want. Types you leave alone keep their
+   current app.
+
+The same section lists the registered types that still open with another app;
+Check again refreshes it after you change defaults in Windows. SuiSuiView reads
+this without administrator rights and never writes it.
+
+After the MSI installs SuiSuiView, or after you register a portable copy, the
+next start shows a small hint in the corner of the window that points to this
+section. It never blocks reading, and it is shown only once. The MSI's finish
+page also has an Open Windows Default Apps after setup checkbox, off by
+default.
 
 ## Plugins
 

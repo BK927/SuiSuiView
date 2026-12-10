@@ -260,20 +260,153 @@ fn registered_extensions_in(
     Ok(registered)
 }
 
+/// The general Default Apps page, for a copy Windows does not list as an app.
+const DEFAULT_APPS_PAGE: &str = "ms-settings:defaultapps";
+
 pub(in crate::app) fn open_windows_default_apps_for_suisuiview() -> Result<(), String> {
-    // A packaged app registers through its manifest, under its own AUMID.
-    let target = match super::packaged_app_user_model_id() {
-        Some(aumid) => format!("ms-settings:defaultapps?registeredAUMID={aumid}"),
-        None => format!(
-            "ms-settings:defaultapps?registeredAppUser={}",
-            Context::current()?.id
-        ),
+    let aumid = super::packaged_app_user_model_id();
+    let registered_name = match aumid {
+        Some(_) => None,
+        None => {
+            let context = Context::current()?;
+            WindowsRegistry
+                .read(REGISTERED_APPS, &context.id)?
+                .is_some()
+                .then_some(context.id)
+        }
     };
+    let target = default_apps_uri(aumid.as_deref(), registered_name.as_deref());
     Command::new("explorer.exe")
         .arg(target)
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// The Settings page that lists SuiSuiView's file types. A packaged app is
+/// registered through its manifest under its AUMID; the MSI and the ZIP
+/// edition register under `HKCU\Software\RegisteredApplications`. A copy that
+/// is not registered has no page of its own, so it gets the general one.
+fn default_apps_uri(packaged_aumid: Option<&str>, registered_name: Option<&str>) -> String {
+    match (packaged_aumid, registered_name) {
+        (Some(aumid), _) => format!("{DEFAULT_APPS_PAGE}?registeredAUMID={aumid}"),
+        (None, Some(name)) => format!("{DEFAULT_APPS_PAGE}?registeredAppUser={name}"),
+        (None, None) => DEFAULT_APPS_PAGE.to_owned(),
+    }
+}
+
+/// What Windows currently opens a file type with. Read-only: AssocQueryString
+/// resolves the user's choice without admin rights and without changing it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct AssociationOwner {
+    prog_id: Option<String>,
+    app_id: Option<String>,
+    executable: Option<String>,
+}
+
+/// How this copy appears in an association: its ProgID namespace for the MSI
+/// and ZIP editions, its AUMID for the Store edition, and its executable.
+struct OwnIdentity {
+    prog_id_prefix: Option<String>,
+    app_user_model_id: Option<String>,
+    executable: Option<String>,
+}
+
+impl OwnIdentity {
+    fn current() -> Self {
+        let aumid = super::packaged_app_user_model_id();
+        let context = Context::current().ok();
+        Self {
+            prog_id_prefix: match aumid {
+                Some(_) => None,
+                None => context.as_ref().map(|context| format!("{}.", context.id)),
+            },
+            app_user_model_id: aumid,
+            executable: context.map(|context| context.executable),
+        }
+    }
+
+    fn owns(&self, owner: &AssociationOwner) -> bool {
+        let prog_id_matches = owner
+            .prog_id
+            .as_ref()
+            .zip(self.prog_id_prefix.as_ref())
+            .is_some_and(|(prog_id, prefix)| {
+                prog_id.len() > prefix.len()
+                    && prog_id.is_char_boundary(prefix.len())
+                    && prog_id[..prefix.len()].eq_ignore_ascii_case(prefix)
+            });
+        let app_id_matches = owner
+            .app_id
+            .as_ref()
+            .zip(self.app_user_model_id.as_ref())
+            .is_some_and(|(owner, ours)| owner.eq_ignore_ascii_case(ours));
+        let executable_matches = owner
+            .executable
+            .as_ref()
+            .zip(self.executable.as_ref())
+            .is_some_and(|(owner, ours)| same_executable(owner, ours));
+        prog_id_matches || app_id_matches || executable_matches
+    }
+}
+
+fn same_executable(left: &str, right: &str) -> bool {
+    let normalize = |path: &str| {
+        crate::core::package::strip_verbatim_prefix(Path::new(path.trim_matches('"')))
+            .to_string_lossy()
+            .to_lowercase()
+    };
+    normalize(left) == normalize(right)
+}
+
+/// The extensions among `extensions` that Windows does not open with this copy
+/// of SuiSuiView. Reads the current associations only; it never changes them.
+pub(in crate::app) fn extensions_not_defaulted(extensions: &[String]) -> Vec<String> {
+    let identity = OwnIdentity::current();
+    extensions
+        .iter()
+        .filter(|extension| !identity.owns(&association_owner(extension)))
+        .cloned()
+        .collect()
+}
+
+fn association_owner(extension: &str) -> AssociationOwner {
+    use windows_sys::Win32::UI::Shell::{ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE, ASSOCSTR_PROGID};
+    AssociationOwner {
+        prog_id: assoc_query_string(extension, ASSOCSTR_PROGID),
+        app_id: assoc_query_string(extension, ASSOCSTR_APPID),
+        executable: assoc_query_string(extension, ASSOCSTR_EXECUTABLE),
+    }
+}
+
+fn assoc_query_string(
+    extension: &str,
+    kind: windows_sys::Win32::UI::Shell::ASSOCSTR,
+) -> Option<String> {
+    use windows_sys::Win32::UI::Shell::{
+        AssocQueryStringW, ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_NOTRUNCATE,
+    };
+    let extension: Vec<u16> = extension.encode_utf16().chain(Some(0)).collect();
+    let mut buffer = vec![0u16; 2048];
+    let mut length = buffer.len() as u32;
+    // SAFETY: both strings are NUL-terminated and `length` is the buffer size
+    // in characters; NOTRUNCATE makes a too-small buffer fail instead.
+    let result = unsafe {
+        AssocQueryStringW(
+            ASSOCF_INIT_IGNOREUNKNOWN | ASSOCF_NOTRUNCATE,
+            kind,
+            extension.as_ptr(),
+            std::ptr::null(),
+            buffer.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    if result < 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    let value = String::from_utf16_lossy(&buffer[..end]);
+    (!value.is_empty()).then_some(value)
 }
 
 #[cfg(test)]

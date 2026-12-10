@@ -176,3 +176,61 @@ fn registered_extensions_read_back_only_this_copys_selection() {
 
     assert_eq!(registered, vec![".png".to_owned()]);
 }
+
+#[test]
+fn default_apps_uri_opens_the_apps_own_page_only_when_windows_lists_it() {
+    assert_eq!(
+        default_apps_uri(Some("BK927.SuiSuiView_abc!SuiSuiView"), None),
+        "ms-settings:defaultapps?registeredAUMID=BK927.SuiSuiView_abc!SuiSuiView"
+    );
+    assert_eq!(
+        default_apps_uri(None, Some("SuiSuiView.Installed")),
+        "ms-settings:defaultapps?registeredAppUser=SuiSuiView.Installed"
+    );
+    assert_eq!(default_apps_uri(None, None), "ms-settings:defaultapps");
+}
+
+#[test]
+fn association_belongs_to_this_copy_by_prog_id_aumid_or_executable() {
+    let installed = OwnIdentity {
+        prog_id_prefix: Some("SuiSuiView.Installed.".to_owned()),
+        app_user_model_id: None,
+        executable: Some(
+            r"C:\Users\me\AppData\Local\Programs\SuiSuiView\suisuiview.exe".to_owned(),
+        ),
+    };
+    let owner = |prog_id: &str, executable: &str| AssociationOwner {
+        prog_id: Some(prog_id.to_owned()),
+        app_id: None,
+        executable: Some(executable.to_owned()),
+    };
+    assert!(installed.owns(&owner("suisuiview.installed.jpg", r"C:\Windows\other.exe")));
+    assert!(installed.owns(&owner(
+        "Some.Other.Prog",
+        r"c:\users\me\appdata\local\programs\suisuiview\SuiSuiView.exe"
+    )));
+    // Another copy's namespace, the bare prefix and Photos are not this copy.
+    assert!(!installed.owns(&owner(
+        "SuiSuiView.Portable.0123456789abcdef.jpg",
+        r"D:\copy\suisuiview.exe"
+    )));
+    assert!(!installed.owns(&owner("SuiSuiView.Installed.", r"D:\x.exe")));
+    assert!(!installed.owns(&owner("AppX43hnxtbyyps62jhe9sqpdzxn1790zetc", r"D:\x.exe")));
+    assert!(!installed.owns(&AssociationOwner::default()));
+
+    let packaged = OwnIdentity {
+        prog_id_prefix: None,
+        app_user_model_id: Some("BK927.SuiSuiView_abc!SuiSuiView".to_owned()),
+        executable: None,
+    };
+    assert!(packaged.owns(&AssociationOwner {
+        prog_id: Some("AppXabc".to_owned()),
+        app_id: Some("bk927.suisuiview_ABC!SuiSuiView".to_owned()),
+        executable: None,
+    }));
+    assert!(!packaged.owns(&AssociationOwner {
+        prog_id: Some("AppXabc".to_owned()),
+        app_id: Some("Microsoft.Windows.Photos_8wekyb3d8bbwe!App".to_owned()),
+        executable: None,
+    }));
+}
