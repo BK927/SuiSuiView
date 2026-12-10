@@ -157,7 +157,7 @@ pub(super) fn recover_book_record_migration(books_dir: &Path) -> io::Result<()> 
     Ok(())
 }
 
-pub(in crate::core::state) fn read_book_redirect(
+pub(in crate::state) fn read_book_redirect(
     books_dir: &Path,
     book_id: &str,
 ) -> io::Result<Option<String>> {

@@ -5,7 +5,7 @@ use super::{
     PersistedState, RendererMode, TopBarItems, WgpuUpscaleMethod, WheelMode, WindowPlacement,
     DEFAULT_MANUAL_CACHE_MB,
 };
-use crate::core::i18n::Language;
+use suisuiview_foundation::i18n::Language;
 
 #[test]
 fn old_state_without_settings_loads_defaults() {

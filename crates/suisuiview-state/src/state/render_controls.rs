@@ -59,8 +59,8 @@ impl GpuDownscaleChoice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::deband::{CustomDeband, DebandStrength, ResolvedDeband};
-    use crate::core::state::AppSettings;
+    use crate::state::AppSettings;
+    use suisuiview_foundation::deband::{CustomDeband, DebandStrength, ResolvedDeband};
 
     #[test]
     fn adjustment_settings_recover_individual_fields() {

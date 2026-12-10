@@ -1,5 +1,5 @@
-use crate::core::i18n::I18n;
 use serde::{Deserialize, Serialize};
+use suisuiview_foundation::i18n::I18n;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

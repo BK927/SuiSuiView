@@ -13,12 +13,12 @@ use super::open_prepare::{
 };
 use super::tolerant::parse_persisted_state;
 use super::{BookRecord, FitMode, PersistedState, ReadingDirection, ReadingPosition, StateStore};
-use crate::core::perf_trace::{self, PerfField};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
+use suisuiview_foundation::perf_trace::{self, PerfField};
 
 const LOCK_WAIT_LIMIT: Duration = Duration::from_millis(25);
 const LOCK_RETRY_DELAY: Duration = Duration::from_millis(1);
@@ -478,7 +478,7 @@ fn read_state_fresh(path: &Path) -> io::Result<Option<PersistedState>> {
 #[cfg(test)]
 mod tests {
     use super::{merge_reading_record, state_lock_path};
-    use crate::core::state::{
+    use crate::state::{
         AppSettings, BookRecord, FastStartFailureNotice, FitMode, PageBookmark, PersistedState,
         ReadingDirection, ReadingPosition, RendererMode, StateStore, WindowPlacement,
     };

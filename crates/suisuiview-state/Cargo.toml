@@ -1,0 +1,20 @@
+[package]
+name = "suisuiview-state"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+# Enabled through the root package's features of the same names.
+[features]
+perf-dev = ["suisuiview-foundation/perf-dev"]
+perf-diagnostics = ["suisuiview-foundation/perf-diagnostics"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+suisuiview-foundation.workspace = true
+suisuiview-source.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+zip.workspace = true

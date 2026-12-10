@@ -30,6 +30,10 @@ name = "suisuiview-foundation"
 allow = ["GPL-3.0-only"]
 name = "suisuiview-source"
 
+[[licenses.exceptions]]
+allow = ["GPL-3.0-only"]
+name = "suisuiview-state"
+
 # Matches the reviewed acceptance in about.toml.
 [[licenses.exceptions]]
 allow = ["bzip2-1.0.6"]

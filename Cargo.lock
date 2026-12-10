@@ -3340,6 +3340,7 @@ dependencies = [
  "serde_json",
  "suisuiview-foundation",
  "suisuiview-source",
+ "suisuiview-state",
  "sysinfo",
  "trash",
  "webp",
@@ -3389,6 +3390,18 @@ dependencies = [
  "serde_json",
  "suisuiview-foundation",
  "windows-sys 0.60.2",
+ "zip",
+]
+
+[[package]]
+name = "suisuiview-state"
+version = "0.0.0"
+dependencies = [
+ "image",
+ "serde",
+ "serde_json",
+ "suisuiview-foundation",
+ "suisuiview-source",
  "zip",
 ]
 

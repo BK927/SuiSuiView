@@ -1,6 +1,6 @@
 use super::scalers::WgpuScaleDirection;
 use super::{DecoderPreference, WgpuDownscaleMethod, WgpuScalePlan, WgpuUpscaleMethod};
-use crate::core::i18n::{I18n, ResolvedLanguage};
+use suisuiview_foundation::i18n::{I18n, ResolvedLanguage};
 
 const DEFAULT_MIN_SCALE: f32 = 1.10;
 

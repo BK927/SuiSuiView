@@ -514,7 +514,7 @@ fn archive_page_name_cleanup_finds_resume_paths_when_recent_locations_are_disabl
 
 #[test]
 fn smoke_real_folder_book_resume_round_trip() {
-    use crate::core::source::open_source_from_path;
+    use suisuiview_source::source::open_source_from_path;
 
     let base = unique_base("smoke-folder");
     let comic = base.join("comic");
@@ -566,7 +566,7 @@ fn smoke_real_folder_book_resume_round_trip() {
 
 #[test]
 fn smoke_real_zip_book_resume_round_trip() {
-    use crate::core::source::open_source_from_path;
+    use suisuiview_source::source::open_source_from_path;
 
     let base = unique_base("smoke-zip");
     let archive = base.join("book.zip");

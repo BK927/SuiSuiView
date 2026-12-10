@@ -1,7 +1,5 @@
 use super::book_index;
 use super::{BookRecord, StateStore};
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
-use crate::core::perf_trace::{self, PerfField};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -9,14 +7,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use std::time::Instant;
+#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+use suisuiview_foundation::perf_trace::{self, PerfField};
 
 static NEXT_ATOMIC_TMP_ID: AtomicU64 = AtomicU64::new(0);
 const RENAME_MAX_ATTEMPTS: usize = 5;
 
 impl StateStore {
     pub(super) fn read_book_record(&self, book_id: &str) -> Option<BookRecord> {
-        let _stall_scope =
-            crate::core::stall_trace::scope(crate::core::stall_trace::Stage::ReadBookRecord);
+        let _stall_scope = suisuiview_foundation::stall_trace::scope(
+            suisuiview_foundation::stall_trace::Stage::ReadBookRecord,
+        );
         if book_redirect_exists(&self.books_dir, book_id) {
             self.books.borrow_mut().records.remove(book_id);
             return None;
@@ -64,8 +65,9 @@ impl StateStore {
     /// Parse every book record on disk once, then leave `records` complete so
     /// later whole-library questions stay in memory.
     pub(super) fn ensure_all_book_records_loaded(&self) -> std::io::Result<()> {
-        let _stall_scope =
-            crate::core::stall_trace::scope(crate::core::stall_trace::Stage::ScanBookRecords);
+        let _stall_scope = suisuiview_foundation::stall_trace::scope(
+            suisuiview_foundation::stall_trace::Stage::ScanBookRecords,
+        );
         if !self.books.borrow().all_loaded {
             #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
             let started = Instant::now();
@@ -99,8 +101,9 @@ impl StateStore {
     }
 
     pub(super) fn load_all_book_records(&self) -> Vec<BookRecord> {
-        let _stall_scope =
-            crate::core::stall_trace::scope(crate::core::stall_trace::Stage::CollectBookRecords);
+        let _stall_scope = suisuiview_foundation::stall_trace::scope(
+            suisuiview_foundation::stall_trace::Stage::CollectBookRecords,
+        );
         let _ = self.ensure_all_book_records_loaded();
         let mut records: Vec<BookRecord> = self
             .books
@@ -163,7 +166,7 @@ pub(super) fn books_dir_path() -> PathBuf {
 }
 
 fn profile_data_dir() -> Option<PathBuf> {
-    crate::core::profile::dirs()
+    suisuiview_source::profile::dirs()
         .expect("invalid isolated profile; refusing to load the normal user profile")
         .map(|dirs| dirs.data)
 }
@@ -173,8 +176,9 @@ fn book_file_path(books_dir: &Path, book_id: &str) -> PathBuf {
 }
 
 fn book_redirect_exists(books_dir: &Path, book_id: &str) -> bool {
-    let _stall_scope =
-        crate::core::stall_trace::scope(crate::core::stall_trace::Stage::RedirectMetadata);
+    let _stall_scope = suisuiview_foundation::stall_trace::scope(
+        suisuiview_foundation::stall_trace::Stage::RedirectMetadata,
+    );
     book_file_path(books_dir, book_id)
         .with_extension("redirect")
         .is_file()
@@ -196,7 +200,9 @@ fn sanitize_book_id(book_id: &str) -> String {
 }
 
 pub(super) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    let _stall_scope = crate::core::stall_trace::scope(crate::core::stall_trace::Stage::WriteState);
+    let _stall_scope = suisuiview_foundation::stall_trace::scope(
+        suisuiview_foundation::stall_trace::Stage::WriteState,
+    );
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -238,7 +244,7 @@ pub(super) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::state::{FitMode, PageBookmark, PersistedState, ReadingDirection};
+    use crate::state::{FitMode, PageBookmark, PersistedState, ReadingDirection};
     use std::collections::BTreeMap;
     use std::hint::black_box;
     use std::sync::atomic::{AtomicU64, Ordering};

@@ -1,5 +1,5 @@
 use super::*;
-use crate::core::state::{
+use crate::state::{
     BookRecord, BookRecordAdoption, BookRecordAdoptionHint, BookRecordInput, FitMode, PageBookmark,
     PersistedState, ReadingDirection, StateStore,
 };

@@ -126,7 +126,7 @@ fn parses_as<T: DeserializeOwned>(value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{parse_persisted_state, set_aside_unreadable_state};
-    use crate::core::state::{AppSettings, RendererMode, WgpuUpscaleMethod};
+    use crate::state::{AppSettings, RendererMode, WgpuUpscaleMethod};
     use std::fs;
 
     fn settings_json(settings: serde_json::Value) -> String {
@@ -222,7 +222,7 @@ mod tests {
 
         assert_eq!(
             state.settings.decoder_preferences.png,
-            crate::core::state::DecoderPreference::ImageCrate
+            crate::state::DecoderPreference::ImageCrate
         );
         assert_eq!(
             state.settings.decoder_preferences.jpeg,

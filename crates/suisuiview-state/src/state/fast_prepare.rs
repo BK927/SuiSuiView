@@ -1,5 +1,5 @@
-use crate::core::i18n::I18n;
 use serde::{Deserialize, Deserializer, Serialize};
+use suisuiview_foundation::i18n::I18n;
 
 /// A format exception to the global fast-preparation switch. The global switch
 /// remains authoritative: turning it off disables every sampled/scaled path.

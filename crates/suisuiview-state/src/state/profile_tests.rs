@@ -1,8 +1,8 @@
 //! Profile isolation checked end to end through the state store. These live
 //! here rather than in `profile` because the store sits above the profile layer.
 use super::StateStore;
-use crate::core::profile::{initialize, override_directory, PROFILE_DIR_ENV};
 use std::ffi::OsStr;
+use suisuiview_source::profile::{initialize, override_directory, PROFILE_DIR_ENV};
 
 const CHILD_ENV: &str = "SUISUIVIEW_PROFILE_TEST_CHILD";
 

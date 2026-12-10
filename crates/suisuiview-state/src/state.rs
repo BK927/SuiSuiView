@@ -1,10 +1,10 @@
-use crate::core::i18n::I18n;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+use suisuiview_foundation::i18n::I18n;
 
 mod book_files;
 mod book_index;
@@ -29,8 +29,6 @@ mod scalers;
 mod settings_tests;
 mod store;
 mod tolerant;
-pub use crate::core::deband::DebandStrength;
-pub use crate::core::i18n::Language;
 pub use bookmarks::{
     BookRecord, BookRecordAdoption, BookRecordInput, PageBookmark, PageBookmarkChange,
     PageBookmarkEntry, PageBookmarkPathRebase, ReadingPosition, UpscaleProbeRecord,
@@ -49,6 +47,8 @@ pub use scalers::{
     CpuScaleFilter, ResizeFilter, WgpuDownscaleMethod, WgpuScaleDirection, WgpuScalePlan,
     CPU_DOWNSCALE_FILTER, WGPU_DOWNSCALE_METHOD,
 };
+pub use suisuiview_foundation::deband::DebandStrength;
+pub use suisuiview_foundation::i18n::Language;
 pub const DEFAULT_TOP_BAR_CPU_SCALE_FILTERS: [CpuScaleFilter; 5] = [
     CpuScaleFilter::Nearest,
     CpuScaleFilter::Bilinear,
@@ -380,11 +380,11 @@ pub struct AppSettings {
     #[serde(default, deserialize_with = "render_controls::deserialize_or_default")]
     pub fast_prepare_overrides: FastPrepareOverrides,
     #[serde(default, deserialize_with = "render_controls::deserialize_or_default")]
-    pub view_adjustments: crate::core::effects::SavedViewAdjustments,
+    pub view_adjustments: suisuiview_foundation::effects::SavedViewAdjustments,
     #[serde(default, deserialize_with = "render_controls::deserialize_or_default")]
     pub expert_downscale: ExpertDownscale,
     #[serde(default, deserialize_with = "render_controls::deserialize_or_default")]
-    pub custom_deband: crate::core::deband::CustomDeband,
+    pub custom_deband: suisuiview_foundation::deband::CustomDeband,
     #[serde(default, deserialize_with = "render_controls::deserialize_or_default")]
     pub background_refine: bool,
     #[serde(default, deserialize_with = "render_controls::deserialize_or_default")]
@@ -582,9 +582,9 @@ impl Default for AppSettings {
             decoder_preferences: DecoderPreferences::default(),
             fast_sampled_scaled_decode: true,
             fast_prepare_overrides: FastPrepareOverrides::default(),
-            view_adjustments: crate::core::effects::SavedViewAdjustments::default(),
+            view_adjustments: suisuiview_foundation::effects::SavedViewAdjustments::default(),
             expert_downscale: ExpertDownscale::default(),
-            custom_deband: crate::core::deband::CustomDeband::default(),
+            custom_deband: suisuiview_foundation::deband::CustomDeband::default(),
             background_refine: false,
             monitor_color_management: false,
             cpu_upscale_filter: default_cpu_upscale_filter(),

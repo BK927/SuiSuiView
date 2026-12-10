@@ -6,6 +6,7 @@ pub use suisuiview_foundation::{
     natural, perf_trace, stall_trace,
 };
 pub use suisuiview_source::{package, plugin, profile, source};
+pub use suisuiview_state::state;
 
 #[cfg(feature = "dev-bench")]
 pub mod cunny_probe;
@@ -19,7 +20,6 @@ pub mod image_info;
 pub mod perf;
 #[cfg(feature = "dev-bench")]
 pub mod quality;
-pub mod state;
 pub mod upscale_bench;
 pub mod upscale_quality;
 pub mod worker;

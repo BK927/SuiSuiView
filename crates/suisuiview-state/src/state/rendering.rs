@@ -1,5 +1,5 @@
-use crate::core::i18n::I18n;
 use serde::{Deserialize, Serialize};
+use suisuiview_foundation::i18n::I18n;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RendererMode {

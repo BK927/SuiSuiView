@@ -16,8 +16,8 @@ dev-bench = []
 native-webp = ["dep:libwebp-sys", "dep:webp", "suisuiview-foundation/native-webp"]
 native-avif = ["suisuiview-foundation/native-avif"]
 native-ai = ["dep:pdfium-render", "suisuiview-foundation/native-ai", "suisuiview-source/native-ai"]
-perf-dev = ["suisuiview-foundation/perf-dev"]
-perf-diagnostics = ["suisuiview-foundation/perf-diagnostics"]
+perf-dev = ["suisuiview-foundation/perf-dev", "suisuiview-state/perf-dev"]
+perf-diagnostics = ["suisuiview-foundation/perf-diagnostics", "suisuiview-state/perf-diagnostics"]
 stall-diagnostics = ["suisuiview-foundation/stall-diagnostics"]
 
 [dependencies]
@@ -56,6 +56,7 @@ zune-core.workspace = true
 zune-jpeg.workspace = true
 suisuiview-foundation.workspace = true
 suisuiview-source.workspace = true
+suisuiview-state.workspace = true
 
 [build-dependencies]
 winresource = "0.1"
@@ -69,6 +70,7 @@ default-members = [
   ".",
   "crates/suisuiview-foundation",
   "crates/suisuiview-source",
+  "crates/suisuiview-state",
 ]
 
 # Dependencies of the core crates; the root package uses them from here too.
@@ -76,6 +78,7 @@ default-members = [
 [workspace.dependencies]
 suisuiview-foundation = { path = "crates/suisuiview-foundation" }
 suisuiview-source = { path = "crates/suisuiview-source" }
+suisuiview-state = { path = "crates/suisuiview-state" }
 blake3 = "1.5"
 bytemuck = { version = "1.24", features = ["derive"] }
 crossbeam-channel = "0.5"
