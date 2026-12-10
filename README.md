@@ -662,10 +662,13 @@ the job runs.
 - `Ctrl+G`: toggle gamma correction.
 
 The top-bar compare toggle opens a shared-scale A/B view of the actual display
-chain. Both sides start from the current settings. Select existing Anime4K, CuNNy,
-ACNet, ArtCNN, or other available methods independently; missing
-or unsupported choices show a reason. Wipe, synchronized side-by-side viewing,
-and the cached-result loupe are available in the comparison controls.
+chain. Both sides start from the current settings. While it is on, a comparison
+controls panel shows A (left) and B (right) side by side: select existing
+Anime4K, CuNNy, ACNet, ArtCNN, or other available methods and corrections for
+each independently; missing or unsupported choices show a reason. Below them,
+choose split wipe or synchronized side-by-side viewing, the wipe position and the
+cached-result loupe. The panel can be moved or collapsed; the top-bar toggle
+turns comparison off.
 
 ### Mouse
 

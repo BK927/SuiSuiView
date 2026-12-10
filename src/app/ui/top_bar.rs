@@ -339,34 +339,35 @@ impl SuiSuiViewApp {
         ui: &mut egui::Ui,
     ) {
         let _ = ctx;
-        if ui
-            .selectable_label(
-                self.adjustments.open,
-                icons::icon_text(icons::WAND, &self.i18n().text("topbar.correction")),
-            )
-            .clicked()
-        {
+        let label = self.i18n().text("topbar.correction");
+        let button = panel_toggle_button(
+            icons::WAND,
+            icons::WAND_FILLED,
+            &label,
+            self.adjustments.open,
+        );
+        if ui.add(button).clicked() {
             self.adjustments.open = !self.adjustments.open;
         }
     }
 
+    /// Only turns comparison on and off; its controls live in the compare
+    /// panel, so this group keeps one width either way.
     pub(in crate::app::ui) fn show_debug_compare_group(&mut self, ui: &mut egui::Ui) {
         let has_book = self.session.source.is_some();
-        let response = ui.add_enabled(
-            has_book,
-            egui::Button::new(self.i18n().text("topbar.compare"))
-                .selected(self.debug_compare.enabled)
-                .min_size(egui::vec2(52.0, 34.0)),
+        let label = self.i18n().text("topbar.compare");
+        let button = panel_toggle_button(
+            icons::IMAGE_SPLIT,
+            icons::IMAGE_SPLIT_FILLED,
+            &label,
+            self.debug_compare.enabled,
         );
+        let response = ui.add_enabled(has_book, button);
         if response
             .on_hover_text(self.i18n().text("topbar.compare_tooltip"))
             .clicked()
         {
             self.set_debug_compare_enabled(!self.debug_compare.enabled);
-        }
-
-        if self.debug_compare.enabled {
-            self.show_compare_controls(ui);
         }
     }
 
@@ -667,6 +668,24 @@ fn icon_button_colored(
         .min_size(egui::vec2(36.0, 34.0))
         .fill(theme::CONTROL_FILL)
         .stroke(theme::subtle_stroke())
+}
+
+/// A top bar button that opens or closes a panel. It is framed with an icon
+/// and label like the menu buttons beside it. While the panel is open it takes
+/// egui's selected fill with the theme's selection outline, and its glyph turns
+/// filled, as the pin and bookmark buttons show their on state.
+fn panel_toggle_button(regular: char, filled: char, label: &str, open: bool) -> Button<'static> {
+    let (glyph, style) = if open {
+        (filled, icons::IconStyle::Filled)
+    } else {
+        (regular, icons::IconStyle::Regular)
+    };
+    let button = Button::new(icons::icon_text_styled(glyph, style, label)).selected(open);
+    if open {
+        button.stroke(theme::selected_stroke())
+    } else {
+        button
+    }
 }
 
 struct BookmarkToolbarButtonResponse {

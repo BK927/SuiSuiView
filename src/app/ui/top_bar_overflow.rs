@@ -20,12 +20,8 @@ impl SuiSuiViewApp {
                 .source
                 .as_ref()
                 .map_or(0, |source| source.page_count());
-            let layout = responsive_top_bar_layout(
-                self.settings.top_bar_items,
-                left_width,
-                self.debug_compare.enabled,
-                total_pages,
-            );
+            let layout =
+                responsive_top_bar_layout(self.settings.top_bar_items, left_width, total_pages);
 
             ui.allocate_ui_with_layout(
                 egui::vec2(left_width, ui.available_height()),

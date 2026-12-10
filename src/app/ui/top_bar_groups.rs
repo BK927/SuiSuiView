@@ -5,8 +5,8 @@ const SEPARATOR_WIDTH: f32 = 18.0;
 const OPEN_GROUP_WIDTH: f32 = 112.0;
 const VIEW_GROUP_WIDTH: f32 = 300.0;
 const ADJUST_GROUP_WIDTH: f32 = 120.0;
-const COMPARE_IDLE_GROUP_WIDTH: f32 = 92.0;
-const COMPARE_ACTIVE_GROUP_WIDTH: f32 = 520.0;
+// Only the on/off toggle: the comparison controls live in their own panel.
+const COMPARE_GROUP_WIDTH: f32 = 120.0;
 const BOOKMARKS_GROUP_WIDTH: f32 = 78.0;
 const PAGE_BASE_WIDTH: f32 = 148.0;
 const PAGE_DIGIT_WIDTH: f32 = 10.0;
@@ -60,13 +60,12 @@ pub(in crate::app::ui) fn visible_top_bar_groups(
 pub(in crate::app::ui) fn responsive_top_bar_layout(
     items: TopBarItems,
     available_width: f32,
-    compare_enabled: bool,
     page_count: usize,
 ) -> TopBarLayout {
     let visible_groups: Vec<_> = visible_top_bar_groups(items).collect();
     let mut inline_groups = visible_groups.clone();
 
-    if layout_width(&inline_groups, false, compare_enabled, page_count) <= available_width {
+    if layout_width(&inline_groups, false, page_count) <= available_width {
         return TopBarLayout {
             inline_groups,
             overflow_groups: Vec::new(),
@@ -87,7 +86,7 @@ pub(in crate::app::ui) fn responsive_top_bar_layout(
         {
             inline_groups.remove(index);
         }
-        if layout_width(&inline_groups, true, compare_enabled, page_count) <= available_width {
+        if layout_width(&inline_groups, true, page_count) <= available_width {
             break;
         }
     }
@@ -102,13 +101,8 @@ pub(in crate::app::ui) fn responsive_top_bar_layout(
     }
 }
 
-fn layout_width(
-    inline_groups: &[TopBarGroup],
-    has_overflow: bool,
-    compare_enabled: bool,
-    page_count: usize,
-) -> f32 {
-    let inline_width = groups_width(inline_groups, compare_enabled, page_count);
+fn layout_width(inline_groups: &[TopBarGroup], has_overflow: bool, page_count: usize) -> f32 {
+    let inline_width = groups_width(inline_groups, page_count);
     if !has_overflow {
         return inline_width;
     }
@@ -119,24 +113,23 @@ fn layout_width(
     }
 }
 
-fn groups_width(groups: &[TopBarGroup], compare_enabled: bool, page_count: usize) -> f32 {
+fn groups_width(groups: &[TopBarGroup], page_count: usize) -> f32 {
     let controls_width = groups
         .iter()
         .copied()
-        .map(|group| group_width(group, compare_enabled, page_count))
+        .map(|group| group_width(group, page_count))
         .sum::<f32>();
     let separators_width = groups.len().saturating_sub(1) as f32 * SEPARATOR_WIDTH;
     controls_width + separators_width
 }
 
-fn group_width(group: TopBarGroup, compare_enabled: bool, page_count: usize) -> f32 {
+fn group_width(group: TopBarGroup, page_count: usize) -> f32 {
     match group {
         TopBarGroup::Open => OPEN_GROUP_WIDTH,
         TopBarGroup::Page => page_group_width(page_count),
         TopBarGroup::View => VIEW_GROUP_WIDTH,
         TopBarGroup::Adjust => ADJUST_GROUP_WIDTH,
-        TopBarGroup::Compare if compare_enabled => COMPARE_ACTIVE_GROUP_WIDTH,
-        TopBarGroup::Compare => COMPARE_IDLE_GROUP_WIDTH,
+        TopBarGroup::Compare => COMPARE_GROUP_WIDTH,
         TopBarGroup::Bookmarks => BOOKMARKS_GROUP_WIDTH,
     }
 }
@@ -202,7 +195,7 @@ mod tests {
 
     #[test]
     fn responsive_top_bar_layout_keeps_all_groups_inline_when_wide() {
-        let layout = responsive_top_bar_layout(all_items(), 1400.0, false, 120);
+        let layout = responsive_top_bar_layout(all_items(), 1400.0, 120);
 
         assert_eq!(
             layout.inline_groups,
@@ -220,7 +213,7 @@ mod tests {
 
     #[test]
     fn responsive_top_bar_layout_overflows_secondary_groups_near_min_width() {
-        let layout = responsive_top_bar_layout(all_items(), 708.0, false, 120);
+        let layout = responsive_top_bar_layout(all_items(), 708.0, 120);
 
         assert_eq!(
             layout.inline_groups,
@@ -234,7 +227,7 @@ mod tests {
 
     #[test]
     fn responsive_top_bar_layout_keeps_only_more_when_very_narrow() {
-        let layout = responsive_top_bar_layout(all_items(), 60.0, false, 9999);
+        let layout = responsive_top_bar_layout(all_items(), 60.0, 9999);
 
         assert!(layout.inline_groups.is_empty());
         assert_eq!(
@@ -262,7 +255,6 @@ mod tests {
                 bookmarks: true,
             },
             60.0,
-            false,
             10,
         );
 
@@ -279,7 +271,7 @@ mod tests {
 
     #[test]
     fn responsive_top_bar_layout_preserves_order_in_both_regions() {
-        let layout = responsive_top_bar_layout(all_items(), 500.0, false, 80);
+        let layout = responsive_top_bar_layout(all_items(), 500.0, 80);
 
         assert_eq!(
             layout.inline_groups,
@@ -292,10 +284,19 @@ mod tests {
     }
 
     #[test]
-    fn responsive_top_bar_layout_prioritizes_active_compare_for_overflow() {
-        let layout = responsive_top_bar_layout(all_items(), 820.0, true, 120);
+    fn responsive_top_bar_layout_overflows_compare_first() {
+        let layout = responsive_top_bar_layout(all_items(), 940.0, 120);
 
-        assert!(!layout.inline_groups.contains(&TopBarGroup::Compare));
-        assert!(layout.overflow_groups.contains(&TopBarGroup::Compare));
+        assert_eq!(
+            layout.inline_groups,
+            vec![
+                TopBarGroup::Open,
+                TopBarGroup::Page,
+                TopBarGroup::View,
+                TopBarGroup::Adjust,
+                TopBarGroup::Bookmarks,
+            ]
+        );
+        assert_eq!(layout.overflow_groups, vec![TopBarGroup::Compare]);
     }
 }

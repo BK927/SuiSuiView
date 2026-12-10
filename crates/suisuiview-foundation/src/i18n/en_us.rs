@@ -37,6 +37,9 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("compare.vendor_unavailable", "Unavailable on this rendering path."),
     ("compare.loupe_limit", "The current display size exceeds the full-result loupe memory limit."),
     ("compare.reset", "Reset to current view"),
+    ("compare.side_a", "A · Left"),
+    ("compare.side_b", "B · Right"),
+    ("compare.mode_wipe", "Split wipe"),
 
     ("adjust.selected_downscale", "Selected downscaler"),
     ("adjust.motion_downscale", "Zoom in progress: downscaling uses lightweight mipmaps; the selected filter returns when input settles"),

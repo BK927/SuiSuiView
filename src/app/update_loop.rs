@@ -98,6 +98,7 @@ impl SuiSuiViewApp {
 
         self.show_top_bar(ctx);
         self.show_adjustment_window(ctx);
+        self.show_compare_panel(ctx);
         self.show_status_surfaces(ctx);
         #[cfg(target_os = "windows")]
         self.show_default_app_hint(ctx);

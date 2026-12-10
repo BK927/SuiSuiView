@@ -37,6 +37,9 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("compare.vendor_unavailable", "이 렌더 경로에서는 지원하지 않습니다."),
     ("compare.loupe_limit", "현재 표시 크기는 전체 결과 확대경의 메모리 한도를 넘습니다."),
     ("compare.reset", "현재 보기로 복원"),
+    ("compare.side_a", "A · 왼쪽"),
+    ("compare.side_b", "B · 오른쪽"),
+    ("compare.mode_wipe", "경계 비교"),
 
     ("adjust.selected_downscale", "선택한 축소 방식"),
     ("adjust.motion_downscale", "배율 조작 중: 축소는 경량 밉맵 처리, 조작이 멈추면 선택한 방식 적용"),

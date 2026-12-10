@@ -17,6 +17,9 @@ pub(in crate::app) const DOCUMENT: char = '\u{F379}';
 pub(in crate::app) const EYE: char = '\u{E5F3}';
 pub(in crate::app) const FOLDER_OPEN: char = '\u{F42F}';
 pub(in crate::app) const IMAGE_SPARKLE: char = '\u{F01F2}';
+// ic_fluent_image_split_24_regular / ic_fluent_image_split_24_filled
+pub(in crate::app) const IMAGE_SPLIT: char = '\u{F0531}';
+pub(in crate::app) const IMAGE_SPLIT_FILLED: char = '\u{F05AA}';
 pub(in crate::app) const INFO: char = '\u{F4A4}';
 pub(in crate::app) const KEYBOARD: char = '\u{F4B9}';
 pub(in crate::app) const LOCK_OPEN: char = '\u{E796}';
@@ -27,6 +30,8 @@ pub(in crate::app) const RESIZE_SMALL: char = '\u{EA1A}';
 pub(in crate::app) const SEARCH: char = '\u{F690}';
 pub(in crate::app) const SETTINGS: char = '\u{F6AA}';
 pub(in crate::app) const WAND: char = '\u{EE38}';
+// ic_fluent_wand_24_filled shares the regular glyph's code.
+pub(in crate::app) const WAND_FILLED: char = WAND;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum IconStyle {
@@ -41,12 +46,20 @@ pub(in crate::app) fn icon(code: char, style: IconStyle, size: f32, color: Color
 }
 
 pub(in crate::app) fn icon_text(code: char, text: &str) -> egui::WidgetText {
+    icon_text_styled(code, IconStyle::Regular, text)
+}
+
+pub(in crate::app) fn icon_text_styled(
+    code: char,
+    style: IconStyle,
+    text: &str,
+) -> egui::WidgetText {
     let mut job = LayoutJob::default();
     job.append(
         &code.to_string(),
         0.0,
         TextFormat {
-            font_id: icon_font(IconStyle::Regular, 18.0),
+            font_id: icon_font(style, 18.0),
             color: theme::TEXT_PRIMARY,
             ..Default::default()
         },
