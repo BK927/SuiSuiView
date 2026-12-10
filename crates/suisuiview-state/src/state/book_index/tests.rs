@@ -253,3 +253,194 @@ fn synthetic_indexed_bookmark_and_adoption_benchmark() {
     );
     let _ = fs::remove_dir_all(base);
 }
+
+/// Startup and open-path costs at a 10,000-book library: the store load, the
+/// first recent-books and bookmark-count questions, and the background
+/// discovery plus UI finalization that every book open runs.
+#[test]
+#[ignore = "synthetic release benchmark for a 10k-book startup load and open-path lookup"]
+fn synthetic_10k_startup_and_open_path_benchmark() {
+    const TOTAL_BOOKS: usize = 10_000;
+    const LOOKUPS: usize = 50;
+
+    let base = unique_base("bench-10k");
+    write_synthetic_json_profile(&base, TOTAL_BOOKS);
+
+    let t_load = Instant::now();
+    let store = black_box(bench_store_load(&base));
+    let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+
+    let t_recent = Instant::now();
+    let recent = black_box(store.recent_books(8));
+    let first_recent_ms = t_recent.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(recent.len(), 8);
+
+    let t_count = Instant::now();
+    let count = black_box(store.all_page_bookmark_count());
+    let first_bookmark_count_ms = t_count.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(count, TOTAL_BOOKS / 20 * 2);
+
+    let mut store = store;
+    let open = |store: &mut StateStore, index: usize| {
+        let book_id = format!("synthetic:{index:08x}");
+        let path = synthetic_book_path(index);
+        let hint = store
+            .fork_for_background()
+            .discover_book_record_adoption(&book_id, Path::new(&path))
+            .unwrap();
+        let prepared = store
+            .prepare_book_for_open_from_hint(&book_id, Path::new(&path), false, hint)
+            .unwrap();
+        black_box(prepared)
+    };
+
+    let t_first_open = Instant::now();
+    let first = open(&mut store, 1);
+    let first_open_ms = t_first_open.elapsed().as_secs_f64() * 1000.0;
+    assert!(first.reading_position.is_some());
+
+    let mut samples = Vec::with_capacity(LOOKUPS);
+    for lookup in 0..LOOKUPS {
+        let index = (lookup * 7919) % TOTAL_BOOKS;
+        let started = Instant::now();
+        let prepared = open(&mut store, index);
+        samples.push(started.elapsed().as_secs_f64() * 1000.0);
+        assert!(prepared.reading_position.is_some());
+    }
+    samples.sort_by(f64::total_cmp);
+
+    let t_new = Instant::now();
+    let hint = store
+        .fork_for_background()
+        .discover_book_record_adoption("zip:not-in-library", Path::new("C:/synthetic/new.cbz"))
+        .unwrap();
+    let new_book_discovery_ms = t_new.elapsed().as_secs_f64() * 1000.0;
+    assert!(matches!(hint, BookRecordAdoptionHint::NotFound { .. }));
+
+    // A later session of the same profile: whatever the first session built
+    // on disk is already there.
+    drop(store);
+    let t_second_load = Instant::now();
+    let second = black_box(bench_store_load(&base));
+    let second_load_ms = t_second_load.elapsed().as_secs_f64() * 1000.0;
+    let t_second_recent = Instant::now();
+    assert_eq!(black_box(second.recent_books(8)).len(), 8);
+    let second_recent_ms = t_second_recent.elapsed().as_secs_f64() * 1000.0;
+    let t_second_count = Instant::now();
+    assert_eq!(
+        black_box(second.all_page_bookmark_count()),
+        TOTAL_BOOKS / 20 * 2
+    );
+    let second_count_ms = t_second_count.elapsed().as_secs_f64() * 1000.0;
+    let t_second_new = Instant::now();
+    let hint = second
+        .fork_for_background()
+        .discover_book_record_adoption("zip:not-in-library-2", Path::new("C:/synthetic/new2.cbz"))
+        .unwrap();
+    let second_new_ms = t_second_new.elapsed().as_secs_f64() * 1000.0;
+    assert!(matches!(hint, BookRecordAdoptionHint::NotFound { .. }));
+
+    let round = |value: f64| (value * 1000.0).round() / 1000.0;
+    println!(
+        "{}",
+        serde_json::json!({
+            "benchmark": "synthetic_10k_startup_and_open_path",
+            "total_books": TOTAL_BOOKS,
+            "second_session_load_ms": round(second_load_ms),
+            "second_session_recent_8_ms": round(second_recent_ms),
+            "second_session_bookmark_count_ms": round(second_count_ms),
+            "second_session_new_book_discovery_ms": round(second_new_ms),
+            "store_load_ms": round(load_ms),
+            "first_recent_8_ms": round(first_recent_ms),
+            "first_bookmark_count_ms": round(first_bookmark_count_ms),
+            "first_open_lookup_ms": round(first_open_ms),
+            "warm_open_lookup_median_ms": round(samples[samples.len() / 2]),
+            "warm_open_lookup_max_ms": round(samples[samples.len() - 1]),
+            "new_book_discovery_ms": round(new_book_discovery_ms),
+        })
+    );
+    let _ = fs::remove_dir_all(base);
+}
+
+fn synthetic_book_path(index: usize) -> String {
+    format!(
+        "C:/synthetic/library/series-{:03}/book-{index:05}.cbz",
+        index % 300
+    )
+}
+
+/// A 1.0-format profile: `state.json` plus one `books/<id>.json` per book,
+/// with a resume position each and two bookmarks on every twentieth book.
+fn write_synthetic_json_profile(base: &Path, total: usize) {
+    let books_dir = base.join("books");
+    fs::create_dir_all(&books_dir).unwrap();
+    fs::write(
+        base.join("state.json"),
+        serde_json::to_string_pretty(&PersistedState::default()).unwrap(),
+    )
+    .unwrap();
+    for index in 0..total {
+        let path = synthetic_book_path(index);
+        let position = crate::state::ReadingPosition {
+            last_page: index % 200,
+            last_page_name: Some(format!("{:03}.jpg", index % 200)),
+            reading_direction: ReadingDirection::RightToLeft,
+            fit_mode: FitMode::FitPage,
+            manual_zoom: None,
+            view_mode: None,
+            strip_offset_frac: None,
+            smart_spread_phase: 0,
+            updated_at: index as u64 + 1,
+        };
+        let mut record = BookRecord {
+            book_id: format!("synthetic:{index:08x}"),
+            title: format!("Synthetic Book {index}"),
+            last_page: index % 200,
+            last_page_name: position.last_page_name.clone(),
+            total_pages: 200,
+            known_paths: vec![path.clone()],
+            reading_direction: ReadingDirection::RightToLeft,
+            fit_mode: FitMode::FitPage,
+            manual_zoom: None,
+            view_mode: None,
+            strip_offset_frac: None,
+            smart_spread_phase: 0,
+            path_positions: BTreeMap::from([(path.clone(), position)]),
+            page_bookmarks: Vec::new(),
+            upscale_probe: None,
+            updated_at: index as u64 + 1,
+        };
+        if index % 20 == 0 {
+            for page in [3, 9] {
+                record.page_bookmarks.push(PageBookmark {
+                    page,
+                    source_path: path.clone(),
+                    title: format!("Mark {index}/{page}"),
+                    page_name: Some(format!("{page:03}.jpg")),
+                    pinned: false,
+                    created_at: 100,
+                    updated_at: 100 + index as u64,
+                });
+            }
+        }
+        let text = serde_json::to_string_pretty(&record).unwrap();
+        fs::write(
+            book_record_path_for_bench(&books_dir, &record.book_id),
+            text,
+        )
+        .unwrap();
+    }
+}
+
+fn book_record_path_for_bench(books_dir: &Path, book_id: &str) -> PathBuf {
+    crate::state::persistence::book_record_path(books_dir, book_id)
+}
+
+fn bench_store_load(base: &Path) -> StateStore {
+    let mut store = store_at(base);
+    store.state = crate::state::tolerant::parse_persisted_state(
+        &fs::read_to_string(base.join("state.json")).unwrap(),
+    )
+    .unwrap();
+    store
+}
