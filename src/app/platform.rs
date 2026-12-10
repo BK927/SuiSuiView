@@ -285,4 +285,4 @@ pub(in crate::app) use associations::{
 #[cfg(target_os = "windows")]
 pub(in crate::app) use package::{is_packaged, packaged_app_user_model_id};
 #[cfg(target_os = "windows")]
-pub(in crate::app) use print::{main_window_handle, ComApartment, PrintImage, Printer};
+pub(in crate::app) use print::{ComApartment, PrintImage, Printer};

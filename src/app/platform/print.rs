@@ -2,7 +2,7 @@
 //! dialog is modal to the main window, spooling waits on the driver), so it
 //! runs on the print thread, never on the UI thread.
 
-use windows_sys::Win32::Foundation::{GlobalFree, HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{GlobalFree, HWND};
 use windows_sys::Win32::Graphics::Gdi::{
     DeleteDC, GetDeviceCaps, SetBrushOrgEx, SetStretchBltMode, StretchDIBits, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HALFTONE, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY,
@@ -16,52 +16,6 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     PrintDlgExW, PD_CURRENTPAGE, PD_NOCURRENTPAGE, PD_NOPAGENUMS, PD_NOSELECTION, PD_RESULT_PRINT,
     PD_RETURNDC, PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGEXW, START_PAGE_GENERAL,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindow, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, GW_OWNER,
-};
-
-/// The main window: the largest visible, unowned top-level window of this
-/// process (the windowing host may keep zero-size helper windows that also
-/// count as visible). The print dialog needs it as its owner. Returned as an
-/// integer so it can cross to the print thread.
-pub(in crate::app) fn main_window_handle() -> Option<isize> {
-    struct Search {
-        pid: u32,
-        best: HWND,
-        area: i64,
-    }
-    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> i32 {
-        // SAFETY: `lparam` is the `search` below, alive for the call.
-        let search = unsafe { &mut *(lparam as *mut Search) };
-        let mut pid = 0u32;
-        let mut rect = RECT::default();
-        // SAFETY: plain queries on a window handle the system passed us.
-        unsafe {
-            GetWindowThreadProcessId(hwnd, &mut pid);
-            if pid != search.pid
-                || IsWindowVisible(hwnd) == 0
-                || !GetWindow(hwnd, GW_OWNER).is_null()
-                || GetWindowRect(hwnd, &mut rect) == 0
-            {
-                return 1;
-            }
-        }
-        let area = i64::from(rect.right - rect.left) * i64::from(rect.bottom - rect.top);
-        if area > search.area {
-            search.best = hwnd;
-            search.area = area;
-        }
-        1
-    }
-    let mut search = Search {
-        pid: std::process::id(),
-        best: std::ptr::null_mut(),
-        area: 0,
-    };
-    // SAFETY: the callback only writes `search`, which outlives the call.
-    unsafe { EnumWindows(Some(visit), &mut search as *mut Search as LPARAM) };
-    (!search.best.is_null()).then_some(search.best as isize)
-}
 
 /// One page, ready for GDI: 32-bit BGRX rows, top to bottom.
 pub(in crate::app) struct PrintImage {

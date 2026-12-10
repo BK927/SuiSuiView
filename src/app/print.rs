@@ -138,7 +138,7 @@ impl SuiSuiViewApp {
         };
         #[cfg(target_os = "windows")]
         {
-            let Some(owner) = super::platform::main_window_handle() else {
+            let Some(owner) = super::window::main_window_handle() else {
                 self.notify(i18n.with_vars(
                     "status.print.failed",
                     &[("error", "no main window".to_owned())],

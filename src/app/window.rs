@@ -287,25 +287,15 @@ pub(in crate::app) fn set_main_window_handle(hwnd: isize) {
     MAIN_HWND.store(hwnd, std::sync::atomic::Ordering::Relaxed);
 }
 
-// egui/winit (0.32) leaves `ViewportInfo` geometry and minimized/maximized
-// flags as `None` on Windows here, so the egui-blessed read path cannot observe
-// the window. Read the live state from Win32 instead, reproducing the same
-// logical-point coordinate space egui would have reported (physical / ppp).
-//
-// Uses GetWindowPlacement rather than GetWindowRect + IsZoomed/IsIconic:
-// GetWindowRect returns the *current* rect, so any instant where the window sits
-// at a maximized-sized rect without the WS_MAXIMIZE style (e.g. mid-restore, or
-// pre-reveal) would be persisted as normal geometry — the exact bug that saved
-// the maximized rect as the "normal" placement. GetWindowPlacement exposes the
-// restore rect (`rcNormalPosition`) and the true show state, both valid even
-// while maximized.
+/// The main window under either host: the handle a host registered, else
+/// winit's window found by its class name. Native dialogs the main window
+/// owns (printing) take it from here. Any thread may call it.
 #[cfg(windows)]
-fn native_window_state(ppp: f32) -> Option<NativeWindowState> {
+pub(in crate::app) fn main_window_handle() -> Option<isize> {
     use std::sync::atomic::Ordering;
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetWindowPlacement, GetWindowThreadProcessId, IsWindowVisible,
-        SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, WINDOWPLACEMENT,
+        EnumWindows, GetClassNameW, GetWindowThreadProcessId,
     };
 
     const MAIN_WINDOW_CLASS: &str = "Window Class";
@@ -330,18 +320,41 @@ fn native_window_state(ppp: f32) -> Option<NativeWindowState> {
         1
     }
 
-    let mut hwnd = MAIN_HWND.load(Ordering::Relaxed) as HWND;
-    if hwnd.is_null() {
-        let mut found: (u32, HWND) = (std::process::id(), std::ptr::null_mut());
-        unsafe {
-            EnumWindows(Some(collect), &mut found as *mut _ as LPARAM);
-        }
-        hwnd = found.1;
-        if hwnd.is_null() {
-            return None;
-        }
-        MAIN_HWND.store(hwnd as isize, Ordering::Relaxed);
+    let hwnd = MAIN_HWND.load(Ordering::Relaxed);
+    if hwnd != 0 {
+        return Some(hwnd);
     }
+    let mut found: (u32, HWND) = (std::process::id(), std::ptr::null_mut());
+    unsafe {
+        EnumWindows(Some(collect), &mut found as *mut _ as LPARAM);
+    }
+    if found.1.is_null() {
+        return None;
+    }
+    MAIN_HWND.store(found.1 as isize, Ordering::Relaxed);
+    Some(found.1 as isize)
+}
+
+// egui/winit (0.32) leaves `ViewportInfo` geometry and minimized/maximized
+// flags as `None` on Windows here, so the egui-blessed read path cannot observe
+// the window. Read the live state from Win32 instead, reproducing the same
+// logical-point coordinate space egui would have reported (physical / ppp).
+//
+// Uses GetWindowPlacement rather than GetWindowRect + IsZoomed/IsIconic:
+// GetWindowRect returns the *current* rect, so any instant where the window sits
+// at a maximized-sized rect without the WS_MAXIMIZE style (e.g. mid-restore, or
+// pre-reveal) would be persisted as normal geometry — the exact bug that saved
+// the maximized rect as the "normal" placement. GetWindowPlacement exposes the
+// restore rect (`rcNormalPosition`) and the true show state, both valid even
+// while maximized.
+#[cfg(windows)]
+fn native_window_state(ppp: f32) -> Option<NativeWindowState> {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowPlacement, IsWindowVisible, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, WINDOWPLACEMENT,
+    };
+
+    let hwnd = main_window_handle()? as HWND;
 
     let mut placement = unsafe { std::mem::zeroed::<WINDOWPLACEMENT>() };
     placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
