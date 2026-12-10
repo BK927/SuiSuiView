@@ -56,6 +56,7 @@ mod settings_rendering;
 mod settings_view;
 mod sibling_books;
 mod slideshow;
+mod state_save;
 mod texture_prewarm;
 mod ui;
 mod update_loop;
@@ -300,6 +301,7 @@ pub struct SuiSuiViewApp {
     toast: String,
     toast_updated_at: Instant,
     pending_state_save_at: Option<Instant>,
+    state_save_failures: state_save::SaveFailures,
     #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
     open_to_first_visible_trace: Option<perf::OpenToFirstVisibleTrace>,
     #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -448,6 +450,7 @@ impl SuiSuiViewApp {
             toast: String::new(),
             toast_updated_at: Instant::now(),
             pending_state_save_at: None,
+            state_save_failures: state_save::SaveFailures::default(),
             #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
             open_to_first_visible_trace: None,
             #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -527,15 +530,16 @@ impl SuiSuiViewApp {
         if !self.settings.auto_save_reading_position {
             return;
         }
-        if let Err(error) = self.write_current_book_record() {
-            self.notify_state_save_failed(&error);
-        }
+        // A failure is already shown and scheduled for retry.
+        let _ = self.write_current_book_record();
     }
 
     /// Writes the current book's record unconditionally. Automatic reading-position
     /// saves go through `persist_reading_position`, which honors the
     /// auto-save-reading-position setting; explicit actions (adding a bookmark) call
     /// this directly so the book is always persisted regardless of that setting.
+    /// A failed write stays pending and is retried like a deferred save
+    /// (`retry_state_save_later`, which also shows the failure).
     fn write_current_book_record(&mut self) -> std::io::Result<()> {
         let Some(source) = self.session.source.as_ref() else {
             return Ok(());
@@ -557,8 +561,7 @@ impl SuiSuiViewApp {
             smart_spread_phase: self.session.smart_spread_phase,
         });
         if let Err(error) = result {
-            self.pending_state_save_at = Some(Instant::now() + STATE_SAVE_DEBOUNCE);
-            self.egui_ctx.request_repaint_after(STATE_SAVE_DEBOUNCE);
+            self.retry_state_save_later(&error);
             return Err(error);
         }
         // The debounce timer covers the pending book record *and* a dirty
@@ -662,12 +665,27 @@ impl SuiSuiViewApp {
             return;
         }
         match self.store.flush() {
-            Ok(()) => self.pending_state_save_at = None,
-            Err(error) => {
-                self.pending_state_save_at = Some(Instant::now() + STATE_SAVE_DEBOUNCE);
-                self.egui_ctx.request_repaint_after(STATE_SAVE_DEBOUNCE);
-                self.notify_state_save_failed(&error);
+            Ok(()) => {
+                self.pending_state_save_at = None;
+                self.state_save_failures.record_success();
             }
+            Err(error) => self.retry_state_save_later(&error),
+        }
+    }
+
+    /// Keep a failed save pending and retry it later. The wait grows with each
+    /// consecutive failure and the failure is shown only when it is new (see
+    /// `state_save`); a new change still reschedules the save at the debounce
+    /// delay (`persist_reading_position_deferred`, window placement).
+    fn retry_state_save_later(&mut self, error: &std::io::Error) {
+        let message = state_save_failure_text(self.i18n(), error);
+        let retry = self
+            .state_save_failures
+            .record_failure(&message, STATE_SAVE_DEBOUNCE);
+        self.pending_state_save_at = Some(Instant::now() + retry.delay);
+        self.egui_ctx.request_repaint_after(retry.delay);
+        if retry.notify {
+            self.notify(message);
         }
     }
 
