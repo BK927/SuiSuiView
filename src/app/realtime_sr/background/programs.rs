@@ -1,7 +1,8 @@
 //! Background-only programs use the same model weights/entry points as the
 //! synchronous renderer. The only compute change is an integer row origin.
 use super::super::{
-    acnet, anime4k, intermediate_count, CUNNY_INPUT_SLOTS, CUNNY_OUTPUT_SLOTS, CUNNY_VARIANTS,
+    acnet, anime4k, intermediate_count, CunnyDummies, CUNNY_INPUT_SLOTS, CUNNY_OUTPUT_SLOTS,
+    CUNNY_VARIANTS, DUMMY_OUT0, DUMMY_READ,
 };
 use super::graph::{self, Layer, TextureGraph};
 use crate::core::state::WgpuUpscaleMethod;
@@ -24,6 +25,8 @@ pub(super) struct ComputeProgram {
     method: WgpuUpscaleMethod,
     layout: wgpu::BindGroupLayout,
     pipelines: Vec<wgpu::ComputePipeline>,
+    /// CuNNy's unused-slot stand-ins, shared by every graph of the program.
+    cunny_dummies: Option<CunnyDummies>,
 }
 
 pub(super) fn supported(method: WgpuUpscaleMethod) -> bool {
@@ -46,13 +49,13 @@ pub(super) fn graph_bytes(method: WgpuUpscaleMethod, size: [usize; 2]) -> Option
     } else if acnet::background_source(method).is_some() {
         4 * 8
     } else {
-        (intermediate_count(
+        // The unused-slot stand-ins are 1x1 and belong to the program.
+        intermediate_count(
             CUNNY_VARIANTS
                 .iter()
                 .find(|v| v.method == method)?
                 .pass_specs,
-        ) + 4)
-            * 4
+        ) * 4
     };
     // 2x output is four times the area at four bytes per pixel.
     pixels.checked_mul(feature_bytes + 16)
@@ -313,6 +316,7 @@ impl ComputeProgram {
             method,
             layout,
             pipelines,
+            cunny_dummies: cunny.map(|_| CunnyDummies::new(device)),
         })
     }
 
@@ -323,7 +327,7 @@ impl ComputeProgram {
         size: [usize; 2],
     ) -> TextureGraph {
         let cunny = CUNNY_VARIANTS.iter().find(|v| v.method == self.method);
-        let feature_count = cunny.map_or(4, |v| intermediate_count(v.pass_specs) + 4);
+        let feature_count = cunny.map_or(4, |v| intermediate_count(v.pass_specs));
         let format = if cunny.is_some() { RGBA8 } else { FP16 };
         let textures: Vec<_> = (0..feature_count)
             .map(|_| graph::texture(device, size, format))
@@ -356,35 +360,25 @@ impl ComputeProgram {
             );
             let mut entries = vec![graph::binding(0, source)];
             let (target_size, group) = if let Some(variant) = cunny {
-                let count = feature_count - 4;
+                let dummies = self.cunny_dummies.as_ref().expect("made for CuNNy");
                 let spec = &variant.pass_specs[index];
                 let mapped = |index: usize| {
-                    if index >= super::super::DUMMY_READ {
-                        count + index - super::super::DUMMY_READ
+                    if index >= DUMMY_READ {
+                        dummies.view(index)
                     } else {
-                        index
+                        &views[index]
                     }
                 };
                 for slot in 0..CUNNY_INPUT_SLOTS {
                     entries.push(graph::binding(
                         slot as u32 + 1,
-                        &views[mapped(
-                            spec.inputs
-                                .get(slot)
-                                .copied()
-                                .unwrap_or(super::super::DUMMY_READ),
-                        )],
+                        mapped(spec.inputs.get(slot).copied().unwrap_or(DUMMY_READ)),
                     ));
                 }
                 for slot in 0..CUNNY_OUTPUT_SLOTS {
                     entries.push(graph::binding(
                         slot as u32 + 9,
-                        &views[mapped(
-                            spec.outputs
-                                .get(slot)
-                                .copied()
-                                .unwrap_or(super::super::DUMMY_OUT0 + slot),
-                        )],
+                        mapped(spec.outputs.get(slot).copied().unwrap_or(DUMMY_OUT0 + slot)),
                     ));
                 }
                 entries.push(graph::binding(12, &output.view));
@@ -493,6 +487,12 @@ mod tests {
         assert_eq!(
             graph_bytes(WgpuUpscaleMethod::WgslAcnetF8B4Luma, [100, 100]),
             Some(480_000)
+        );
+        // Four RGBA8 intermediates and the output; the 1x1 stand-ins for
+        // unused slots belong to the program, not to each graph.
+        assert_eq!(
+            graph_bytes(WgpuUpscaleMethod::CunnyVeryfastNvl, [100, 100]),
+            Some(320_000)
         );
         assert!(graph_bytes(WgpuUpscaleMethod::Auto, [100, 100]).is_none());
     }

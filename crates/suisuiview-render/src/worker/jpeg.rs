@@ -100,7 +100,7 @@ pub(super) fn prepare_image_with_scaled_jpeg(
     // path is only reached when no ICC transform applies (the caller routes ICC images through
     // image-crate), so keeping luma cannot break color management.
     if scaled_info.pixel_format == PixelFormat::L8 {
-        let luma = jpeg_pixels_to_luma(&pixels, scaled_width, scaled_height)?;
+        let luma = jpeg_pixels_to_luma(pixels, scaled_width, scaled_height)?;
         let display = if scaled_width == display_width && scaled_height == display_height {
             luma
         } else {
@@ -179,14 +179,14 @@ pub(super) fn prepare_image_with_scaled_jpeg(
     .map(Some)
 }
 
-fn jpeg_pixels_to_luma(pixels: &[u8], width: u32, height: u32) -> Result<GrayImage, String> {
+fn jpeg_pixels_to_luma(pixels: Vec<u8>, width: u32, height: u32) -> Result<GrayImage, String> {
     let pixel_count = (width as usize)
         .checked_mul(height as usize)
         .ok_or_else(|| "JPEG dimensions overflow memory limits".to_owned())?;
     if pixels.len() != pixel_count {
         return Err("JPEG decoder returned an unexpected luma buffer size".to_owned());
     }
-    GrayImage::from_raw(width, height, pixels.to_vec())
+    GrayImage::from_raw(width, height, pixels)
         .ok_or_else(|| "JPEG luma buffer did not match dimensions".to_owned())
 }
 

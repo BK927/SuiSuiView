@@ -86,6 +86,9 @@ pub(in crate::app) struct ReaderSession {
     /// predate EXIF orientation, so only the V2 strip layout may read this (behind
     /// `page_metrics`). Never consult it from smart-spread / page_metrics paths.
     pub(in crate::app) strip_dim_hints: HashMap<PageId, [u32; 2]>,
+    /// The prescan feeding `strip_dim_hints` was started for this book; it
+    /// starts the first time the book is shown in the strip.
+    pub(in crate::app) strip_dim_scan_started: bool,
     /// The anchor pins the scroll position by page identity;
     /// `strip_visible_indices` is the last frame's virtualized window (the seam
     /// read by prefetch pinning and original-size probing). The overscroll pair
@@ -164,6 +167,7 @@ impl ReaderSession {
             deferred_worker_events: VecDeque::new(),
             debug_compare_inflight: HashSet::new(),
             strip_dim_hints: HashMap::new(),
+            strip_dim_scan_started: false,
             strip_anchor: None,
             strip_visible_indices: Vec::new(),
             strip_edge_overscroll_px: 0.0,

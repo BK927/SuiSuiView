@@ -5,13 +5,18 @@
 //! a request for an entry already passed reopens the archive. In a solid
 //! archive every entry passed must be decoded, so `Read` may name entries to
 //! send along on the way (`keep`) instead of throwing that work away.
+//!
+//! The archive file is opened here, not by libarchive, and handed to it
+//! through read callbacks: Rust shares delete access, so an open book can
+//! still be renamed or deleted. libarchive's own file opener shares only
+//! read and write access, which blocks both while the book is open.
 
 use crate::ffi;
 use crate::scan::{self, Scan, ScanError, ScannedFile};
 use crate::wire::{self, ArchiveInfo, EntryInfo, ErrorCode, Unsupported};
-use std::ffi::{c_void, OsString};
+use std::ffi::{c_int, c_void, CString, OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::windows::ffi::OsStringExt;
 use std::time::{Duration, Instant};
 
@@ -25,7 +30,7 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const SKIP_IN_ONE_CALL_BYTES: u64 = 64 * 1024 * 1024;
 
 pub struct Session {
-    path: Vec<u16>,
+    path: OsString,
     entries: Vec<Listed>,
     solid: bool,
     reader: Option<Reader>,
@@ -108,10 +113,8 @@ impl Session {
         if let Some(failure) = refuse(&scanned) {
             return Ok(Err(failure));
         }
-        let mut path_z = path;
-        path_z.push(0);
         let mut session = Self {
-            path: path_z,
+            path: os_path,
             entries: Vec::new(),
             solid: scanned.solid,
             reader: None,
@@ -401,25 +404,55 @@ fn legacy_display_name(raw: &[u8]) -> Option<String> {
 /// A libarchive read handle and the index of the next header it returns.
 struct Reader {
     archive: *mut ffi::Archive,
+    /// The file behind `archive`'s callbacks, freed after `archive`.
+    input: *mut Input,
     next: usize,
 }
 
+/// The archive file as libarchive's read callbacks see it. No seek callback:
+/// only `archive_seek_data` seeks, and the worker never calls it.
+struct Input {
+    file: File,
+    len: u64,
+    buffer: Box<[u8]>,
+    /// Reading the file failed (rather than decoding what it holds).
+    failed: bool,
+}
+
 impl Reader {
-    fn open(path: &[u16]) -> Result<Self, Failure> {
+    fn open(path: &OsStr) -> Result<Self, Failure> {
+        let opened = File::open(path).and_then(|file| Ok((file.metadata()?.len(), file)));
+        let (len, file) = match opened {
+            Ok(opened) => opened,
+            Err(error) => return Err(Failure::new(ErrorCode::Io, error.to_string())),
+        };
         // SAFETY: plain constructor; null means out of memory.
         let archive = unsafe { ffi::archive_read_new() };
         if archive.is_null() {
             return Err(Failure::new(ErrorCode::Io, "out of memory"));
         }
-        let reader = Self { archive, next: 0 };
-        // SAFETY: `archive` is live and `path` is NUL-terminated UTF-16.
+        let input = Box::into_raw(Box::new(Input {
+            file,
+            len,
+            buffer: vec![0; READ_BLOCK_BYTES].into_boxed_slice(),
+            failed: false,
+        }));
+        let reader = Self {
+            archive,
+            input,
+            next: 0,
+        };
+        // SAFETY: `archive` is live and not yet open; `input` stays valid
+        // until `Drop` frees it after the handle.
         let status = unsafe {
             ffi::archive_read_support_format_rar(archive);
             ffi::archive_read_support_format_rar5(archive);
-            ffi::archive_read_open_filename_w(archive, path.as_ptr(), READ_BLOCK_BYTES)
+            ffi::archive_read_set_read_callback(archive, read_input);
+            ffi::archive_read_set_skip_callback(archive, skip_input);
+            ffi::archive_read_set_callback_data(archive, input.cast());
+            ffi::archive_read_open1(archive)
         };
         if status != ffi::ARCHIVE_OK {
-            // libarchive's open message names the file; keep it out.
             return Err(Failure::new(
                 ErrorCode::Io,
                 "the archive could not be opened",
@@ -430,7 +463,11 @@ impl Reader {
 
     /// The last error, as a failure of an entry that is or is not encrypted.
     fn failure(&self, encrypted: bool) -> Failure {
-        let code = if encrypted {
+        // SAFETY: `input` lives as long as `self`; no callback is running.
+        let unreadable = unsafe { (*self.input).failed };
+        let code = if unreadable {
+            ErrorCode::Io
+        } else if encrypted {
             ErrorCode::Encrypted
         } else {
             ErrorCode::Damaged
@@ -544,11 +581,70 @@ impl Reader {
 
 impl Drop for Reader {
     fn drop(&mut self) {
-        // SAFETY: `self.archive` came from archive_read_new and is freed once.
+        // SAFETY: `self.archive` came from archive_read_new and is freed once;
+        // `self.input` came from Box::into_raw and is freed once, after the
+        // handle that calls back into it.
         unsafe {
             ffi::archive_read_free(self.archive);
+            drop(Box::from_raw(self.input));
         }
     }
+}
+
+/// libarchive's read callback: the next block of the file.
+unsafe extern "C" fn read_input(
+    archive: *mut ffi::Archive,
+    data: *mut c_void,
+    block: *mut *const c_void,
+) -> isize {
+    // SAFETY: `data` is the reader's `Input`; libarchive calls back only on
+    // this thread, inside a call made through that reader's handle.
+    let input = unsafe { &mut *data.cast::<Input>() };
+    match input.file.read(&mut input.buffer) {
+        Ok(length) => {
+            // SAFETY: libarchive passes a valid place for the block pointer.
+            unsafe { *block = input.buffer.as_ptr().cast() };
+            length as isize
+        }
+        Err(error) => {
+            input_failed(archive, input, &error);
+            -1
+        }
+    }
+}
+
+/// libarchive's skip callback: a seek forward, but never past the end (0
+/// then has libarchive read up to the end and report the truncation).
+unsafe extern "C" fn skip_input(
+    archive: *mut ffi::Archive,
+    data: *mut c_void,
+    request: i64,
+) -> i64 {
+    // SAFETY: as in `read_input`.
+    let input = unsafe { &mut *data.cast::<Input>() };
+    let skipped = input.file.stream_position().and_then(|position| {
+        let fits = u64::try_from(request)
+            .is_ok_and(|forward| forward <= input.len.saturating_sub(position));
+        if !fits {
+            return Ok(0);
+        }
+        input.file.seek(SeekFrom::Current(request))?;
+        Ok(request)
+    });
+    skipped.unwrap_or_else(|error| {
+        input_failed(archive, input, &error);
+        -1
+    })
+}
+
+/// Marks the input unreadable and gives libarchive the error text, which
+/// names no path: libarchive never learns it.
+fn input_failed(archive: *mut ffi::Archive, input: &mut Input, error: &io::Error) {
+    const EIO: c_int = 5;
+    input.failed = true;
+    let text = CString::new(error.to_string().replace('\0', "")).unwrap_or_default();
+    // SAFETY: `archive` is live; "%s" consumes the one C string passed.
+    unsafe { ffi::archive_set_error(archive, EIO, c"%s".as_ptr(), text.as_ptr()) };
 }
 
 #[cfg(test)]

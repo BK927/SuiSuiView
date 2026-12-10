@@ -27,7 +27,7 @@ writer.
 | `archive_ppmd7.c`, `archive_ppmd7_private.h`, `archive_ppmd_private.h` | PPMd var. H, used by RAR 3/4 |
 | `archive_blake2s_ref.c`, `archive_blake2sp_ref.c`, `archive_blake2.h`, `archive_blake2_impl.h` | BLAKE2sp checksums of RAR5 data |
 | `archive_crc32.c` | CRC-32 checksums (built-in; no zlib) |
-| `archive_read.c`, `archive_read_private.h`, `archive_read_open_filename.c` | Read core and opening a file by its UTF-16 path |
+| `archive_read.c`, `archive_read_private.h` | Read core. The worker opens the file itself and feeds it in through read callbacks; libarchive's `archive_read_open_filename.c` is not taken because its file handle does not share delete access, which would keep an open book from being deleted or renamed |
 | `archive_entry.c`, `archive_entry_sparse.c`, `archive_entry_xattr.c`, `archive_acl.c` and their headers | Entry objects; `archive_entry.c` links the sparse, xattr and ACL helpers |
 | `archive_string.c`, `archive_string_sprintf.c`, `archive_string_composition.h`, `archive_string.h`, `archive_entry_locale.h` | Name conversions (RAR's UTF-16 names, code pages) and error text |
 | `archive_util.c`, `archive_random.c`, `archive_check_magic.c`, `archive_virtual.c`, `archive_time.c` and their headers | Error handling, handle checks and dispatch, time conversion; `archive_util.c` links `archive_random.c` |

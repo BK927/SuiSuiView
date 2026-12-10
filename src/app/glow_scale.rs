@@ -230,8 +230,11 @@ impl SuiSuiViewApp {
             page_rect.height() * pixels_per_point,
         ];
         // The callback sets an unclamped gl.viewport spanning the whole page rect
-        // (see draw_kernel); stay under the GL_MAX_VIEWPORT_DIMS floor every
-        // GL 2.1+ driver guarantees, else take the plain path.
+        // (see draw_kernel), which GL clamps to GL_MAX_VIEWPORT_DIMS. GL 2.1 and
+        // GLES 2.0 guarantee no fixed size for that limit, only that it covers
+        // the visible display; 16384 is what desktop drivers commonly report, not
+        // a spec floor. Larger pages take the plain path; a driver reporting
+        // less would still clamp a page between its limit and 16384.
         if dest[0] > 16384.0 || dest[1] > 16384.0 {
             return None;
         }
@@ -397,10 +400,15 @@ void main() {
             wsum += w;
         }
     }
-    // Negative-lobe kernels can undershoot; clamp. Pages are opaque, so the
-    // premultiplied output egui blend expects is just (rgb, 1).
-    vec3 rgb = clamp(accum.rgb / wsum, 0.0, 1.0);
-    gl_FragColor = vec4(rgb, 1.0);
+    // egui stores page texels premultiplied (ColorImage::from_rgba_unmultiplied)
+    // and egui_glow blends with (ONE, ONE_MINUS_SRC_ALPHA), so filtering the
+    // premultiplied texels and writing them out keeps transparent areas showing
+    // the viewer background. Negative-lobe kernels can over- and undershoot:
+    // clamp alpha to [0, 1] and colour to [0, alpha], as premultiplied colour
+    // never exceeds its alpha.
+    vec4 filtered = accum / wsum;
+    float alpha = clamp(filtered.a, 0.0, 1.0);
+    gl_FragColor = vec4(clamp(filtered.rgb, 0.0, alpha), alpha);
 }
 "#;
 

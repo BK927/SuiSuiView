@@ -124,56 +124,100 @@ fn background_rows_match_synchronous_manual_models() {
         WgpuUpscaleMethod::CunnyVeryfastNvl,
         WgpuUpscaleMethod::WgslAcnetF8B4Luma,
     ] {
-        // CuNNy compiles its pipelines on a worker thread; wait for them so
-        // the reference render below is the real model, not the fallback.
-        let compile_deadline = Instant::now() + Duration::from_secs(60);
-        while !realtime.is_compiled(method) {
-            assert!(
-                Instant::now() < compile_deadline,
-                "pipelines never compiled"
-            );
-            realtime.warm_up_async(method, &device);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let mut encoder = device.create_command_encoder(&Default::default());
-        let reference = realtime
-            .render(method, 1, &device, &mut encoder, &view, size)
-            .expect("synchronous method");
-        queue.submit(Some(encoder.finish()));
-        device.poll(wgpu::PollType::Wait).unwrap();
-        let program = programs::Program::new(&device, method).unwrap();
-        let mut job = program.graph(&device, &view, size);
-        let mut submissions = 0;
-        loop {
-            let mut encoder = device.create_command_encoder(&Default::default());
-            let done = job.encode_next(&queue, &mut encoder);
-            queue.submit(Some(encoder.finish()));
-            device.poll(wgpu::PollType::Wait).unwrap();
-            submissions += 1;
-            if done {
-                break;
-            }
-        }
-        assert!(
-            submissions > job.layers.len(),
-            "{} must exercise row splitting",
-            method.token()
+        assert_rows_match_synchronous(&device, &queue, &mut realtime, method, &view, size);
+    }
+    drop(source);
+}
+
+/// Every CuNNy variant, with the slots its passes leave to the shared 1x1
+/// stand-ins: a nonblank image, the same at once and in rows. Slow in a
+/// debug build, where the largest variant's 4.4 MB shader takes minutes.
+#[test]
+#[ignore = "requires a local GPU; generated image, every CuNNy variant"]
+fn every_cunny_variant_renders_the_same_at_once_and_in_rows() {
+    let (device, queue) = device();
+    let size = [97, 193];
+    let (source, view) = source(&device, &queue, size);
+    let mut realtime = super::super::RealtimeSrResources::new();
+    for variant in &super::super::CUNNY_VARIANTS {
+        let image = assert_rows_match_synchronous(
+            &device,
+            &queue,
+            &mut realtime,
+            variant.method,
+            &view,
+            size,
         );
-        let expected = read(&device, &queue, &reference.view, reference.size);
-        let actual = read(&device, &queue, &job.output.view, job.output.size);
-        let max_diff = expected
-            .iter()
-            .zip(&actual)
-            .map(|(&a, &b)| a.abs_diff(b))
-            .max()
-            .unwrap();
+        let set = image.iter().filter(|&&byte| byte != 0).count();
         assert!(
-            max_diff <= 1,
-            "{} maximum byte difference {max_diff}",
-            method.token()
+            set > image.len() / 2,
+            "{}: only {set} of {} bytes set",
+            variant.name,
+            image.len()
         );
     }
     drop(source);
+}
+
+/// Renders `method` at once and through its row-batched background graph,
+/// checks the two agree, and returns the image.
+fn assert_rows_match_synchronous(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    realtime: &mut super::super::RealtimeSrResources,
+    method: WgpuUpscaleMethod,
+    view: &wgpu::TextureView,
+    size: [usize; 2],
+) -> Vec<u8> {
+    // CuNNy compiles its pipelines on a worker thread; wait for them so
+    // the reference render below is the real model, not the fallback.
+    let compile_deadline = Instant::now() + Duration::from_secs(600);
+    while !realtime.is_compiled(method) {
+        assert!(
+            Instant::now() < compile_deadline,
+            "pipelines never compiled"
+        );
+        realtime.warm_up_async(method, device);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let reference = realtime
+        .render(method, 1, device, &mut encoder, view, size)
+        .expect("synchronous method");
+    queue.submit(Some(encoder.finish()));
+    device.poll(wgpu::PollType::Wait).unwrap();
+    let program = programs::Program::new(device, method).unwrap();
+    let mut job = program.graph(device, view, size);
+    let mut submissions = 0;
+    loop {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let done = job.encode_next(queue, &mut encoder);
+        queue.submit(Some(encoder.finish()));
+        device.poll(wgpu::PollType::Wait).unwrap();
+        submissions += 1;
+        if done {
+            break;
+        }
+    }
+    assert!(
+        submissions > job.layers.len(),
+        "{} must exercise row splitting",
+        method.token()
+    );
+    let expected = read(device, queue, &reference.view, reference.size);
+    let actual = read(device, queue, &job.output.view, job.output.size);
+    let max_diff = expected
+        .iter()
+        .zip(&actual)
+        .map(|(&a, &b)| a.abs_diff(b))
+        .max()
+        .unwrap();
+    assert!(
+        max_diff <= 1,
+        "{} maximum byte difference {max_diff}",
+        method.token()
+    );
+    expected
 }
 
 fn device() -> (wgpu::Device, wgpu::Queue) {

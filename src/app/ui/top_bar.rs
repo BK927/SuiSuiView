@@ -415,6 +415,9 @@ impl SuiSuiViewApp {
             // record, once the reader toggles back.
             self.session.paged_fit_mode_before_strip = Some(self.fit_mode);
             self.set_fit_mode(FitMode::FitWidth);
+            // Paged views never read the strip's page-size hints, so the book's
+            // prescan starts here or at an open in the strip.
+            self.kick_strip_dim_scan();
         }
         if leaving_strip {
             self.restore_paged_fit_after_strip();

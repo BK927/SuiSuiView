@@ -218,6 +218,40 @@ struct CunnyRenderer {
     bind_group_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     variants: Vec<CunnyVariant>,
+    dummies: CunnyDummies,
+}
+
+/// What a CuNNy pass binds to the slots its pass table maps to `DUMMY_*`:
+/// one read texture and one per output slot, so no texture is bound for
+/// both reading and writing in a pass. Binding checks only format and usage,
+/// and no pass reads or writes those slots, so 1x1 textures do, made once
+/// per renderer instead of at the source size on every render.
+pub(super) struct CunnyDummies {
+    read: wgpu::TextureView,
+    outputs: [wgpu::TextureView; CUNNY_OUTPUT_SLOTS],
+}
+
+impl CunnyDummies {
+    pub(super) fn new(device: &wgpu::Device) -> Self {
+        // A view keeps its texture alive.
+        let view = |index| {
+            create_intermediate_texture(device, extent_for_size([1, 1]), index)
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        Self {
+            read: view(DUMMY_READ),
+            outputs: std::array::from_fn(|slot| view(dummy_output_index(slot))),
+        }
+    }
+
+    /// The stand-in for pass-table index `index` (`DUMMY_READ` or above).
+    pub(super) fn view(&self, index: usize) -> &wgpu::TextureView {
+        if index == DUMMY_READ {
+            &self.read
+        } else {
+            &self.outputs[index - DUMMY_OUT0]
+        }
+    }
 }
 
 struct CunnyVariant {
@@ -295,6 +329,7 @@ impl CunnyRenderer {
             bind_group_layout,
             pipeline_layout,
             variants,
+            dummies: CunnyDummies::new(device),
         }
     }
 
@@ -382,17 +417,6 @@ impl CunnyRenderer {
             .iter()
             .map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default()))
             .collect();
-        let dummy_read_texture = create_intermediate_texture(device, source_extent, DUMMY_READ);
-        let dummy_read_view =
-            dummy_read_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let dummy_output_textures: Vec<wgpu::Texture> = (0..CUNNY_OUTPUT_SLOTS)
-            .map(dummy_output_index)
-            .map(|index| create_intermediate_texture(device, source_extent, index))
-            .collect();
-        let dummy_output_views: Vec<wgpu::TextureView> = dummy_output_textures
-            .iter()
-            .map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default()))
-            .collect();
         let output_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(variant.name),
             size: output_extent,
@@ -424,12 +448,7 @@ impl CunnyRenderer {
                 let input_index = pass_spec.inputs.get(slot).copied().unwrap_or(DUMMY_READ);
                 bind_entries.push(texture_binding(
                     input_binding(slot),
-                    intermediate_view(
-                        &intermediate_views,
-                        &dummy_read_view,
-                        &dummy_output_views,
-                        input_index,
-                    ),
+                    intermediate_view(&intermediate_views, &self.dummies, input_index),
                 ));
             }
             for slot in 0..CUNNY_OUTPUT_SLOTS {
@@ -440,12 +459,7 @@ impl CunnyRenderer {
                     .unwrap_or_else(|| dummy_output_index(slot));
                 bind_entries.push(storage_binding(
                     output_binding(slot),
-                    intermediate_view(
-                        &intermediate_views,
-                        &dummy_read_view,
-                        &dummy_output_views,
-                        output_index,
-                    ),
+                    intermediate_view(&intermediate_views, &self.dummies, output_index),
                 ));
             }
             bind_entries.push(storage_binding(final_binding(), &output_view));
@@ -532,14 +546,11 @@ fn intermediate_count(pass_specs: &[CunnyPassSpec]) -> usize {
 
 fn intermediate_view<'a>(
     intermediate_views: &'a [wgpu::TextureView],
-    dummy_read_view: &'a wgpu::TextureView,
-    dummy_output_views: &'a [wgpu::TextureView],
+    dummies: &'a CunnyDummies,
     index: usize,
 ) -> &'a wgpu::TextureView {
-    if index == DUMMY_READ {
-        dummy_read_view
-    } else if (DUMMY_OUT0..DUMMY_OUT0 + CUNNY_OUTPUT_SLOTS).contains(&index) {
-        &dummy_output_views[index - DUMMY_OUT0]
+    if index >= DUMMY_READ {
+        dummies.view(index)
     } else {
         &intermediate_views[index]
     }

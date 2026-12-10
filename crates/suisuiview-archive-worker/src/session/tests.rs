@@ -1,7 +1,6 @@
 use super::{entry_size, is_dir, is_link, Reader};
 use crate::ffi;
 use crate::scan;
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 type Listing = Vec<(String, Option<u64>, bool, bool)>;
@@ -24,9 +23,7 @@ fn fixtures() -> Vec<PathBuf> {
 /// libarchive's own listing, as (name, size unless a link, dir, link), and
 /// whether it reached the end without an error.
 fn libarchive_listing(path: &Path) -> (Listing, bool) {
-    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    wide.push(0);
-    let Ok(reader) = Reader::open(&wide) else {
+    let Ok(reader) = Reader::open(path.as_os_str()) else {
         return (Vec::new(), false);
     };
     let mut listed = Vec::new();

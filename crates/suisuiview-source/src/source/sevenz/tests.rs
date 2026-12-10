@@ -202,6 +202,8 @@ fn solid_pages_read_back_in_any_order() {
         );
     }
     assert_eq!(source.read_page_prefix(3, 10).unwrap(), pages[3].1[..10]);
+    // That prefix cost decoding the block up to and through page 3.
+    assert!(!source.reads_page_prefix_cheaply());
 }
 
 #[test]

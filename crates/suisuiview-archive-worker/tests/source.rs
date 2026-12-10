@@ -61,6 +61,9 @@ fn a_solid_book_reads_the_same_in_any_order() {
     let other = source.reopen_for_independent_reads().unwrap().unwrap();
     assert_eq!(other.book_id(), source.book_id());
     assert_eq!(other.read_page(6).unwrap(), forward[6].1);
+    // A page prefix is the whole page, and the worker decodes the entries
+    // before it in a solid archive.
+    assert!(!source.reads_page_prefix_cheaply());
 }
 
 #[test]
@@ -95,6 +98,32 @@ fn non_ascii_names_survive() {
     assert!(display
         .iter()
         .any(|name| name == "表だよ/漢字長いファイル名long-filename-in-漢字.txt"));
+}
+
+/// A book deleted while open: pages the open archive still reaches read as
+/// before, the others fail one by one with a reason.
+#[test]
+fn a_book_deleted_while_open_fails_page_by_page() {
+    let name = "test_read_format_rar5_solid.rar";
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("rar-source");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{}-deleted-{name}", std::process::id()));
+    std::fs::copy(fixture(name), &path).unwrap();
+    let expected = read_all(&every_file(name), 0..7);
+    let source = RarSource::open_every_file_with_worker(&path, WORKER).unwrap();
+    assert_eq!(source.read_page(3).unwrap(), expected[3].1);
+
+    std::fs::remove_file(&path).unwrap();
+    for (page, bytes) in expected.iter().rev() {
+        match source.read_page(*page) {
+            Ok(read) => assert_eq!(&read, bytes, "page {page}"),
+            Err(error) => {
+                let text = message(error);
+                assert!(text.contains("could not be read"), "page {page}: {text}");
+            }
+        }
+    }
+    assert!(source.reopen_for_independent_reads().is_err());
 }
 
 #[test]

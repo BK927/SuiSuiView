@@ -5,9 +5,19 @@
 //! ISOLATED: header dimensions predate EXIF orientation, so only the V2 strip
 //! layout is allowed to read it (and only as a fallback behind `page_metrics`).
 //! Smart-spread and every other `page_metrics` consumer must never touch it.
+//!
+//! The scan runs only for the strip: the first time a book is shown in it, at
+//! open or on switching to it. It also skips books whose page prefix costs a
+//! whole page (`BookSource::reads_page_prefix_cheaply`: 7Z and RAR). There a
+//! prescan would decompress the whole book in the background, and in a solid
+//! archive an independent reader decodes every page before the one it wants,
+//! so even a window around the view would repeat the decoder's work. Those
+//! books take each page's size from its decode (`page_metrics`), which the
+//! decoder's prefetch around the view supplies, with the median of the known
+//! sizes standing in until then.
 
 use crate::app::image_header::dimensions_from_header;
-use crate::app::SuiSuiViewApp;
+use crate::app::{SuiSuiViewApp, ViewMode};
 use crate::core::source::{BookSource, PageId, SharedSource};
 use crossbeam_channel::{bounded, Receiver, Sender};
 use image::ImageReader;
@@ -170,6 +180,16 @@ fn scan_page_dimensions(source: &dyn BookSource, index: usize) -> Option<[u32; 2
     Some([width, height])
 }
 
+/// Whether the current book needs its prescan started now (see the module
+/// notes): shown in the strip, not yet scanned, more than one page, and a
+/// page prefix costs only a prefix.
+fn strip_dim_scan_wanted(view_mode: ViewMode, started: bool, source: &dyn BookSource) -> bool {
+    view_mode == ViewMode::VerticalStrip
+        && !started
+        && source.page_count() > 1
+        && source.reads_page_prefix_cheaply()
+}
+
 impl SuiSuiViewApp {
     fn ensure_strip_dim_scan_worker(&mut self) -> &StripDimScanWorker {
         let generation = self.strip_dim_scan_generation;
@@ -180,16 +200,22 @@ impl SuiSuiViewApp {
         worker
     }
 
-    /// Start prescanning the current book's page dimensions. No-op for a single
-    /// page (nothing to virtualize) or if page identity cannot be resolved.
+    /// Start prescanning the current book's page dimensions if the strip needs
+    /// them (`strip_dim_scan_wanted`); called when a book opens and when the
+    /// strip is entered. No-op if page identity cannot be resolved.
     pub(in crate::app) fn kick_strip_dim_scan(&mut self) {
         let Some(source) = self.session.source.as_ref() else {
             return;
         };
-        let page_count = source.page_count();
-        if page_count <= 1 {
+        if !strip_dim_scan_wanted(
+            self.view_mode,
+            self.session.strip_dim_scan_started,
+            source.as_ref(),
+        ) {
             return;
         }
+        self.session.strip_dim_scan_started = true;
+        let page_count = source.page_count();
         let page_ids: Vec<PageId> = (0..page_count)
             .map_while(|index| source.page_id(index))
             .collect();
@@ -238,7 +264,8 @@ impl SuiSuiViewApp {
 
 #[cfg(test)]
 mod tests {
-    use super::validated_scan_source;
+    use super::{strip_dim_scan_wanted, validated_scan_source};
+    use crate::app::ViewMode;
     use crate::core::source::{BookSource, SharedSource, SourceError};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -247,6 +274,7 @@ mod tests {
         path: PathBuf,
         book_id: &'static str,
         page_count: usize,
+        cheap_prefix: bool,
     }
 
     impl BookSource for StaticSource {
@@ -280,6 +308,10 @@ mod tests {
                 })
             }
         }
+
+        fn reads_page_prefix_cheaply(&self) -> bool {
+            self.cheap_prefix
+        }
     }
 
     fn source(book_id: &'static str, page_count: usize) -> SharedSource {
@@ -287,7 +319,45 @@ mod tests {
             path: PathBuf::from(book_id),
             book_id,
             page_count,
+            cheap_prefix: true,
         })
+    }
+
+    #[test]
+    fn the_prescan_starts_once_and_only_for_the_strip() {
+        let book = source("book", 20);
+        let strip = ViewMode::VerticalStrip;
+        assert!(strip_dim_scan_wanted(strip, false, book.as_ref()));
+        assert!(!strip_dim_scan_wanted(strip, true, book.as_ref()));
+        for paged in [
+            ViewMode::Single,
+            ViewMode::DoubleLeftToRight,
+            ViewMode::SmartDoubleRightToLeft,
+        ] {
+            assert!(!strip_dim_scan_wanted(paged, false, book.as_ref()));
+        }
+        assert!(!strip_dim_scan_wanted(
+            strip,
+            false,
+            source("one", 1).as_ref()
+        ));
+    }
+
+    #[test]
+    fn books_whose_page_prefix_costs_the_whole_page_are_not_prescanned() {
+        // 7Z and RAR: a prefix read decodes the page, and in a solid archive
+        // every page before it.
+        let archive = StaticSource {
+            path: PathBuf::from("solid.cb7"),
+            book_id: "solid",
+            page_count: 200,
+            cheap_prefix: false,
+        };
+        assert!(!strip_dim_scan_wanted(
+            ViewMode::VerticalStrip,
+            false,
+            &archive
+        ));
     }
 
     #[test]

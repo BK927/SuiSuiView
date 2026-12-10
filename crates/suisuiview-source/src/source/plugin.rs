@@ -416,6 +416,12 @@ impl BookSource for PluginBookSource {
         Ok(bytes)
     }
 
+    /// `source/readPrefix` exists for this; a plugin without it is read in
+    /// full, which the protocol cannot tell in advance.
+    fn reads_page_prefix_cheaply(&self) -> bool {
+        true
+    }
+
     fn source_instance_id(&self) -> u64 {
         self.instance_id
     }
