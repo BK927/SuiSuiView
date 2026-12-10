@@ -28,6 +28,7 @@ fn folder_and_zip_methods_preserve_order_original_bytes_and_prefixes() {
     }
     let check = |source: &dyn BookSource| {
         assert_eq!(source.page_count(), names.len());
+        assert!(source.reads_page_prefix_cheaply());
         for (index, (name, bytes)) in names.iter().zip(&pages).enumerate() {
             assert_eq!(source.page_name(index), Some(*name));
             assert_eq!(source.read_page(index).unwrap(), *bytes);

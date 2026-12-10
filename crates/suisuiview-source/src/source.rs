@@ -61,6 +61,14 @@ pub trait BookSource: Send + Sync {
         bytes.truncate(max_bytes);
         Ok(bytes)
     }
+    /// Whether `read_page_prefix` costs about `max_bytes` rather than the
+    /// whole page. False where it decodes the page in full (this default,
+    /// 7Z and RAR, whose solid blocks also make every earlier page decode
+    /// first), so background work that wants a little of every page skips
+    /// those books.
+    fn reads_page_prefix_cheaply(&self) -> bool {
+        false
+    }
     fn page_display_path(&self, index: usize) -> Option<String> {
         if let Some(path) = self.page_file_path(index) {
             return Some(path.display().to_string());
@@ -642,6 +650,10 @@ impl BookSource for FolderSource {
         Ok(bytes)
     }
 
+    fn reads_page_prefix_cheaply(&self) -> bool {
+        true
+    }
+
     fn page_id(&self, index: usize) -> Option<PageId> {
         self.page_ids.get(index).copied()
     }
@@ -866,6 +878,12 @@ impl BookSource for ZipCbzSource {
             .take(max_bytes as u64)
             .read_to_end(&mut bytes)?;
         Ok(bytes)
+    }
+
+    /// Every ZIP entry is compressed on its own, so a prefix inflates only
+    /// about `max_bytes`.
+    fn reads_page_prefix_cheaply(&self) -> bool {
+        true
     }
 
     fn supports_concurrent_page_reads(&self) -> bool {

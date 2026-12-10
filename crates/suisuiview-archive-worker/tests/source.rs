@@ -61,6 +61,9 @@ fn a_solid_book_reads_the_same_in_any_order() {
     let other = source.reopen_for_independent_reads().unwrap().unwrap();
     assert_eq!(other.book_id(), source.book_id());
     assert_eq!(other.read_page(6).unwrap(), forward[6].1);
+    // A page prefix is the whole page, and the worker decodes the entries
+    // before it in a solid archive.
+    assert!(!source.reads_page_prefix_cheaply());
 }
 
 #[test]
