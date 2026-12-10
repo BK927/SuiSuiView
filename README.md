@@ -12,11 +12,11 @@
 </div>
 
 Image and comic viewer for Windows with Anime4K and other GPU upscalers,
-customizable controls, smart two-page reading, and ZIP/CBZ support.
+customizable controls, smart two-page reading, and ZIP/CBZ and RAR/CBR support.
 Open image folders and read in single-page, two-page or continuous vertical view.
 
 **한국어:** 화질부터 조작까지, 내 취향대로 보는 Windows 이미지·만화 뷰어.
-SuiSuiView는 폴더·ZIP·CBZ를 열어 한 페이지·두 페이지·세로 연속 보기로 읽고,
+SuiSuiView는 폴더·ZIP·CBZ·RAR·CBR을 열어 한 페이지·두 페이지·세로 연속 보기로 읽고,
 Anime4K·CuNNy·ACNet 등의 확대 방식과 단축키·마우스 동작을 고를 수 있습니다.
 GPU 가속은 기본으로 켜져 있으며, GPU 업스케일링은 업스케일러를 고른 뒤
 화면 맞춤 모드에서 사용합니다. 앱 UI는 영어·한국어를 지원합니다.
@@ -59,8 +59,8 @@ The reading samples were made for this project and opened in the actual app.
 | --- | --- |
 | Choose the enlargement | Use Anime4K v3.2 CNN x2 S/M, CuNNy or ACNet variants for fit-mode display enlargement with GPU acceleration. CPU upscale filters are also selectable. |
 | Make the controls yours | Set keyboard and mouse bindings, choose top-bar scaler quick picks, and adjust scrolling and page-turn behavior. |
-| Read local files | Open image folders, `.zip` and `.cbz` without unpacking them yourself; switch between single-page, two-page and vertical reading. |
-| Keep your place | Reading progress and manual bookmarks use the contents of a ZIP/CBZ as its identity, so renaming or moving the same archive keeps them. |
+| Read local files | Open image folders, `.zip`, `.cbz`, `.rar` and `.cbr` without unpacking them yourself; switch between single-page, two-page and vertical reading. |
+| Keep your place | Reading progress and manual bookmarks use the contents of a ZIP/CBZ or RAR/CBR as its identity, so renaming or moving the same archive keeps them. |
 
 GPU acceleration (WGPU) is on by default; turning it off selects the
 low-memory OpenGL renderer, and switching requires an app restart. GPU
@@ -137,8 +137,10 @@ Output goes to `dist/`. The production executable is built at
 `target/x86_64-pc-windows-msvc/release/suisuiview.exe`. Packaging uses the static
 MSVC runtime and rejects unreviewed DLL imports. WebP, Little CMS and archive
 libraries are built from source; no downloaded codec DLLs or external model
-weights are included. The ZIP carries `LICENSE`, `THIRD_PARTY_NOTICES.txt`,
-generated `THIRD_PARTY_LICENSES.txt`, upstream notice files and build provenance.
+weights are included. The ZIP carries `suisuiview-archive-worker.exe` (the
+RAR reader, which must stay beside `suisuiview.exe`), `LICENSE`,
+`THIRD_PARTY_NOTICES.txt`, generated `THIRD_PARTY_LICENSES.txt`, upstream
+notice files and build provenance.
 The source archive includes the locked dependencies and patched winit source.
 
 Before making a free GitHub Release public, test the exact ZIP and MSI on a Windows
@@ -168,13 +170,13 @@ instructions; the application offers Korean, English, and automatic selection.
 
 MSI and portable copies use separate per-user file registrations. Registering
 formats makes SuiSuiView available in Open with / Default apps; Windows still
-asks you to choose the default application. Generic ZIP remains opt-in. Keep a
-portable folder in a permanent location after registering it, and unregister
-that copy before moving or deleting it.
+asks you to choose the default application. Generic ZIP and RAR remain
+opt-in. Keep a portable folder in a permanent location after registering it,
+and unregister that copy before moving or deleting it.
 
 The Microsoft Store edition is an MSIX package built from the same verified ZIP
-(`scripts/build_msix.py`; the Store signs it). Its manifest declares the image
-and CBZ file types, so Settings > File associations only opens Windows Default
+(`scripts/build_msix.py`; the Store signs it). Its manifest declares the image,
+CBZ and CBR file types, so Settings > File associations only opens Windows Default
 Apps there. It keeps its own settings and bookmarks, and Windows removes them
 when the app is uninstalled. On its first start, if the PC already has ZIP or
 MSI data, it copies that data once (settings, reading positions, bookmarks and
@@ -222,14 +224,24 @@ that book does not already have a saved reading position.
 
 | Tier | Formats |
 | --- | --- |
-| Built in | Folders, single images, `.zip`, `.cbz`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.png`, `.apng`, `.webp`, `.bmp`, `.dib`, `.gif`, `.tif`, `.tiff`, `.tga`, `.pnm`, `.pbm`, `.pgm`, `.ppm`, `.ico`, `.qoi`, `.psd` |
+| Built in | Folders, single images, `.zip`, `.cbz`, `.rar` and `.cbr` (read-only), `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.png`, `.apng`, `.webp`, `.bmp`, `.dib`, `.gif`, `.tif`, `.tiff`, `.tga`, `.pnm`, `.pbm`, `.pgm`, `.ppm`, `.ico`, `.qoi`, `.psd` |
 | Experimental decoders included | `.dds`, `.exr`, `.hdr`, `.rgbe`; compatibility varies and HDR display output is not supported |
 | Optional builds only | `.avif` with `native-avif`; PDF-compatible `.ai` first-page preview with `native-ai` and an app-local PDFium library |
-| Not currently supported | `.jxl`, `.svg`, `.svgz`, `.heic`, `.heif`, `.hif`, `.jxr`, `.wdp`, `.hdp`, RAW/DNG camera formats, `.pdf`, `.rar`, `.cbr`, `.7z`, `.cb7`, `.clip`, `.bpg` |
+| Not currently supported | `.jxl`, `.svg`, `.svgz`, `.heic`, `.heif`, `.hif`, `.jxr`, `.wdp`, `.hdp`, RAW/DNG camera formats, `.pdf`, `.7z`, `.cb7`, `.clip`, `.bpg` |
 
 Formats outside the built-in tiers can be opened through a plugin (see
-Plugins below); SuiSuiView itself still bundles no RAR or other restricted
-backend.
+Plugins below).
+
+RAR and CBR books (RAR 1.5-4.x and RAR 5) are read by
+`suisuiview-archive-worker.exe`, a separate program beside `suisuiview.exe`
+that uses libarchive. If a damaged archive crashes or stalls it, only the page
+being read fails and the book reads on with a fresh worker. SuiSuiView cannot
+create or change RAR archives and contains no UnRAR code. Not supported:
+password-protected pages or archives, multi-volume (split) archives, solid
+RAR 4 archives, and RAR 5 archives that need a dictionary over 64 MB (RAR 7's
+large dictionaries); each reports why. A `.cbz` holding RAR data and a `.cbr`
+holding ZIP data both open. Builds without the default `format-rar` feature do
+not open RAR/CBR.
 
 PSD shows a flattened composite preview, not layers or Photoshop effects.
 Optional `.ai` support does not add general PDF reading. Some unsupported file
@@ -315,8 +327,8 @@ technical names such as JPEG and ZIP/CBZ stay in English.
 
 A plugin is a separate program that SuiSuiView starts and talks to over its
 standard input and output (JSON-RPC 2.0). It can open file types the app does
-not support itself (for example a RAR reader that wraps your own unrar) or
-books from a remote source. Each plugin lives in its own folder,
+not support itself (for example an ACE reader that wraps a tool you installed)
+or books from a remote source. Each plugin lives in its own folder,
 `plugins/<id>/`, next to `state.json`, with a `plugin.json` manifest that names
 its program and declares its sources, settings and permissions.
 
@@ -324,8 +336,8 @@ its program and declares its sources, settings and permissions.
   Settings but are not enforced, so install only plugins you trust.
 - A plugin starts when a book first needs it, and stops when you turn it off or
   quit. A plugin that keeps crashing is turned off for the rest of the session.
-- Plugins cannot take over formats SuiSuiView opens itself, such as ZIP/CBZ or
-  JPEG.
+- Plugins cannot take over formats SuiSuiView opens itself, such as ZIP/CBZ,
+  RAR/CBR or JPEG.
 - SuiSuiView does not download, update or bundle plugins.
 - A plugin can offer catalogs (for example a board or a library). When an
   enabled plugin has one, the right-click menu shows Plugin catalog: pick a
@@ -425,9 +437,9 @@ Two things are remembered per book:
 - Manual page bookmarks are toggled explicitly and listed in the bookmark
   popover.
 
-For ZIP and CBZ files, the per-book key is based on archive contents, not the
-archive path, so moving or renaming the same archive keeps your place and its
-bookmarks.
+For ZIP/CBZ and RAR/CBR files, the per-book key is based on archive contents,
+not the archive path, so moving or renaming the same archive keeps your place
+and its bookmarks.
 
 - `B`: toggle a bookmark for the current page.
 - `Ctrl+B`: open the bookmark popover.
@@ -444,11 +456,11 @@ Opening or closing a book resets only rotation and flips.
 - `Ctrl+Alt+C`: copy the visible spread image.
 - `Ctrl+Alt+Shift+C`: copy the page path.
 
-Delete actions operate on real files only. For ZIP and CBZ, the delete target is
-the whole archive file, never an internal page. For folders and single images,
-the target is the current image file.
+Delete actions operate on real files only. For ZIP/CBZ and RAR/CBR, the delete
+target is the whole archive file, never an internal page. For folders and
+single images, the target is the current image file.
 
-For ZIP and CBZ books, copied page paths use a virtual form such as
+For ZIP/CBZ and RAR/CBR books, copied page paths use a virtual form such as
 `book.cbz::chapter/page001.jpg` because archive-internal pages are not
 standalone files.
 
@@ -460,7 +472,8 @@ standalone files.
 - [x] Large-image preview, cache, and display preparation.
 - [x] Display effects, fit-mode upscaling, and user-selectable decoders.
 - [x] Current-page EXIF, file, and color information.
-- [ ] CBR/RAR and 7Z/CB7 read-only archive support.
+- [x] CBR/RAR read-only archive support.
+- [ ] 7Z/CB7 read-only archive support.
 - [x] Webtoon-style continuous vertical reading mode.
 - [ ] Folder and page thumbnail overview for faster navigation.
 - [x] Smarter Auto upscaler selection for content-aware fit-mode enlargement
@@ -507,9 +520,9 @@ standalone files.
 - `Ctrl+Shift+Right` / `Ctrl+Shift+Left`: jump 100 pages.
 - `Shift+PgDn` / `Shift+PgUp`: force a one-page move in two-page mode.
 - `Ctrl+Alt+PgDn` / `Ctrl+Alt+PgUp`: random page.
-- `]` / `[`: open the next or previous folder, ZIP, or CBZ beside the current
-  book. The current view mode carries over when the target book has no saved
-  reading position.
+- `]` / `[`: open the next or previous folder, ZIP, CBZ, RAR or CBR beside the
+  current book. The current view mode carries over when the target book has no
+  saved reading position.
 
 ### View
 
