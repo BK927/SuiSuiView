@@ -9,16 +9,22 @@ const TEXT_LINE_GAP: f32 = 3.0;
 const TEXT_MAX_CHARS: usize = 240;
 const TEXT_MAX_LINES: usize = 3;
 
+/// `missing_note` is set when a jump found the bookmark's file gone; the
+/// title is then muted and its tooltip says so.
 pub(super) fn allocate_bookmark_title(
     ui: &mut egui::Ui,
     row: &BookmarkRow,
     width: f32,
+    missing_note: Option<&str>,
 ) -> egui::Response {
     let (_, response) = ui.allocate_exact_size(egui::vec2(width, TITLE_HEIGHT), Sense::click());
-    response.on_hover_text(&row.display_name)
+    match missing_note {
+        Some(note) => response.on_hover_text(format!("{}\n{note}", row.display_name)),
+        None => response.on_hover_text(&row.display_name),
+    }
 }
 
-pub(super) fn paint_bookmark_title(ui: &egui::Ui, rect: Rect, row: &BookmarkRow) {
+pub(super) fn paint_bookmark_title(ui: &egui::Ui, rect: Rect, row: &BookmarkRow, missing: bool) {
     if !rect.is_positive() {
         return;
     }
@@ -40,7 +46,11 @@ pub(super) fn paint_bookmark_title(ui: &egui::Ui, rect: Rect, row: &BookmarkRow)
             Align2::LEFT_CENTER,
             line,
             font_id.clone(),
-            theme::TEXT_PRIMARY,
+            if missing {
+                theme::TEXT_MUTED
+            } else {
+                theme::TEXT_PRIMARY
+            },
         );
     }
 }

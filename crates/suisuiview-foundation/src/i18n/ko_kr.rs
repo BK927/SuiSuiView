@@ -670,6 +670,7 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("bookmark.delete_one.help", "북마크 삭제"),
     ("bookmark.no_book", "북마크할 책이 열려 있지 않습니다."),
     ("bookmark.no_path", "북마크할 경로를 찾을 수 없습니다."),
+    ("bookmark.file_missing", "이 북마크의 파일을 찾을 수 없습니다: {name}"),
     ("bookmark.removed", "p.{page} 북마크를 삭제했습니다."),
     ("bookmark.added", "p.{page} 북마크를 추가했습니다."),
     ("bookmark.no_delete_target", "삭제할 북마크가 없습니다."),

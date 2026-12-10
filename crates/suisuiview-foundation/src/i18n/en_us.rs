@@ -673,6 +673,7 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("bookmark.delete_one.help", "Delete bookmark"),
     ("bookmark.no_book", "No book is open to bookmark."),
     ("bookmark.no_path", "Could not find a path to bookmark."),
+    ("bookmark.file_missing", "This bookmark's file no longer exists: {name}"),
     ("bookmark.removed", "Removed bookmark p.{page}."),
     ("bookmark.added", "Added bookmark p.{page}."),
     ("bookmark.no_delete_target", "No bookmarks to delete."),

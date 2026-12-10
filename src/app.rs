@@ -316,6 +316,9 @@ pub struct SuiSuiViewApp {
     bookmark_search: String,
     bookmark_delete_dialog: Option<BookmarkDeleteDialog>,
     bookmark_rows: BookmarkRowsCache,
+    /// Bookmark paths (`known_path`) a jump found missing on disk this run, so
+    /// the list can mark them without checking files itself. Never saved.
+    missing_bookmark_files: HashSet<String>,
     /// A request for the next session, consumed when that book installs.
     pending_bookmark_jump: Option<PendingBookmarkJump>,
 }
@@ -466,6 +469,7 @@ impl SuiSuiViewApp {
             bookmark_search: String::new(),
             bookmark_delete_dialog: None,
             bookmark_rows: BookmarkRowsCache::default(),
+            missing_bookmark_files: HashSet::new(),
             pending_bookmark_jump: None,
         };
         if let Some((origin, started_at)) = startup_open_trace {

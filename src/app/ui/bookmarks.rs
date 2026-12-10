@@ -520,6 +520,20 @@ impl SuiSuiViewApp {
                     .is_some_and(|row_path| row_path == path.to_string_lossy().as_ref())
             });
         let current = current_book && row.bookmark.page == self.session.current_page;
+        // Marked only after a jump found the file gone; the list itself never
+        // checks files on the UI thread.
+        let missing_note = row
+            .known_path
+            .as_deref()
+            .filter(|path| self.missing_bookmark_files.contains(*path))
+            .map(|path| {
+                let name = std::path::Path::new(path).file_name().map_or_else(
+                    || path.to_owned(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                self.i18n()
+                    .with_vars("bookmark.file_missing", &[("name", name)])
+            });
         let frame = Frame::new()
             .fill(if current {
                 Color32::from_rgb(31, 35, 39)
@@ -543,7 +557,8 @@ impl SuiSuiViewApp {
                 }
 
                 let title_width = (ui.available_width() - ROW_ACTION_WIDTH).max(48.0);
-                let title_response = allocate_bookmark_title(ui, &row, title_width);
+                let title_response =
+                    allocate_bookmark_title(ui, &row, title_width, missing_note.as_deref());
                 title_rect = title_response.rect;
                 if title_response.clicked() {
                     jump_to_page = true;
@@ -587,7 +602,7 @@ impl SuiSuiViewApp {
                 StrokeKind::Inside,
             );
         }
-        paint_bookmark_title(ui, title_rect, &row);
+        paint_bookmark_title(ui, title_rect, &row, missing_note.is_some());
         if row_response.clicked() {
             jump_to_page = true;
         }

@@ -29,10 +29,32 @@ fn unsupported_open_message(i18n: I18n, kind: SourceKind, path: &Path) -> String
     i18n.with_vars(key, &[("format", descriptor.name.to_owned())])
 }
 
+/// The open-failure text for a bookmark whose file is gone. It names the
+/// file, not its folders, and the bookmark itself stays as it is: the owner's
+/// rule is to say plainly that the file is missing, never to quietly rewrite
+/// the reader's bookmarks.
+fn bookmark_file_missing_message(i18n: I18n, path: &Path) -> String {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    i18n.with_vars("bookmark.file_missing", &[("name", name)])
+}
+
+/// True when a bookmark jump's path is not on disk at all (a deleted image,
+/// archive or folder). Other failures, such as a denied read, still report
+/// the open error. Runs on the open thread; plugin virtual paths have no file.
+fn bookmark_file_is_missing(path: &Path) -> bool {
+    !crate::core::plugin::locator::is_virtual_book_path(path)
+        && std::fs::metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
 pub(in crate::app) struct SourceTaskOutput {
     generation: u64,
     result: Result<Option<LoaderEvent>, String>,
     failure_action: OpenFailureAction,
+    /// A bookmark jump found its file gone; the list marks the bookmark.
+    missing_bookmark_file: Option<PathBuf>,
 }
 
 impl SuiSuiViewApp {
@@ -83,6 +105,14 @@ impl SuiSuiViewApp {
         self.refresh_worker_prefetch();
         self.set_status(self.i18n().text("status.opening"));
         self.source_task.request_cancellable(&self.egui_ctx, move |cancellation| {
+            let missing_bookmark_file = (sibling_direction.is_none()
+                && pending_jump.as_ref().is_some_and(|jump| jump.path == path)
+                && bookmark_file_is_missing(&path))
+            .then(|| path.clone());
+            if let Some(missing) = missing_bookmark_file {
+                let result = Err(bookmark_file_missing_message(i18n, &missing));
+                return SourceTaskOutput { generation, result, failure_action, missing_bookmark_file: Some(missing) };
+            }
             let result = (|| {
                 let _stall_scope = crate::core::stall_trace::scope(crate::core::stall_trace::Stage::OpenPath);
                 let origin_path = path.clone();
@@ -135,7 +165,7 @@ impl SuiSuiViewApp {
                 }
                 unreachable!("the last attempt always returns its loader result")
             })();
-            SourceTaskOutput { generation, result, failure_action }
+            SourceTaskOutput { generation, result, failure_action, missing_bookmark_file: None }
         });
     }
 
@@ -143,15 +173,26 @@ impl SuiSuiViewApp {
         let Some(result) = self.source_task.poll() else {
             return;
         };
-        let (result, failure_action) = match result {
-            Ok(output) if output.generation == self.loader_generation => {
-                (output.result, output.failure_action)
-            }
+        let (result, failure_action, missing_bookmark_file) = match result {
+            Ok(output) if output.generation == self.loader_generation => (
+                output.result,
+                output.failure_action,
+                output.missing_bookmark_file,
+            ),
             Ok(_) => return,
-            Err(error) => (Err(error), self.source_task_failure_action),
+            Err(error) => (Err(error), self.source_task_failure_action, None),
         };
+        if let Some(path) = missing_bookmark_file {
+            self.missing_bookmark_files
+                .insert(path.to_string_lossy().into_owned());
+        }
         match result {
             Ok(Some(event)) => {
+                // The file is back (or never went): drop a missing mark.
+                if !self.missing_bookmark_files.is_empty() {
+                    self.missing_bookmark_files
+                        .remove(event.path.to_string_lossy().as_ref());
+                }
                 let _ = self.loader_tx.send(event);
             }
             result => {
@@ -175,5 +216,46 @@ impl SuiSuiViewApp {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bookmark_file_is_missing, bookmark_file_missing_message};
+    use crate::core::i18n::{I18n, ResolvedLanguage};
+    use std::fs;
+    use std::path::Path;
+
+    #[test]
+    fn a_bookmark_file_is_missing_only_when_it_is_not_on_disk() {
+        let dir = std::env::temp_dir().join(format!(
+            "suisuiview-bookmark-missing-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("002.jpg");
+        fs::write(&image, b"x").unwrap();
+
+        assert!(!bookmark_file_is_missing(&image));
+        assert!(!bookmark_file_is_missing(&dir));
+        fs::remove_file(&image).unwrap();
+        assert!(bookmark_file_is_missing(&image));
+        assert!(bookmark_file_is_missing(&dir.join("gone")));
+        // A plugin's virtual book has no file to look for.
+        let virtual_book = Path::new("suisui-plugin:demo/book");
+        assert!(!bookmark_file_is_missing(virtual_book));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_bookmark_message_names_the_file_not_its_folders() {
+        let path = Path::new("C:/books/private folder/002.jpg");
+        let english = bookmark_file_missing_message(I18n::resolved(ResolvedLanguage::EnUs), path);
+        let korean = bookmark_file_missing_message(I18n::resolved(ResolvedLanguage::KoKr), path);
+
+        assert_eq!(english, "This bookmark's file no longer exists: 002.jpg");
+        assert_eq!(korean, "이 북마크의 파일을 찾을 수 없습니다: 002.jpg");
     }
 }
