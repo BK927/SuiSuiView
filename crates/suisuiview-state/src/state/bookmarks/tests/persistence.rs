@@ -117,15 +117,11 @@ fn busy_store_keeps_immediate_and_deferred_positions_for_retry() {
         })
         .unwrap();
 
-    let lock_path = base.join("books").join(".write.lock");
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lock_path)
+    // Another instance in the middle of a write holds the write lock.
+    let mut other = rusqlite::Connection::open(&store.path).unwrap();
+    let lock = other
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
-    lock.lock().unwrap();
 
     let error = store
         .upsert_book_record(BookRecordInput {
@@ -142,7 +138,7 @@ fn busy_store_keeps_immediate_and_deferred_positions_for_retry() {
             strip_offset_frac: None,
             smart_spread_phase: 0,
         })
-        .expect_err("held sidecar lock must bound the wait and return Busy");
+        .expect_err("a held write lock must bound the wait and return Busy");
     assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
     assert!(store.upsert_book_record_deferred(BookRecordInput {
         book_id: "zip:second",
@@ -160,8 +156,8 @@ fn busy_store_keeps_immediate_and_deferred_positions_for_retry() {
     }));
     assert_eq!(store.pending_books.len(), 2);
 
-    lock.unlock().unwrap();
-    drop(lock);
+    lock.rollback().unwrap();
+    drop(other);
     store.flush().unwrap();
 
     let reopened = store_at(&base);

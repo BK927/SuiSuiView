@@ -16,7 +16,7 @@
 
 mod legacy_import;
 
-pub use legacy_import::import_unpackaged_profile;
+pub use legacy_import::{import_profile_into, import_unpackaged_profile};
 
 use crate::profile::ProfileDirs;
 use directories::BaseDirs;

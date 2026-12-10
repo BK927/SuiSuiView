@@ -2,12 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use suisuiview_foundation::i18n::I18n;
 
-mod book_files;
-mod book_index;
+mod book_cache;
 mod bookmarks;
 mod decoders;
 mod display;
@@ -27,6 +25,7 @@ mod scale_plan_tests;
 mod scalers;
 #[cfg(test)]
 mod settings_tests;
+mod storage;
 mod store;
 mod tolerant;
 pub use bookmarks::{
@@ -648,21 +647,23 @@ impl Default for PersistedState {
     }
 }
 
+/// Settings, window state and book records, persisted in the profile's SQLite
+/// database (`storage`). Cloning and `fork_for_background` give a store with
+/// its own, not yet opened, connection; neither does I/O.
 #[derive(Clone)]
 pub struct StateStore {
+    /// The database file; also the profile's identity for single-instance IPC.
     path: PathBuf,
-    books_dir: PathBuf,
+    db: storage::Db,
     state: PersistedState,
     pending_books: BTreeMap<String, BookRecord>,
     state_dirty: bool,
-    /// Book records this process has already parsed.
+    /// Book records this process has already read.
     ///
-    /// One record is one small JSON file, and the bookmark popover asks about
-    /// every book on every frame it is open. That was a `read_dir` plus a read
-    /// and parse per book each time — around half a second for a thousand books
-    /// with the OS cache warm, and far worse off a spinning disk. Writes always
-    /// re-read the affected file under a cross-process lock before updating this
-    /// display cache, so cached data is never used as the write source of truth.
+    /// The bookmark star and other per-frame questions read this, never the
+    /// database. Writes always re-read the record inside their transaction
+    /// before updating this display cache, so cached data is never used as the
+    /// write source of truth.
     ///
     /// `RefCell` because the query methods are `&self` and shared widely; the
     /// store is single-threaded (it lives in the app struct, never in an `Arc`).
@@ -672,12 +673,9 @@ pub struct StateStore {
     /// reopen; whole-library read-only views can otherwise remain temporarily
     /// stale for the lifetime of this store.
     books: RefCell<BookRecordCache>,
-    /// Shared across `fork_for_background()` so background bookmark lists and
-    /// open-time adoption discovery reuse warm revision-verified indexes.
-    shared_index: Arc<book_index::SharedBookCatalogIndex>,
 }
 
-/// Records already parsed. `all_loaded` means the directory scan has happened
+/// Records already read. `all_loaded` means every record has been read once
 /// and `records` is the complete set, so whole-library queries can be answered
 /// without touching the disk again.
 #[derive(Debug, Default, Clone)]

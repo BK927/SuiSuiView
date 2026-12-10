@@ -35,7 +35,7 @@ Rust Dependencies
 -----------------
 
 Generated target: x86_64-pc-windows-msvc
-Generated packages: 275
+Generated packages: 283
 
 ab_glyph 0.2.32
 License: Apache-2.0
@@ -282,6 +282,14 @@ exr 1.74.0
 License: BSD-3-Clause
 Source: https://github.com/johannesvollmer/exrs
 
+fallible-iterator 0.3.0
+License: MIT OR Apache-2.0
+Source: https://github.com/sfackler/rust-fallible-iterator
+
+fallible-streaming-iterator 0.1.9
+License: MIT OR Apache-2.0
+Source: https://github.com/sfackler/fallible-streaming-iterator
+
 fast_image_resize 6.0.0
 License: MIT OR Apache-2.0
 Source: https://github.com/cykooz/fast_image_resize
@@ -303,6 +311,10 @@ License: MIT OR Apache-2.0
 Source: https://github.com/rust-lang/flate2-rs
 
 foldhash 0.1.5
+License: Zlib
+Source: https://github.com/orlp/foldhash
+
+foldhash 0.2.0
 License: Zlib
 Source: https://github.com/orlp/foldhash
 
@@ -389,6 +401,10 @@ Source: https://github.com/rust-lang/hashbrown
 hashbrown 0.17.1
 License: MIT OR Apache-2.0
 Source: https://github.com/rust-lang/hashbrown
+
+hashlink 0.12.3
+License: MIT OR Apache-2.0
+Source: https://github.com/djc/hashlink
 
 heck 0.5.0
 License: MIT OR Apache-2.0
@@ -509,6 +525,10 @@ Source: https://github.com/nagisa/rust_libloading/
 libm 0.2.16
 License: MIT
 Source: https://github.com/rust-lang/compiler-builtins
+
+libsqlite3-sys 0.40.0
+License: MIT
+Source: https://github.com/rusqlite/rusqlite
 
 libwebp-sys 0.9.6
 License: MIT
@@ -670,6 +690,10 @@ rfd 0.15.4
 License: MIT
 Source: https://github.com/PolyMeilex/rfd
 
+rusqlite 0.43.0
+License: MIT
+Source: https://github.com/rusqlite/rusqlite
+
 rustc-hash 1.1.0
 License: Apache-2.0 OR MIT
 Source: https://github.com/rust-lang-nursery/rustc-hash
@@ -758,6 +782,10 @@ syn 2.0.117
 License: MIT OR Apache-2.0
 Source: https://github.com/dtolnay/syn
 
+syn 3.0.10
+License: MIT OR Apache-2.0
+Source: https://github.com/dtolnay/syn
+
 synstructure 0.13.2
 License: MIT
 Source: https://github.com/mystor/synstructure
@@ -774,7 +802,7 @@ thiserror 1.0.69
 License: MIT OR Apache-2.0
 Source: https://github.com/dtolnay/thiserror
 
-thiserror 2.0.18
+thiserror 2.0.21
 License: MIT OR Apache-2.0
 Source: https://github.com/dtolnay/thiserror
 
@@ -782,7 +810,7 @@ thiserror-impl 1.0.69
 License: MIT OR Apache-2.0
 Source: https://github.com/dtolnay/thiserror
 
-thiserror-impl 2.0.18
+thiserror-impl 2.0.21
 License: MIT OR Apache-2.0
 Source: https://github.com/dtolnay/thiserror
 
@@ -861,6 +889,10 @@ Source: https://github.com/servo/rust-url
 utf8_iter 1.0.4
 License: Apache-2.0 OR MIT
 Source: https://github.com/hsivonen/utf8_iter
+
+vcpkg 0.2.15
+License: MIT OR Apache-2.0
+Source: https://github.com/mcgoo/vcpkg-rs
 
 version_check 0.9.5
 License: MIT OR Apache-2.0
@@ -1235,6 +1267,9 @@ are no longer linked. Their replacements and original license files are
 included in the generated package notices and corresponding source.
 Zstandard 1.5.7 (zstd-sys 2.1.2+zstd.1.5.7): distributed under its BSD option,
 Copyright (c) Meta Platforms, Inc. and affiliates.
+SQLite 3.54.1 (libsqlite3-sys 0.40.0, bundled feature): public domain, see
+https://www.sqlite.org/copyright.html. Its source, as shipped in libsqlite3-sys,
+is compiled into the app to store settings, reading positions and bookmarks.
 The exact upstream texts, including native vendor notices, are retained under
 licenses/ in Windows packages and in the corresponding-source archive.
 

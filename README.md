@@ -249,9 +249,8 @@ default.
 
 ## Settings
 
-`F5` opens the settings window. Settings and window state are saved to
-`state.json`; each book's reading position and page bookmarks live in their own
-per-book file.
+`F5` opens the settings window. Settings, window state, each book's reading
+position and page bookmarks are saved in one database file, `suisuiview.db`.
 
 - General: UI language, in-app delete confirmation, ESC exit, always-on-top,
   notifications, remembering recent locations, and single instance (off by
@@ -317,7 +316,7 @@ A plugin is a separate program that SuiSuiView starts and talks to over its
 standard input and output (JSON-RPC 2.0). It can open file types the app does
 not support itself (for example a RAR reader that wraps your own unrar) or
 books from a remote source. Each plugin lives in its own folder,
-`plugins/<id>/`, next to `state.json`, with a `plugin.json` manifest that names
+`plugins/<id>/`, next to `suisuiview.db`, with a `plugin.json` manifest that names
 its program and declares its sources, settings and permissions.
 
 - Plugins run with your user permissions. Declared permissions are shown in
@@ -378,7 +377,7 @@ The bookmark list and its total count load in the background. Loading thumbnails
 show a spinner, and search edits reuse the loaded list. Next/previous-file
 discovery and file reading also run in the background, with an opening indicator
 while the current page remains visible. A sleeping or busy disk can still delay
-the result; image quality and the bookmark storage format are unchanged.
+the result; image quality is unchanged.
 
 Rapid next/previous-file taps are kept in order and shown one book at a time.
 Releasing a held key cancels its queued automatic repeats; separate taps remain
@@ -396,9 +395,14 @@ than that limit can still be delivered to preserve display quality.
 
 On Windows, SuiSuiView keeps its data in these places:
 
-- `%APPDATA%\SuiSuiView\data\`: `state.json` (settings and window state),
-  `books\` (one file per book with its reading position and bookmarks), and
-  `plugins\` (installed plugins and their settings).
+- `%APPDATA%\SuiSuiView\data\`: `suisuiview.db` (settings, window state,
+  reading positions and bookmarks; while the app runs, SQLite keeps
+  `suisuiview.db-wal` and `suisuiview.db-shm` beside it) and `plugins\`
+  (installed plugins and their settings). A profile from SuiSuiView 1.0
+  (`state.json` and `books\`) is imported into `suisuiview.db` on the first
+  start of a later version and left exactly as it was, so the older version
+  still finds it; changes made after the import are only in `suisuiview.db`.
+  The 1.0 files can be deleted once you will not go back to 1.0.
 - `%APPDATA%\SuiSuiView\diagnostics\`: reports written only when GPU startup
   fails, for bug reports. The newest five are kept, and they contain no file
   names or book titles.
@@ -414,8 +418,16 @@ keeps the data folders. The Microsoft Store edition keeps `data\` and
 thumbnails under `%LOCALAPPDATA%\Packages\<package>\LocalCache\` instead, and
 uninstalling it removes them. The app sends none of this anywhere; the
 [privacy policy](https://bk927.github.io/SuiSuiView/privacy/) covers all
-editions. A settings file that cannot be read at all is renamed to
-`state.json.unreadable-<time>` and replaced with defaults.
+editions.
+
+To back up your data or move it to another PC, close every SuiSuiView window
+first, then copy the whole `data\` folder: while the app runs, recent changes
+can still be in `suisuiview.db-wal`. To go back to a 1.0 backup, close the app,
+put its `state.json` and `books\` in `data\` and delete `suisuiview.db`; the
+next start imports them again. A `suisuiview.db` that cannot be read is renamed
+to `suisuiview.db.unreadable-<time>` and rebuilt from the 1.0 files if they are
+still there, otherwise started empty. Saved settings that cannot be read at all
+start from defaults.
 
 Two things are remembered per book:
 

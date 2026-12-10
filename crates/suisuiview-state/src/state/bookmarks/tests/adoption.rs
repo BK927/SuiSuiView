@@ -143,7 +143,10 @@ fn stale_cross_process_resume_write_cannot_recreate_a_retired_identity() {
     assert_eq!(adopted.last_page, 2);
     assert_eq!(adopted.last_page_name.as_deref(), Some("003.jpg"));
     assert_eq!(adopted.page_bookmarks.len(), 1);
-    assert!(base.join("books").join("folder_before.redirect").is_file());
+    assert_eq!(
+        reopened.stored_redirect("folder:before").as_deref(),
+        Some("folder-v2:after")
+    );
 }
 
 #[test]
@@ -240,62 +243,15 @@ fn returning_to_an_old_content_identity_reactivates_it_without_a_redirect_cycle(
     let active = reopened.book_record("folder-v2:a").unwrap();
     assert_eq!(active.last_page, 6);
     assert_eq!(active.page_bookmarks.len(), 1);
-    assert!(!base.join("books").join("folder-v2_a.redirect").exists());
-    assert!(base.join("books").join("folder-v2_b.redirect").is_file());
-}
-
-#[test]
-fn interrupted_identity_migration_is_completed_from_its_journal() {
-    let base = unique_base("adopt-journal-recovery");
-    let folder = Path::new("C:/books/folder");
-    let mut store = store_at(&base);
-    for (book_id, page) in [("folder-v2:old", 2), ("folder-v2:new", 6)] {
-        store
-            .upsert_book_record(BookRecordInput {
-                book_id,
-                title: "Folder",
-                last_page: page,
-                last_page_name: None,
-                total_pages: 10,
-                path: folder,
-                reading_direction: ReadingDirection::LeftToRight,
-                fit_mode: FitMode::FitPage,
-                manual_zoom: None,
-                view_mode: None,
-                strip_offset_frac: None,
-                smart_spread_phase: 0,
-            })
-            .unwrap();
-    }
-    let intended = store.book_record("folder-v2:new").unwrap();
-    fs::write(
-        base.join("books").join(".identity-migration.json"),
-        serde_json::to_string(&serde_json::json!({
-            "old_book_id": "folder-v2:old",
-            "new_book_id": "folder-v2:new",
-            "destination": intended,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let mut recovered = store_at(&base);
+    assert!(reopened.stored_redirect("folder-v2:a").is_none());
     assert_eq!(
-        recovered
-            .adopt_record_for_path("folder-v2:new", folder)
-            .unwrap(),
-        BookRecordAdoption::NotNeeded
+        reopened.stored_redirect("folder-v2:b").as_deref(),
+        Some("folder-v2:a")
     );
-
-    let reopened = store_at(&base);
-    assert!(reopened.book_record("folder-v2:old").is_none());
-    assert!(reopened.book_record("folder-v2:new").is_some());
-    assert!(!base.join("books").join(".identity-migration.json").exists());
-    assert!(base.join("books").join("folder-v2_old.redirect").is_file());
 }
 
 #[test]
-fn adopt_record_leaves_a_corrupt_candidate_untouched() {
+fn adopt_record_leaves_an_unreadable_candidate_untouched() {
     let base = unique_base("adopt-record-error");
     let folder = Path::new("C:/books/edited-folder");
     let mut store = store_at(&base);
@@ -317,16 +273,27 @@ fn adopt_record_leaves_a_corrupt_candidate_untouched() {
         .unwrap();
     assert!(store.book_record("folder:before").is_some());
 
-    let old_record_path = base.join("books").join("folder_before.json");
-    let corrupt = b"{ truncated";
-    fs::write(&old_record_path, corrupt).unwrap();
+    // A row another build left with a value this one cannot decode.
+    let conn = rusqlite::Connection::open(&store.path).unwrap();
+    conn.execute(
+        "UPDATE books SET total_pages = 'eight' WHERE book_id = 'folder:before'",
+        [],
+    )
+    .unwrap();
 
-    // Path discovery skips records it cannot parse, so a corrupt record is
+    // Path discovery skips records it cannot read, so an unreadable record is
     // never re-keyed, merged or rewritten.
     let adoption = store.adopt_record_for_path("folder:after", folder).unwrap();
     assert_eq!(adoption, BookRecordAdoption::NotNeeded);
     assert!(store.book_record("folder:after").is_none());
-    assert_eq!(fs::read(old_record_path).unwrap(), corrupt);
+    let total: String = conn
+        .query_row(
+            "SELECT total_pages FROM books WHERE book_id = 'folder:before'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(total, "eight");
 }
 
 #[test]

@@ -1,46 +1,79 @@
 //! `StateStore` behavior: load, in-memory mutation, and the save/flush path.
 //!
-//! The struct and the persisted types live in the parent module; the two other
-//! `impl StateStore` blocks are `book_files.rs` (file I/O) and `bookmarks.rs`.
+//! The struct and the persisted types live in the parent module; the other
+//! `impl StateStore` blocks are `book_cache.rs`, `persistence.rs` and
+//! `bookmarks.rs`.
 
-use super::book_files;
 use super::bookmarks::path_key;
 use super::now_unix_nanos;
-use super::tolerant;
+use super::storage::{self, startup, Db, Layout};
 use super::{
     AppSettings, BookRecord, BookRecordInput, FastStartFailureNotice, PersistedState,
     ReadingPosition, RendererMode, StateStore, WindowPlacement,
 };
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 impl StateStore {
+    /// Open this profile's database, creating it on the first start (from the
+    /// 1.0 JSON files when they exist). Runs before the window exists, where
+    /// `state.json` was read before.
+    ///
+    /// If the database cannot be opened at all (another build's newer schema,
+    /// a damaged file another instance still holds, a failed first import),
+    /// the session runs on defaults and every save reports the error; nothing
+    /// is created or moved, so the next start tries again.
     pub fn load() -> Self {
+        Self::load_layout(&Layout::current())
+    }
+
+    fn load_layout(layout: &Layout) -> Self {
         let _stall_scope = suisuiview_foundation::stall_trace::scope(
             suisuiview_foundation::stall_trace::Stage::StateLoad,
         );
-        let path = book_files::state_file_path();
-        let books_dir = book_files::books_dir_path();
-        let mut state = match fs::read_to_string(&path) {
-            Ok(text) => tolerant::parse_persisted_state(&text).unwrap_or_else(|_| {
-                // Saves re-read this file and would fail on it forever.
-                tolerant::set_aside_unreadable_state(&path);
-                PersistedState::default()
-            }),
-            Err(_) => PersistedState::default(),
-        };
+        let (db, mut state) =
+            match startup::open_for_startup(layout, storage::BACKGROUND_BUSY_TIMEOUT) {
+                Ok(opened) => (
+                    Db::with_connection(
+                        layout.database.clone(),
+                        storage::UI_BUSY_TIMEOUT,
+                        opened.conn,
+                    ),
+                    opened.state,
+                ),
+                Err(error) => {
+                    eprintln!("SuiSuiView could not open its saved data: {error}");
+                    (
+                        Db::lazy(layout.database.clone(), storage::UI_BUSY_TIMEOUT),
+                        PersistedState::default(),
+                    )
+                }
+            };
         state.settings.normalize_product_choices();
 
         Self {
-            path,
-            books_dir,
+            path: layout.database.clone(),
+            db,
             state,
             pending_books: BTreeMap::new(),
             state_dirty: false,
             books: Default::default(),
-            shared_index: Default::default(),
         }
+    }
+
+    /// A store on the profile whose data folder is `data_dir`, opened like
+    /// `load` opens the current one.
+    #[cfg(test)]
+    pub(super) fn open_in(data_dir: &Path) -> Self {
+        Self::load_layout(&Layout::in_data_dir(data_dir))
+    }
+
+    /// The identity a re-key retired `book_id` in favour of.
+    #[cfg(test)]
+    pub(super) fn stored_redirect(&self, book_id: &str) -> Option<String> {
+        self.db
+            .read(|tx| Ok(super::storage::records::read_redirect(tx, book_id)?))
+            .unwrap()
     }
 
     pub fn book_record(&self, book_id: &str) -> Option<BookRecord> {

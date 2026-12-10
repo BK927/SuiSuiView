@@ -1,6 +1,6 @@
 use super::super::{
-    BookRecordAdoption, BookRecordAdoptionHint, BookRecordInput, FitMode, PersistedState,
-    PrepareBookForOpenError, ReadingDirection, StateStore,
+    BookRecordAdoption, BookRecordAdoptionHint, BookRecordInput, FitMode, PrepareBookForOpenError,
+    ReadingDirection, StateStore,
 };
 use std::fs;
 use std::path::Path;
@@ -20,15 +20,7 @@ fn unique_base(name: &str) -> std::path::PathBuf {
 }
 
 fn store_at(base: &Path) -> StateStore {
-    StateStore {
-        path: base.join("state.json"),
-        books_dir: base.join("books"),
-        state: PersistedState::default(),
-        pending_books: Default::default(),
-        state_dirty: false,
-        books: Default::default(),
-        shared_index: Default::default(),
-    }
+    StateStore::open_in(base)
 }
 
 fn test_store(name: &str) -> StateStore {
@@ -640,62 +632,6 @@ fn non_scope_manual_metadata_update_keeps_an_adoption_hint_valid() {
         ui.book_record("folder-v2:new").unwrap().page_bookmarks[0].title,
         "After"
     );
-}
-
-#[test]
-fn odd_catalog_revision_is_recovered_before_the_next_writer() {
-    let base = unique_base("catalog-revision-recovery");
-    let path = Path::new("C:/synthetic/recovery.cbz");
-    fs::create_dir_all(base.join("books")).unwrap();
-    fs::write(base.join("books").join(".catalog-revision"), "7").unwrap();
-    let mut store = store_at(&base);
-
-    store
-        .upsert_book_record(BookRecordInput {
-            book_id: "zip:recovered",
-            title: "Recovered",
-            last_page: 1,
-            last_page_name: Some("002.jpg"),
-            total_pages: 3,
-            path,
-            reading_direction: ReadingDirection::RightToLeft,
-            fit_mode: FitMode::FitPage,
-            manual_zoom: None,
-            view_mode: None,
-            strip_offset_frac: None,
-            smart_spread_phase: 0,
-        })
-        .unwrap();
-
-    let revision: u64 = fs::read_to_string(base.join("books").join(".catalog-revision"))
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_eq!(revision % 2, 0);
-    assert!(store.book_record("zip:recovered").is_some());
-}
-
-#[test]
-fn background_discovery_recovers_an_abandoned_odd_revision() {
-    let base = unique_base("catalog-discovery-recovery");
-    fs::create_dir_all(base.join("books")).unwrap();
-    fs::write(base.join("books").join(".catalog-revision"), "1").unwrap();
-    let store = store_at(&base);
-
-    let hint = store
-        .fork_for_background()
-        .discover_book_record_adoption("folder-v2:missing", Path::new("C:/synthetic/missing"))
-        .unwrap();
-
-    let revision: u64 = fs::read_to_string(base.join("books").join(".catalog-revision"))
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_eq!(revision, 2);
-    assert!(matches!(
-        hint,
-        BookRecordAdoptionHint::NotFound { revision: 2 }
-    ));
 }
 
 #[test]

@@ -1,33 +1,32 @@
-//! Cross-process transactions for the split book-record files.
+//! Cross-process transactions for book records and the app state.
 //!
 //! A `BookRecord` contains several independently owned domains: automatic
 //! reading position, manual page bookmarks, and the upscaler probe. Writers
-//! must therefore re-read the latest file while holding the sidecar lock and
-//! change only the domain they own. Serializing a cached whole record would
+//! must therefore re-read the latest record inside their write transaction
+//! and change only the domain they own. Writing a cached whole record would
 //! silently erase another app instance's newer fields.
 
-use super::book_files;
-use super::open_prepare::{
-    book_record_path_scope_changed, read_book_redirect, run_book_catalog_mutation_locked,
-    with_stable_book_catalog,
-};
+use super::open_prepare::book_record_path_scope_changed;
+use super::storage::{records, TxError};
 use super::tolerant::parse_persisted_state;
 use super::{BookRecord, FitMode, PersistedState, ReadingDirection, ReadingPosition, StateStore};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 use suisuiview_foundation::perf_trace::{self, PerfField};
 
-const LOCK_WAIT_LIMIT: Duration = Duration::from_millis(25);
-const LOCK_RETRY_DELAY: Duration = Duration::from_millis(1);
-
+/// A whole-file lock, released on drop or when the process ends. The
+/// database has its own locking; this one serializes creating it.
 pub(super) struct ExclusiveFileLock(File);
 
 impl ExclusiveFileLock {
-    pub(super) fn acquire(path: &Path) -> io::Result<Self> {
-        if let Some(parent) = path.parent() {
+    pub(super) fn acquire_waiting(path: &Path, limit: Duration) -> io::Result<Self> {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
             fs::create_dir_all(parent)?;
         }
         let file = OpenOptions::new()
@@ -40,13 +39,13 @@ impl ExclusiveFileLock {
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(Self(file)),
-                Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT_LIMIT => {
-                    thread::sleep(LOCK_RETRY_DELAY);
+                Err(TryLockError::WouldBlock) if started.elapsed() < limit => {
+                    thread::sleep(Duration::from_millis(10));
                 }
                 Err(TryLockError::WouldBlock) => {
                     return Err(io::Error::new(
                         io::ErrorKind::WouldBlock,
-                        "state file is busy in another app instance",
+                        "saved data is being prepared by another app instance",
                     ));
                 }
                 Err(TryLockError::Error(error)) => return Err(error),
@@ -61,24 +60,44 @@ impl Drop for ExclusiveFileLock {
     }
 }
 
+/// Write `record` over `latest` (both read in this transaction) and move the
+/// catalog revision when the record's set of stored paths changed.
+pub(super) fn write_record_locked(
+    tx: &rusqlite::Transaction<'_>,
+    record: &BookRecord,
+    latest: Option<&BookRecord>,
+) -> Result<(), TxError> {
+    records::write_record(tx, record, latest)?;
+    if book_record_path_scope_changed(latest, Some(record)) {
+        records::bump_catalog_revision(tx)?;
+    }
+    Ok(())
+}
+
 impl StateStore {
     pub(super) fn mutate_state_file<R>(
         &self,
         mutate: impl FnOnce(&mut PersistedState) -> (R, bool),
     ) -> io::Result<R> {
         let started = Instant::now();
-        let result = (|| {
-            let _lock = ExclusiveFileLock::acquire(&state_lock_path(&self.path))?;
-            let mut latest = read_state_fresh(&self.path)?.unwrap_or_default();
+        let result = self.db.write(|tx| {
+            let mut latest = match records::read_app_state(tx)? {
+                Some(text) => parse_persisted_state(&text).map_err(|error| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("invalid app state: {error}"),
+                    )
+                })?,
+                None => PersistedState::default(),
+            };
             latest.settings.normalize_product_choices();
             let (value, changed) = mutate(&mut latest);
             if changed {
                 latest.version = 4;
-                let text = serde_json::to_string_pretty(&latest)?;
-                book_files::write_atomic(&self.path, &text)?;
+                records::write_app_state(tx, &serde_json::to_string(&latest)?)?;
             }
             Ok(value)
-        })();
+        });
         perf_trace::record_duration_if_at_least(
             "state_save",
             started.elapsed(),
@@ -91,68 +110,31 @@ impl StateStore {
     /// Persist an automatic-reading-position snapshot without replacing manual
     /// bookmarks or the upscaler probe written by another app instance.
     pub(super) fn persist_reading_record(&mut self, update: &BookRecord) -> io::Result<()> {
-        let books_dir = self.books_dir.clone();
-        with_stable_book_catalog(&books_dir, |revision| {
-            if read_book_redirect(&books_dir, &update.book_id)?.is_some() {
+        let merged = self.db.write(|tx| {
+            if records::read_redirect(tx, &update.book_id)?.is_some() {
                 // Another instance migrated this identity while this process still
                 // had an automatic resume write buffered. Dropping the stale write
-                // is safer than recreating the retired record or applying an index
-                // from an obsolete source snapshot to the replacement identity.
-                self.books.borrow_mut().records.remove(&update.book_id);
-                return Ok(());
+                // is safer than recreating the retired record.
+                return Ok(None);
             }
-            let path = book_record_path(&books_dir, &update.book_id);
-            let latest = read_book_record_fresh(&path, &update.book_id)?;
+            let latest = records::read_record(tx, &update.book_id)?;
             let merged = merge_reading_record(latest.clone(), update);
-            let write = || write_book_record_atomic(&path, &merged);
-            let path_changed = book_record_path_scope_changed(latest.as_ref(), Some(&merged));
-            if path_changed {
-                run_book_catalog_mutation_locked(&books_dir, revision, write)?;
-                self.shared_index.record_path_scope_mutation_locked(
-                    &books_dir,
-                    revision,
-                    revision.saturating_add(2),
-                    &merged.book_id,
-                    Some(&merged),
-                    None,
-                );
-            } else {
-                write()?;
+            write_record_locked(tx, &merged, latest.as_ref())?;
+            Ok(Some(merged))
+        })?;
+        let mut books = self.books.borrow_mut();
+        match merged {
+            Some(merged) => {
+                books.records.insert(merged.book_id.clone(), merged);
             }
-            if super::book_index::bookmarks_changed(latest.as_ref(), Some(&merged)) {
-                self.shared_index.record_bookmark_mutation_locked(
-                    &books_dir,
-                    &merged.book_id,
-                    Some(&merged),
-                    None,
-                );
+            None => {
+                books.records.remove(&update.book_id);
             }
-            let recent_relevant = merged
-                .known_paths
-                .last()
-                .is_some_and(|known| !known.is_empty())
-                || latest.as_ref().is_some_and(|prev| {
-                    prev.known_paths
-                        .last()
-                        .is_some_and(|known| !known.is_empty())
-                });
-            if recent_relevant {
-                self.shared_index.record_recent_mutation_locked(
-                    &books_dir,
-                    &merged.book_id,
-                    Some(&merged),
-                    None,
-                );
-            }
-            self.books
-                .borrow_mut()
-                .records
-                .insert(merged.book_id.clone(), merged);
-            Ok(())
-        })
+        }
+        Ok(())
     }
 
-    /// Mutate a non-reading-position domain against the newest on-disk record.
+    /// Mutate a non-reading-position domain against the newest stored record.
     /// If an automatic position is buffered for this book, fold it in first so
     /// the one transaction can safely persist both independent updates.
     pub(super) fn mutate_book_record<R>(
@@ -160,80 +142,47 @@ impl StateStore {
         book_id: &str,
         mutate: impl FnOnce(&mut BookRecord) -> (R, bool),
     ) -> io::Result<Option<R>> {
-        let books_dir = self.books_dir.clone();
-        with_stable_book_catalog(&books_dir, |revision| {
-            if read_book_redirect(&books_dir, book_id)?.is_some() {
+        let pending = self.pending_books.get(book_id).cloned();
+        let pending_was_merged = pending.is_some();
+        let outcome = self.db.write(|tx| {
+            if records::read_redirect(tx, book_id)?.is_some() {
                 // Manual actions from a stale window must not resurrect the old id.
                 // Returning None surfaces the existing "record no longer exists"
                 // result to actions that require a record.
-                self.books.borrow_mut().records.remove(book_id);
-                return Ok(None);
+                return Ok(Err(true));
             }
-            let path = book_record_path(&books_dir, book_id);
-            let latest = read_book_record_fresh(&path, book_id)?;
-            let latest_for_scope = latest.clone();
-            let pending = self.pending_books.get(book_id).cloned();
-            let pending_was_merged = pending.is_some();
+            let latest = records::read_record(tx, book_id)?;
             let record = match pending {
-                Some(pending) => Some(merge_reading_record(latest, &pending)),
-                None => latest,
+                Some(pending) => Some(merge_reading_record(latest.clone(), &pending)),
+                None => latest.clone(),
             };
             let Some(mut record) = record else {
-                return Ok(None);
+                return Ok(Err(false));
             };
             let (result, changed) = mutate(&mut record);
             if changed || pending_was_merged {
-                let write = || write_book_record_atomic(&path, &record);
-                let path_changed =
-                    book_record_path_scope_changed(latest_for_scope.as_ref(), Some(&record));
-                if path_changed {
-                    run_book_catalog_mutation_locked(&books_dir, revision, write)?;
-                    self.shared_index.record_path_scope_mutation_locked(
-                        &books_dir,
-                        revision,
-                        revision.saturating_add(2),
-                        &record.book_id,
-                        Some(&record),
-                        None,
-                    );
-                } else {
-                    write()?;
-                }
-                if super::book_index::bookmarks_changed(latest_for_scope.as_ref(), Some(&record)) {
-                    self.shared_index.record_bookmark_mutation_locked(
-                        &books_dir,
-                        &record.book_id,
-                        Some(&record),
-                        None,
-                    );
-                }
-                let recent_relevant = record
-                    .known_paths
-                    .last()
-                    .is_some_and(|known| !known.is_empty())
-                    || latest_for_scope.as_ref().is_some_and(|prev| {
-                        prev.known_paths
-                            .last()
-                            .is_some_and(|known| !known.is_empty())
-                    });
-                if recent_relevant {
-                    self.shared_index.record_recent_mutation_locked(
-                        &books_dir,
-                        &record.book_id,
-                        Some(&record),
-                        None,
-                    );
-                }
+                write_record_locked(tx, &record, latest.as_ref())?;
             }
-            self.books
-                .borrow_mut()
-                .records
-                .insert(record.book_id.clone(), record);
-            if pending_was_merged {
-                self.pending_books.remove(book_id);
+            Ok(Ok((result, record)))
+        })?;
+        match outcome {
+            Ok((result, record)) => {
+                self.books
+                    .borrow_mut()
+                    .records
+                    .insert(record.book_id.clone(), record);
+                if pending_was_merged {
+                    self.pending_books.remove(book_id);
+                }
+                Ok(Some(result))
             }
-            Ok(Some(result))
-        })
+            Err(redirected) => {
+                if redirected {
+                    self.books.borrow_mut().records.remove(book_id);
+                }
+                Ok(None)
+            }
+        }
     }
 
     pub(super) fn ensure_book_record_shell_transaction(
@@ -242,76 +191,35 @@ impl StateStore {
         title: &str,
         total_pages: usize,
     ) -> io::Result<()> {
-        let books_dir = self.books_dir.clone();
-        with_stable_book_catalog(&books_dir, |revision| {
-            if read_book_redirect(&books_dir, book_id)?.is_some() {
+        let pending = self.pending_books.get(book_id).cloned();
+        let record = self.db.write(|tx| {
+            if records::read_redirect(tx, book_id)?.is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
                     "book record identity was retired",
-                ));
+                )
+                .into());
             }
-            let path = book_record_path(&books_dir, book_id);
-            let latest = read_book_record_fresh(&path, book_id)?;
-            let latest_for_scope = latest.clone();
-            let pending = self.pending_books.get(book_id);
+            let latest = records::read_record(tx, book_id)?;
             let should_write = pending.is_some() || latest.is_none();
-            let record = match pending {
-                Some(pending) => merge_reading_record(latest, pending),
-                None => match latest {
+            let record = match &pending {
+                Some(pending) => merge_reading_record(latest.clone(), pending),
+                None => match latest.clone() {
                     Some(record) => record,
                     None => manual_record_shell(book_id, title, total_pages),
                 },
             };
             if should_write {
-                let write = || write_book_record_atomic(&path, &record);
-                let path_changed =
-                    book_record_path_scope_changed(latest_for_scope.as_ref(), Some(&record));
-                if path_changed {
-                    run_book_catalog_mutation_locked(&books_dir, revision, write)?;
-                    self.shared_index.record_path_scope_mutation_locked(
-                        &books_dir,
-                        revision,
-                        revision.saturating_add(2),
-                        &record.book_id,
-                        Some(&record),
-                        None,
-                    );
-                } else {
-                    write()?;
-                }
-                if super::book_index::bookmarks_changed(latest_for_scope.as_ref(), Some(&record)) {
-                    self.shared_index.record_bookmark_mutation_locked(
-                        &books_dir,
-                        &record.book_id,
-                        Some(&record),
-                        None,
-                    );
-                }
-                let recent_relevant = record
-                    .known_paths
-                    .last()
-                    .is_some_and(|known| !known.is_empty())
-                    || latest_for_scope.as_ref().is_some_and(|prev| {
-                        prev.known_paths
-                            .last()
-                            .is_some_and(|known| !known.is_empty())
-                    });
-                if recent_relevant {
-                    self.shared_index.record_recent_mutation_locked(
-                        &books_dir,
-                        &record.book_id,
-                        Some(&record),
-                        None,
-                    );
-                }
+                write_record_locked(tx, &record, latest.as_ref())?;
             }
-            self.books
-                .borrow_mut()
-                .records
-                .insert(book_id.to_owned(), record);
-            self.pending_books.remove(book_id);
-            Ok(())
-        })
+            Ok(record)
+        })?;
+        self.books
+            .borrow_mut()
+            .records
+            .insert(book_id.to_owned(), record);
+        self.pending_books.remove(book_id);
+        Ok(())
     }
 }
 
@@ -406,78 +314,10 @@ fn apply_global_reading_record(record: &mut BookRecord, update: &BookRecord) {
     record.smart_spread_phase = update.smart_spread_phase;
 }
 
-pub(super) fn read_book_record_fresh(
-    path: &Path,
-    expected_book_id: &str,
-) -> io::Result<Option<BookRecord>> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let record: BookRecord = serde_json::from_str(&text).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("invalid book record JSON: {error}"),
-        )
-    })?;
-    if record.book_id != expected_book_id {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "book record identity does not match its file name",
-        ));
-    }
-    Ok(Some(record))
-}
-
-pub(super) fn books_lock_path(books_dir: &Path) -> PathBuf {
-    books_dir.join(".write.lock")
-}
-
-fn state_lock_path(state_path: &Path) -> PathBuf {
-    let file_name = state_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("state.json");
-    state_path.with_file_name(format!("{file_name}.write.lock"))
-}
-
-pub(super) fn book_record_path(books_dir: &Path, book_id: &str) -> PathBuf {
-    let portable_id: String = book_id
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    books_dir.join(format!("{portable_id}.json"))
-}
-
-pub(super) fn write_book_record_atomic(path: &Path, record: &BookRecord) -> io::Result<()> {
-    let text = serde_json::to_string_pretty(record)?;
-    super::book_files::write_atomic(path, &text)
-}
-
-fn read_state_fresh(path: &Path) -> io::Result<Option<PersistedState>> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    parse_persisted_state(&text).map(Some).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("invalid state JSON: {error}"),
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{merge_reading_record, state_lock_path};
+    use super::merge_reading_record;
+    use crate::state::storage::records;
     use crate::state::{
         AppSettings, BookRecord, FastStartFailureNotice, FitMode, PageBookmark, PersistedState,
         ReadingDirection, ReadingPosition, RendererMode, StateStore, WindowPlacement,
@@ -604,6 +444,7 @@ mod tests {
             ..PersistedState::default()
         };
         fs::create_dir_all(&base).unwrap();
+        // A 1.0 state.json carries the notice into the new database.
         fs::write(
             base.join("state.json"),
             serde_json::to_string_pretty(&state).unwrap(),
@@ -613,8 +454,7 @@ mod tests {
 
         store.update_top_bar_pinned(false).unwrap();
 
-        let persisted: PersistedState =
-            serde_json::from_str(&fs::read_to_string(base.join("state.json")).unwrap()).unwrap();
+        let persisted = stored_state(&base);
         assert!(!persisted.settings.top_bar_pinned);
         assert_eq!(persisted.fast_start_failure.unwrap().stage, "existing");
     }
@@ -622,72 +462,55 @@ mod tests {
     #[test]
     fn corrupt_state_is_not_overwritten_by_a_settings_update() {
         let base = unique_base("state-corrupt");
-        fs::create_dir_all(&base).unwrap();
-        let state_path = base.join("state.json");
-        let original = b"{ corrupt state";
-        fs::write(&state_path, original).unwrap();
-        let mut store = store_at_with_state(&base, PersistedState::default());
+        let mut store = store_at(&base);
+        let original = "{ corrupt state";
+        write_raw_app_state(&base, original);
 
         let error = store
             .update_top_bar_pinned(false)
             .expect_err("malformed state must not be replaced");
 
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-        assert_eq!(fs::read(state_path).unwrap(), original);
+        assert_eq!(raw_app_state(&base), original);
     }
 
     #[test]
     fn settings_update_succeeds_over_a_value_from_another_build() {
         let base = unique_base("state-unknown-value");
-        fs::create_dir_all(&base).unwrap();
+        let mut store = store_at(&base);
         let mut settings = serde_json::to_value(AppSettings::default()).unwrap();
         settings["top_bar_wgpu_upscale_methods"] =
             serde_json::json!(["Auto", "RemovedInThisBuild"]);
         let text = serde_json::json!({ "version": 4, "settings": settings }).to_string();
-        fs::write(base.join("state.json"), text).unwrap();
-        let mut store = store_at_with_state(&base, PersistedState::default());
+        write_raw_app_state(&base, &text);
 
         store.update_top_bar_pinned(false).unwrap();
 
-        let persisted: PersistedState =
-            serde_json::from_str(&fs::read_to_string(base.join("state.json")).unwrap()).unwrap();
-        assert!(!persisted.settings.top_bar_pinned);
+        assert!(!stored_state(&base).settings.top_bar_pinned);
     }
 
     #[test]
     fn gpu_demotion_commits_renderer_and_notice_together_or_not_at_all() {
         let base = unique_base("state-gpu-demotion");
-        let mut initial = PersistedState::default();
-        initial.settings.renderer_mode = RendererMode::LowMemoryGlow;
-        fs::create_dir_all(&base).unwrap();
-        fs::write(
-            base.join("state.json"),
-            serde_json::to_string_pretty(&initial).unwrap(),
-        )
-        .unwrap();
         let mut store = store_at(&base);
         let mut settings = store.settings().clone();
         settings.renderer_mode = RendererMode::Wgpu;
         store.update_settings(settings).unwrap();
-        let before = fs::read(base.join("state.json")).unwrap();
-        let lock_path = state_lock_path(&base.join("state.json"));
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(lock_path)
+        let before = raw_app_state(&base);
+        // Another instance in the middle of a write holds the write lock.
+        let mut other = rusqlite::Connection::open(store.path()).unwrap();
+        let holding = other
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .unwrap();
-        lock.lock().unwrap();
 
         let error = store
             .record_fast_start_failure_and_disable_gpu(notice("wgpu_prewarm", false))
-            .expect_err("held state lock must reject the whole transaction");
+            .expect_err("a held write lock must reject the whole transaction");
         assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
-        assert_eq!(fs::read(base.join("state.json")).unwrap(), before);
+        holding.rollback().unwrap();
+        drop(other);
+        assert_eq!(raw_app_state(&base), before);
 
-        lock.unlock().unwrap();
-        drop(lock);
         store
             .record_fast_start_failure_and_disable_gpu(notice("wgpu_prewarm", false))
             .unwrap();
@@ -714,23 +537,25 @@ mod tests {
     }
 
     fn store_at(base: &Path) -> StateStore {
-        let state = fs::read_to_string(base.join("state.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        store_at_with_state(base, state)
+        StateStore::open_in(base)
     }
 
-    fn store_at_with_state(base: &Path, state: PersistedState) -> StateStore {
-        StateStore {
-            path: base.join("state.json"),
-            books_dir: base.join("books"),
-            state,
-            pending_books: BTreeMap::new(),
-            state_dirty: false,
-            books: Default::default(),
-            shared_index: Default::default(),
-        }
+    fn database_path(base: &Path) -> PathBuf {
+        base.join(suisuiview_source::profile::STATE_DATABASE_FILE)
+    }
+
+    fn raw_app_state(base: &Path) -> String {
+        let conn = rusqlite::Connection::open(database_path(base)).unwrap();
+        records::read_app_state(&conn).unwrap().unwrap()
+    }
+
+    fn write_raw_app_state(base: &Path, text: &str) {
+        let conn = rusqlite::Connection::open(database_path(base)).unwrap();
+        records::write_app_state(&conn, text).unwrap();
+    }
+
+    fn stored_state(base: &Path) -> PersistedState {
+        serde_json::from_str(&raw_app_state(base)).unwrap()
     }
 
     fn unique_base(label: &str) -> PathBuf {
@@ -740,7 +565,8 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join("suisuiview-tests").join(format!(
-            "{label}-{stamp}-{}",
+            "{label}-{stamp}-{}-{}",
+            std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ))
     }

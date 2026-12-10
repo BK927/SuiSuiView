@@ -7,8 +7,15 @@
 //! into place, so an interrupted import never leaves a half-filled profile,
 //! and the next start tries again if the target folder is still absent or empty.
 //! Thumbnails and diagnostics are not copied.
+//!
+//! A state database is copied byte for byte under a candidate name
+//! (`suisuiview.db.store-import`, with its `-wal`): SQLite is never run on the
+//! redirected AppData path, and a copy taken while the other edition was
+//! writing can be torn. The state layer checks the candidate before it becomes
+//! the profile's database, and imports the JSON files instead if it fails.
 
-use std::ffi::OsStr;
+use crate::profile::STATE_DATABASE_FILE;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -27,6 +34,13 @@ enum ImportOutcome {
     /// There is no earlier profile to copy.
     NothingToImport,
     Imported,
+}
+
+/// Copy `source` into a missing or empty `target` the way the Store edition's
+/// first start does. `true` when it copied; `false` when `target` already
+/// holds a profile or `source` has none.
+pub fn import_profile_into(source: &Path, target: &Path) -> io::Result<bool> {
+    import_profile(source, target).map(|outcome| outcome == ImportOutcome::Imported)
 }
 
 /// Runs before the first state load: only inside the package, and never with
@@ -74,7 +88,7 @@ fn import_profile(source: &Path, target: &Path) -> io::Result<ImportOutcome> {
     let staging = parent.join(format!("{STAGING_PREFIX}{}", std::process::id()));
     // Only a crashed earlier process with the same id can have left this.
     let _ = fs::remove_dir_all(&staging);
-    match copy_tree(source, &staging).and_then(|()| rename_into_place(&staging, target)) {
+    match copy_tree(source, &staging, true).and_then(|()| rename_into_place(&staging, target)) {
         Ok(outcome) => Ok(outcome),
         Err(error) => {
             let _ = fs::remove_dir_all(&staging);
@@ -91,7 +105,7 @@ fn import_profile(source: &Path, target: &Path) -> io::Result<ImportOutcome> {
 
 /// Copies directories and regular files. Links are skipped: the import copies
 /// the profile, not what it points to.
-fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
+fn copy_tree(source: &Path, destination: &Path, top_level: bool) -> io::Result<()> {
     fs::create_dir(destination)?;
     for entry in fs::read_dir(source)? {
         let entry = match entry {
@@ -100,7 +114,7 @@ fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
             Err(error) => return Err(error),
         };
         let name = entry.file_name();
-        if is_transient(&name) {
+        if is_transient(&name) || (top_level && is_transient_database_file(&name)) {
             continue;
         }
         let file_type = match entry.file_type() {
@@ -108,9 +122,13 @@ fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
-        let destination = destination.join(&name);
+        let destination = destination.join(if top_level {
+            database_candidate_name(&name)
+        } else {
+            name
+        });
         if file_type.is_dir() {
-            match copy_tree(&entry.path(), &destination) {
+            match copy_tree(&entry.path(), &destination, false) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     let _ = fs::remove_dir_all(&destination);
@@ -135,6 +153,27 @@ fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
 fn is_transient(name: &OsStr) -> bool {
     let name = name.to_string_lossy();
     name.ends_with(".tmp") || name.ends_with(".write.lock")
+}
+
+/// SQLite's shared-memory index and rollback journal are rebuilt from the
+/// database, and a half-built database belongs to a starting ZIP or MSI
+/// process.
+fn is_transient_database_file(name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    let Some(rest) = name.strip_prefix(STATE_DATABASE_FILE) else {
+        return false;
+    };
+    matches!(rest, "-shm" | "-journal") || rest.starts_with(".import-")
+}
+
+/// The copied database and its WAL keep their pairing under the candidate
+/// name, which the state layer checks before using.
+fn database_candidate_name(name: &OsStr) -> OsString {
+    match name.to_string_lossy().strip_prefix(STATE_DATABASE_FILE) {
+        Some("") => format!("{STATE_DATABASE_FILE}.store-import").into(),
+        Some("-wal") => format!("{STATE_DATABASE_FILE}.store-import-wal").into(),
+        _ => name.to_os_string(),
+    }
 }
 
 fn rename_into_place(staging: &Path, target: &Path) -> io::Result<ImportOutcome> {
@@ -339,6 +378,52 @@ mod tests {
         assert_eq!(
             fs::read_to_string(target.join("state.json")).unwrap(),
             "{\"settings\":{}}"
+        );
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn a_state_database_is_copied_as_a_candidate_without_its_transient_files() {
+        let root = test_root("database");
+        let source = root.join("Roaming").join("data");
+        write(&source.join("suisuiview.db"), "database");
+        write(&source.join("suisuiview.db-wal"), "wal");
+        write(&source.join("suisuiview.db-shm"), "shm");
+        write(&source.join("suisuiview.db-journal"), "journal");
+        write(&source.join("suisuiview.db.write.lock"), "");
+        write(&source.join("suisuiview.db.import-12"), "half");
+        write(&source.join("state.json"), "{\"settings\":{}}");
+        write(
+            &source.join("plugins").join("x").join("suisuiview.db"),
+            "plugin's own",
+        );
+        let target = root.join("LocalState").join("data");
+
+        assert_eq!(
+            import_profile(&source, &target).unwrap(),
+            ImportOutcome::Imported
+        );
+
+        assert_eq!(
+            file_names(&target),
+            [
+                "plugins",
+                "state.json",
+                "suisuiview.db.store-import",
+                "suisuiview.db.store-import-wal"
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("suisuiview.db.store-import")).unwrap(),
+            "database"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("plugins").join("x").join("suisuiview.db")).unwrap(),
+            "plugin's own"
+        );
+        assert_eq!(
+            fs::read_to_string(source.join("suisuiview.db")).unwrap(),
+            "database"
         );
         remove_test_root(&root);
     }
