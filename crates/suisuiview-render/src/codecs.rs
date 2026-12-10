@@ -4,3 +4,5 @@
 
 #[cfg(feature = "format-jxl")]
 pub(crate) mod jxl;
+#[cfg(feature = "format-svg")]
+pub(crate) mod svg;

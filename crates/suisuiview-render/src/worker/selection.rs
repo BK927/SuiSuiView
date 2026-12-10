@@ -28,7 +28,7 @@ pub(super) fn prepare_image_with_selected_decoder(
         DecoderFormat::Ico => prepare_ico_with_preference(bytes, target_long_edge, options),
         DecoderFormat::Avif => prepare_avif_with_preference(bytes, target_long_edge, options),
         DecoderFormat::Jxl => prepare_jxl(bytes, target_long_edge, options),
-        DecoderFormat::Svg => prepare_image_with_image_crate(bytes, target_long_edge, options),
+        DecoderFormat::Svg => prepare_svg(bytes, target_long_edge, options),
         DecoderFormat::Psd => prepare_psd_with_preference(bytes, target_long_edge, options),
         DecoderFormat::AiPdf => prepare_ai_with_preference(bytes, target_long_edge, options),
     }
@@ -475,6 +475,26 @@ fn prepare_jxl(
 ) -> Result<PreparedPage, PageError> {
     Err(PageError::Detail(
         "JPEG XL support is not enabled in this build".to_owned(),
+    ))
+}
+
+#[cfg(feature = "format-svg")]
+fn prepare_svg(
+    bytes: &[u8],
+    target_long_edge: u32,
+    options: DecodeOptions,
+) -> Result<PreparedPage, PageError> {
+    super::svg::prepare_svg(bytes, target_long_edge, options)
+}
+
+#[cfg(not(feature = "format-svg"))]
+fn prepare_svg(
+    _bytes: &[u8],
+    _target_long_edge: u32,
+    _options: DecodeOptions,
+) -> Result<PreparedPage, PageError> {
+    Err(PageError::Detail(
+        "SVG support is not enabled in this build".to_owned(),
     ))
 }
 

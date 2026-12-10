@@ -782,11 +782,28 @@ fn is_pdf_signature(bytes: &[u8]) -> bool {
     bytes.starts_with(b"%PDF-")
 }
 
+/// Prolog, comments and a DOCTYPE can come before `<svg`; SVGZ is probed
+/// through a bounded inflate of its start.
+const SVG_PROBE_BYTES: usize = 4096;
+
 fn is_svg_signature(bytes: &[u8]) -> bool {
-    let probe = &bytes[..bytes.len().min(512)];
-    let Ok(text) = std::str::from_utf8(probe) else {
-        return false;
+    if bytes.starts_with(&[0x1F, 0x8B]) {
+        use std::io::Read;
+        let mut prefix = Vec::with_capacity(SVG_PROBE_BYTES);
+        let mut inflated = flate2::read::GzDecoder::new(bytes).take(SVG_PROBE_BYTES as u64);
+        // A short or damaged stream still leaves what it inflated.
+        let _ = inflated.read_to_end(&mut prefix);
+        return is_svg_text(&prefix);
+    }
+    is_svg_text(bytes)
+}
+
+fn is_svg_text(bytes: &[u8]) -> bool {
+    let probe = &bytes[..bytes.len().min(SVG_PROBE_BYTES)];
+    // The probe may end inside a multi-byte character.
+    let text = match std::str::from_utf8(probe) {
+        Ok(text) => text,
+        Err(error) => std::str::from_utf8(&probe[..error.valid_up_to()]).unwrap_or_default(),
     };
-    let text = text.trim_start_matches('\u{feff}').trim_start();
-    text.starts_with("<svg") || text.contains("<svg")
+    text.contains("<svg")
 }

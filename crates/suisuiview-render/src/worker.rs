@@ -33,6 +33,8 @@ mod scheduler;
 mod selection;
 mod session;
 mod source_bytes;
+#[cfg(feature = "format-svg")]
+mod svg;
 #[cfg(feature = "native-webp")]
 mod webp;
 

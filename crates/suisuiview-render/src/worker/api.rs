@@ -121,6 +121,7 @@ pub enum DecodeBackend {
     IcoFastPath,
     LibAvifDav1d,
     JxlOxide,
+    Resvg,
     ZunePsd,
     PdfiumAi,
 }
@@ -156,6 +157,7 @@ impl DecodeBackend {
             Self::IcoFastPath => "ICO fast path",
             Self::LibAvifDav1d => "libavif dav1d",
             Self::JxlOxide => "jxl-oxide",
+            Self::Resvg => "resvg",
             Self::ZunePsd => "zune PSD",
             Self::PdfiumAi => "pdfium AI",
         }
@@ -180,6 +182,7 @@ impl DecodeBackend {
             Self::IcoFastPath => "ico-fast",
             Self::LibAvifDav1d => "libavif-dav1d",
             Self::JxlOxide => "jxl-oxide",
+            Self::Resvg => "resvg",
             Self::ZunePsd => "zune-psd",
             Self::PdfiumAi => "pdfium-ai",
         }

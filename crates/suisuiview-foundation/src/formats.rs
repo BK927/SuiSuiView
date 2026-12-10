@@ -152,8 +152,8 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
         name: "SVG",
         extensions: &["svg", "svgz"],
         policy: FormatPolicy::ExperimentalBuiltIn,
-        current_decode: false,
-        note: "secure static resvg/usvg candidate; scripts and external resources are blocked",
+        current_decode: cfg!(feature = "format-svg"),
+        note: "static resvg/usvg rendering at display size (format-svg); no scripts, animation or external resources",
     },
     FormatDescriptor {
         name: "HEIC / HEIF",
@@ -411,7 +411,14 @@ mod tests {
             is_image_page_name("photo.jxl"),
             cfg!(feature = "format-jxl")
         );
-        assert!(!is_image_page_name("unsafe.svg"));
+        assert_eq!(
+            is_image_page_name("drawing.svg"),
+            cfg!(feature = "format-svg")
+        );
+        assert_eq!(
+            is_image_page_name("drawing.svgz"),
+            cfg!(feature = "format-svg")
+        );
         assert!(!is_image_page_name("book.cbr"));
         assert!(!is_image_page_name("unsafe.bpg"));
     }
