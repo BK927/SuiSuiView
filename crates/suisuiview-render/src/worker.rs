@@ -20,6 +20,8 @@ mod delivery;
 mod gif;
 mod image_crate;
 mod jpeg;
+#[cfg(feature = "format-jxl")]
+mod jxl;
 mod metadata;
 mod png;
 mod prepare;

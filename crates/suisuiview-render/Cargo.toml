@@ -6,6 +6,7 @@ publish = false
 
 # Enabled through the root package's features of the same names.
 [features]
+format-jxl = ["dep:jxl-oxide", "suisuiview-foundation/format-jxl"]
 native-webp = ["dep:libwebp-sys", "suisuiview-foundation/native-webp"]
 native-avif = ["suisuiview-foundation/native-avif"]
 native-ai = ["dep:pdfium-render", "suisuiview-foundation/native-ai", "suisuiview-source/native-ai"]
@@ -20,6 +21,7 @@ fast_image_resize.workspace = true
 gif.workspace = true
 image.workspace = true
 jpeg-decoder.workspace = true
+jxl-oxide = { workspace = true, optional = true }
 kamadak-exif.workspace = true
 lcms2.workspace = true
 libwebp-sys = { workspace = true, optional = true }

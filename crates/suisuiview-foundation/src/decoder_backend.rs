@@ -32,6 +32,7 @@ pub enum DecoderFormat {
     Bmp,
     Ico,
     Avif,
+    Jxl,
     Svg,
     Psd,
     AiPdf,
@@ -44,7 +45,9 @@ pub struct DecodedRgba {
 }
 
 impl DecodedRgba {
-    fn new(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self, String> {
+    /// Checks the dimensions against the backend limits and the buffer
+    /// length against them.
+    pub fn new(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self, String> {
         ensure_backend_rgba_budget(width, height, "decoded RGBA output")?;
         checked_rgba_len(width, height)
             .and_then(|expected| expect_len(pixels.len(), expected, "RGBA"))?;
@@ -62,6 +65,9 @@ pub fn detect_format(bytes: &[u8]) -> Option<DecoderFormat> {
     }
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some(DecoderFormat::Png);
+    }
+    if is_jxl_signature(bytes) {
+        return Some(DecoderFormat::Jxl);
     }
     if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
         return Some(DecoderFormat::Webp);
@@ -326,7 +332,7 @@ fn rgba_from_colorspace(
     }
 }
 
-fn rgba_from_rgb(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgba, String> {
+pub fn rgba_from_rgb(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgba, String> {
     let pixel_count = checked_pixel_count(width, height)?;
     expect_len(pixels.len(), pixel_count * 3, "RGB")?;
     let mut rgba = Vec::with_capacity(checked_rgba_len(width, height)?);
@@ -356,7 +362,7 @@ fn rgba_from_bgra(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgb
     DecodedRgba::new(width, height, rgba)
 }
 
-fn rgba_from_luma(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgba, String> {
+pub fn rgba_from_luma(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgba, String> {
     let pixel_count = checked_pixel_count(width, height)?;
     expect_len(pixels.len(), pixel_count, "luma")?;
     let mut rgba = Vec::with_capacity(checked_rgba_len(width, height)?);
@@ -366,7 +372,11 @@ fn rgba_from_luma(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgb
     DecodedRgba::new(width, height, rgba)
 }
 
-fn rgba_from_luma_alpha(pixels: Vec<u8>, width: u32, height: u32) -> Result<DecodedRgba, String> {
+pub fn rgba_from_luma_alpha(
+    pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> Result<DecodedRgba, String> {
     let pixel_count = checked_pixel_count(width, height)?;
     expect_len(pixels.len(), pixel_count * 2, "luma-alpha")?;
     let mut rgba = Vec::with_capacity(checked_rgba_len(width, height)?);
@@ -671,7 +681,7 @@ fn dimensions_to_u32(dimensions: Option<(usize, usize)>) -> Result<(u32, u32), S
     Ok((width, height))
 }
 
-fn checked_pixel_count(width: u32, height: u32) -> Result<usize, String> {
+pub fn checked_pixel_count(width: u32, height: u32) -> Result<usize, String> {
     let width = usize::try_from(width).map_err(|_| "width exceeds platform limits".to_owned())?;
     let height =
         usize::try_from(height).map_err(|_| "height exceeds platform limits".to_owned())?;
@@ -691,7 +701,7 @@ fn checked_rgba_len(width: u32, height: u32) -> Result<usize, String> {
         .ok_or_else(|| "RGBA buffer length overflows memory limits".to_owned())
 }
 
-fn ensure_backend_rgba_budget(width: u32, height: u32, label: &str) -> Result<(), String> {
+pub fn ensure_backend_rgba_budget(width: u32, height: u32, label: &str) -> Result<(), String> {
     let bytes = checked_rgba_len(width, height)?;
     ensure_backend_buffer_budget(bytes, label)
 }
@@ -706,7 +716,7 @@ fn ensure_backend_buffer_budget(bytes: usize, label: &str) -> Result<(), String>
     Ok(())
 }
 
-fn expect_len(actual: usize, expected: usize, label: &str) -> Result<(), String> {
+pub fn expect_len(actual: usize, expected: usize, label: &str) -> Result<(), String> {
     if actual == expected {
         Ok(())
     } else {
@@ -758,6 +768,14 @@ fn is_avif_signature(bytes: &[u8]) -> bool {
     brands
         .chunks(4)
         .any(|brand| matches!(brand, b"avif" | b"avis"))
+}
+
+/// A bare codestream or the ISO BMFF container.
+fn is_jxl_signature(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0x0A])
+        || bytes.starts_with(&[
+            0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A,
+        ])
 }
 
 fn is_pdf_signature(bytes: &[u8]) -> bool {

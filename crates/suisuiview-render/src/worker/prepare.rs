@@ -197,11 +197,18 @@ fn prepare_image_without_metadata(
 }
 
 fn requires_specialized_decoder(format: Option<DecoderFormat>) -> bool {
-    matches!(format, Some(DecoderFormat::Psd | DecoderFormat::AiPdf))
+    matches!(
+        format,
+        Some(DecoderFormat::Jxl | DecoderFormat::Psd | DecoderFormat::AiPdf)
+    )
 }
 
+/// Formats whose decoder applies its own color and orientation metadata.
 fn skips_image_metadata_probe(format: Option<DecoderFormat>) -> bool {
-    matches!(format, Some(DecoderFormat::Psd | DecoderFormat::AiPdf))
+    matches!(
+        format,
+        Some(DecoderFormat::Jxl | DecoderFormat::Psd | DecoderFormat::AiPdf)
+    )
 }
 
 pub(in crate::worker) fn reject_oversized_original(

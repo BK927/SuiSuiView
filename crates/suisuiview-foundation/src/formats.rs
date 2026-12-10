@@ -145,9 +145,8 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
         name: "JPEG XL",
         extensions: &["jxl"],
         policy: FormatPolicy::ExperimentalBuiltIn,
-        current_decode: false,
-        note:
-            "jxl-oxide/libjxl candidate; benchmark and native audit required before default support",
+        current_decode: cfg!(feature = "format-jxl"),
+        note: "pure-Rust jxl-oxide decode (format-jxl); first frame of animations, HDR tone-mapped to SDR",
     },
     FormatDescriptor {
         name: "SVG",
@@ -408,7 +407,10 @@ mod tests {
             cfg!(feature = "native-ai")
         );
         assert!(!is_image_page_name("document.pdf"));
-        assert!(!is_image_page_name("candidate.jxl"));
+        assert_eq!(
+            is_image_page_name("photo.jxl"),
+            cfg!(feature = "format-jxl")
+        );
         assert!(!is_image_page_name("unsafe.svg"));
         assert!(!is_image_page_name("book.cbr"));
         assert!(!is_image_page_name("unsafe.bpg"));

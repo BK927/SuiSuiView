@@ -11,10 +11,12 @@ default-run = "suisuiview"
 # The windowless core lives in the layered crates under `crates/`; each
 # feature below is forwarded to the crates that test it.
 [features]
-default = ["native-webp", "format-7z"]
+default = ["native-webp", "format-7z", "format-jxl"]
 dev-bench = ["dep:suisuiview-bench"]
 # Read-only 7Z/CB7 books (sevenz-rust2, decode-only).
 format-7z = ["suisuiview-foundation/format-7z", "suisuiview-source/format-7z"]
+# JPEG XL pages (jxl-oxide, pure Rust; color conversion reuses Little CMS).
+format-jxl = ["suisuiview-foundation/format-jxl", "suisuiview-render/format-jxl"]
 native-webp = ["dep:webp", "suisuiview-foundation/native-webp", "suisuiview-render/native-webp"]
 native-avif = ["suisuiview-foundation/native-avif", "suisuiview-render/native-avif"]
 native-ai = ["suisuiview-foundation/native-ai", "suisuiview-source/native-ai", "suisuiview-render/native-ai"]
@@ -110,6 +112,7 @@ flate2 = { version = "1.1", default-features = false, features = ["rust_backend"
 # method stays off because it would switch flate2, and with it ZIP reading,
 # from miniz_oxide to zlib-rs.
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["bzip2", "ppmd", "zstd"] }
+jxl-oxide = { version = "0.12.6", features = ["lcms2"] }
 zune-core = "0.5"
 zune-jpeg = "0.5"
 zune-png = "0.5"

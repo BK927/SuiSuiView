@@ -8,6 +8,8 @@ publish = false
 [features]
 # Lists 7Z/CB7 among the built-in archive extensions.
 format-7z = []
+# Marks JPEG XL pages decodable (the decoder is in suisuiview-render).
+format-jxl = []
 native-webp = ["dep:webp"]
 native-avif = ["dep:libavif"]
 native-ai = ["dep:pdfium-render"]

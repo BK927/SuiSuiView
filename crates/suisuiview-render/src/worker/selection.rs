@@ -27,6 +27,7 @@ pub(super) fn prepare_image_with_selected_decoder(
         DecoderFormat::Bmp => prepare_bmp_with_preference(bytes, target_long_edge, options),
         DecoderFormat::Ico => prepare_ico_with_preference(bytes, target_long_edge, options),
         DecoderFormat::Avif => prepare_avif_with_preference(bytes, target_long_edge, options),
+        DecoderFormat::Jxl => prepare_jxl(bytes, target_long_edge, options),
         DecoderFormat::Svg => prepare_image_with_image_crate(bytes, target_long_edge, options),
         DecoderFormat::Psd => prepare_psd_with_preference(bytes, target_long_edge, options),
         DecoderFormat::AiPdf => prepare_ai_with_preference(bytes, target_long_edge, options),
@@ -457,6 +458,26 @@ fn prepare_required_direct(
     prepare_decoded_rgba(decoded, target_long_edge, options, backend, bytes.len())
 }
 
+#[cfg(feature = "format-jxl")]
+fn prepare_jxl(
+    bytes: &[u8],
+    target_long_edge: u32,
+    options: DecodeOptions,
+) -> Result<PreparedPage, PageError> {
+    super::jxl::prepare_jxl(bytes, target_long_edge, options)
+}
+
+#[cfg(not(feature = "format-jxl"))]
+fn prepare_jxl(
+    _bytes: &[u8],
+    _target_long_edge: u32,
+    _options: DecodeOptions,
+) -> Result<PreparedPage, PageError> {
+    Err(PageError::Detail(
+        "JPEG XL support is not enabled in this build".to_owned(),
+    ))
+}
+
 #[cfg(feature = "native-ai")]
 fn prepare_pdfium_ai_or_error(
     bytes: &[u8],
@@ -507,7 +528,7 @@ pub(super) fn prepare_unavailable_or_image_fallback(
     }
 }
 
-fn prepare_decoded_rgba(
+pub(super) fn prepare_decoded_rgba(
     decoded: DecodedRgba,
     target_long_edge: u32,
     options: DecodeOptions,
