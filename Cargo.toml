@@ -58,15 +58,16 @@ winresource = "0.1"
 
 [workspace]
 members = ["crates/*"]
-# Plain `cargo build`/`cargo test` at the root cover the app and every core
-# layer. The bench crate builds only with `--features dev-bench` or
-# `--workspace`.
+# Plain `cargo build`/`cargo test` at the root cover the app, every core
+# layer and the RAR worker that ships beside the app. The bench crate builds
+# only with `--features dev-bench` or `--workspace`.
 default-members = [
   ".",
   "crates/suisuiview-foundation",
   "crates/suisuiview-source",
   "crates/suisuiview-state",
   "crates/suisuiview-render",
+  "crates/suisuiview-archive-worker",
 ]
 
 # Dependencies of the core crates; the root package uses them from here too.
