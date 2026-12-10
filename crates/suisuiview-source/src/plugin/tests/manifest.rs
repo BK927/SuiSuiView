@@ -110,11 +110,25 @@ fn a_different_protocol_major_is_reported_separately() {
 
 #[test]
 fn license_restricted_formats_can_be_claimed() {
-    for extension in ["rar", "cbr", "heic", "bpg", "7z", "epub"] {
+    for extension in ["rar", "cbr", "heic", "bpg", "epub"] {
         let result = edited(|manifest| {
             manifest["contributes"]["sources"][0]["extensions"] = json!([extension]);
         });
         assert!(result.is_ok(), "{extension}: {result:?}");
+    }
+}
+
+#[test]
+fn seven_zip_is_claimable_only_without_the_built_in_reader() {
+    for extension in ["7z", "cb7"] {
+        let result = edited(|manifest| {
+            manifest["contributes"]["sources"][0]["extensions"] = json!([extension]);
+        });
+        assert_eq!(
+            result.is_ok(),
+            !cfg!(feature = "format-7z"),
+            "{extension}: {result:?}"
+        );
     }
 }
 

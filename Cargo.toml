@@ -11,8 +11,10 @@ default-run = "suisuiview"
 # The windowless core lives in the layered crates under `crates/`; each
 # feature below is forwarded to the crates that test it.
 [features]
-default = ["native-webp"]
+default = ["native-webp", "format-7z"]
 dev-bench = ["dep:suisuiview-bench"]
+# Read-only 7Z/CB7 books (sevenz-rust2, decode-only).
+format-7z = ["suisuiview-foundation/format-7z", "suisuiview-source/format-7z"]
 native-webp = ["dep:webp", "suisuiview-foundation/native-webp", "suisuiview-render/native-webp"]
 native-avif = ["suisuiview-foundation/native-avif", "suisuiview-render/native-avif"]
 native-ai = ["suisuiview-foundation/native-ai", "suisuiview-source/native-ai", "suisuiview-render/native-ai"]
@@ -104,6 +106,10 @@ windows-sys = "0.60"
 # particular, do not enable zip's additional PPMd or legacy methods by default.
 zip = { version = "=9.1.0", default-features = false, features = ["aes-crypto", "bzip2", "deflate64", "deflate-flate2", "deflate-zopfli", "lzma", "time", "zstd", "xz"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+# Decode-only: `compress` stays off outside test builds, and the Deflate
+# method stays off because it would switch flate2, and with it ZIP reading,
+# from miniz_oxide to zlib-rs.
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["bzip2", "ppmd", "zstd"] }
 zune-core = "0.5"
 zune-jpeg = "0.5"
 zune-png = "0.5"

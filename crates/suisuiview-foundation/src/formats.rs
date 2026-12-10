@@ -212,15 +212,23 @@ pub const OPENABLE_FILE_EXTENSIONS: &[&str] = &[
 
 /// Archive containers the core opens itself (`source.rs`). They are not in
 /// `FORMAT_DESCRIPTORS`, which describes page formats.
+#[cfg(feature = "format-7z")]
+pub const BUILT_IN_ARCHIVE_EXTENSIONS: &[&str] = &["zip", "cbz", "7z", "cb7"];
+#[cfg(not(feature = "format-7z"))]
 pub const BUILT_IN_ARCHIVE_EXTENSIONS: &[&str] = &["zip", "cbz"];
+
+pub fn is_built_in_archive_extension(extension: &str) -> bool {
+    let extension = extension.trim_start_matches('.');
+    BUILT_IN_ARCHIVE_EXTENSIONS
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(extension))
+}
 
 /// Whether the core handles this extension itself, which also means a plugin
 /// may not claim it (ADR 0006).
 pub fn is_built_in_extension(extension: &str) -> bool {
     let extension = extension.trim_start_matches('.');
-    BUILT_IN_ARCHIVE_EXTENSIONS
-        .iter()
-        .any(|candidate| candidate.eq_ignore_ascii_case(extension))
+    is_built_in_archive_extension(extension)
         || descriptor_for_extension(extension).is_some_and(|descriptor| {
             matches!(
                 descriptor.policy,

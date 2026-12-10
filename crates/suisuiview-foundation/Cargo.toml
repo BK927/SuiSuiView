@@ -6,6 +6,8 @@ publish = false
 
 # Enabled through the root package's features of the same names.
 [features]
+# Lists 7Z/CB7 among the built-in archive extensions.
+format-7z = []
 native-webp = ["dep:webp"]
 native-avif = ["dep:libavif"]
 native-ai = ["dep:pdfium-render"]
