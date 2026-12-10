@@ -75,7 +75,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             single_instance::InstanceClaim::hold(&ipc_key)
         } else {
             match single_instance::forward_or_claim(&ipc_key, startup_open_path.as_deref()) {
-                single_instance::Launch::Forwarded => return Ok(()),
+                single_instance::Launch::Forwarded => {
+                    // A launch that opens no window on purpose: say so in
+                    // the opt-in startup trace.
+                    #[cfg(target_os = "windows")]
+                    app::win32_host::trace::stage("forwarded", format_args!(""));
+                    return Ok(());
+                }
                 single_instance::Launch::Primary(claim) => claim,
             }
         };

@@ -140,8 +140,25 @@ fn set_status(ctx: &egui::Context, value: MonitorColorStatus) {
     }
 }
 
+/// Whether a paint reached the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaintOutcome {
+    /// The frame was presented. egui-wgpu's winit `Painter` does not report
+    /// dropped frames, so it always answers this.
+    Presented,
+    /// The surface had no texture to draw into, so nothing was presented.
+    /// `error` names wgpu's surface error; `recreated` says the surface was
+    /// reconfigured, so painting again at once may succeed.
+    Skipped {
+        error: &'static str,
+        recreated: bool,
+    },
+}
+
 /// The window painter the final output stage draws through: egui-wgpu's
-/// winit `Painter`, or the native host's surface.
+/// winit `Painter`, or the native host's surface. Either way the textures in
+/// `textures_delta.free` are freed, presented or not: egui sends each free
+/// only once.
 pub(crate) trait ColorPainter {
     fn render_state(&self) -> Option<egui_wgpu::RenderState>;
     fn paint_and_update_textures(
@@ -150,7 +167,7 @@ pub(crate) trait ColorPainter {
         clear_color: [f32; 4],
         clipped_primitives: &[egui::ClippedPrimitive],
         textures_delta: &egui::TexturesDelta,
-    );
+    ) -> PaintOutcome;
 }
 
 impl ColorPainter for Painter {
@@ -164,7 +181,7 @@ impl ColorPainter for Painter {
         clear_color: [f32; 4],
         clipped_primitives: &[egui::ClippedPrimitive],
         textures_delta: &egui::TexturesDelta,
-    ) {
+    ) -> PaintOutcome {
         Painter::paint_and_update_textures(
             self,
             egui::ViewportId::ROOT,
@@ -174,6 +191,25 @@ impl ColorPainter for Painter {
             textures_delta,
             Vec::new(),
         );
+        free_textures_after_paint(self, &textures_delta.free);
+        PaintOutcome::Presented
+    }
+}
+
+/// egui-wgpu 0.32's `Painter::paint_and_update_textures` returns before
+/// freeing `textures_delta.free` when the surface has no texture, and egui
+/// never sends those frees again. Freeing them after the call closes that
+/// leak; on a presented frame egui-wgpu has already freed them, and freeing
+/// an unknown id does nothing.
+pub(crate) fn free_textures_after_paint(painter: &Painter, free: &[egui::TextureId]) {
+    if free.is_empty() {
+        return;
+    }
+    if let Some(state) = painter.render_state() {
+        let mut renderer = state.renderer.write();
+        for id in free {
+            renderer.free_texture(id);
+        }
     }
 }
 
@@ -339,6 +375,8 @@ impl MonitorColor {
 
     /// Called only after `prepare` selected an FP16 frame. Textures and callback
     /// resources stay owned by the normal renderer so fallback never reuploads.
+    /// The output painter frees `delta.free` and reports whether the frame
+    /// was presented.
     pub(crate) fn paint(
         &mut self,
         painter: &mut impl ColorPainter,
@@ -346,7 +384,7 @@ impl MonitorColor {
         clear: [f32; 4],
         primitives: &mut [egui::ClippedPrimitive],
         delta: &egui::TexturesDelta,
-    ) {
+    ) -> PaintOutcome {
         let ready = self.ready.as_ref().unwrap();
         let lut = ready.lut.as_ref().unwrap();
         let state = painter.render_state().unwrap();
@@ -440,6 +478,6 @@ impl MonitorColor {
                 set: Vec::new(),
                 free: delta.free.clone(),
             },
-        );
+        )
     }
 }

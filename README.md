@@ -259,8 +259,11 @@ codec.
 RAR and CBR books (RAR 1.5-4.x and RAR 5) are read by
 `suisuiview-archive-worker.exe`, a separate program beside `suisuiview.exe`
 that uses libarchive. If a damaged archive crashes or stalls it, only the page
-being read fails and the book reads on with a fresh worker. SuiSuiView cannot
-create or change RAR archives and contains no UnRAR code. Not supported:
+being read fails and the book reads on with a fresh worker. The worker runs at
+Windows' Low integrity level: it can read your books but cannot change your
+files or registry settings, even if a crafted archive took it over. If Windows
+refuses to start it that way, the book does not open and says why. SuiSuiView
+cannot create or change RAR archives and contains no UnRAR code. Not supported:
 password-protected pages or archives, multi-volume (split) archives, solid
 RAR 4 archives, and RAR 5 archives that need a dictionary over 64 MB (RAR 7's
 large dictionaries); each reports why. A `.cbz` holding RAR or 7z data and a
