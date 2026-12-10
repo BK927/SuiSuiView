@@ -18,7 +18,7 @@ mod legacy_import;
 
 pub use legacy_import::import_unpackaged_profile;
 
-use crate::core::profile::ProfileDirs;
+use crate::profile::ProfileDirs;
 use directories::BaseDirs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

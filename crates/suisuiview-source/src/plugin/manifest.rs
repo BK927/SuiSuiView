@@ -303,7 +303,7 @@ impl PluginManifest {
                          without a dot, claimed once"
                     ));
                 }
-                if crate::core::formats::is_built_in_extension(extension) {
+                if suisuiview_foundation::formats::is_built_in_extension(extension) {
                     return invalid(format!(
                         "extension {extension:?} is handled by SuiSuiView itself"
                     ));

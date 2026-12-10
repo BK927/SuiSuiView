@@ -32,11 +32,10 @@ enum ImportOutcome {
 /// Runs before the first state load: only inside the package, and never with
 /// an isolated profile.
 pub fn import_unpackaged_profile() {
-    if !matches!(crate::core::profile::override_directory(), Ok(None)) {
+    if !matches!(crate::profile::override_directory(), Ok(None)) {
         return;
     }
-    let (Some(store), Some(unpackaged)) =
-        (super::store_dirs(), crate::core::profile::unpackaged_dirs())
+    let (Some(store), Some(unpackaged)) = (super::store_dirs(), crate::profile::unpackaged_dirs())
     else {
         return;
     };

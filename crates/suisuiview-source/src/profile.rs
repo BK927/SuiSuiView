@@ -28,7 +28,7 @@ pub fn dirs() -> Result<Option<ProfileDirs>, ProfileError> {
             data: directory.to_path_buf(),
             cache: directory.join("cache"),
         }),
-        None => crate::core::package::store_dirs().or_else(unpackaged_dirs),
+        None => crate::package::store_dirs().or_else(unpackaged_dirs),
     })
 }
 
@@ -65,7 +65,7 @@ pub fn override_directory() -> Result<Option<&'static Path>, ProfileError> {
             let Some(value) = std::env::var_os(PROFILE_DIR_ENV) else {
                 return Ok(None);
             };
-            let protected: Vec<PathBuf> = [unpackaged_dirs(), crate::core::package::store_dirs()]
+            let protected: Vec<PathBuf> = [unpackaged_dirs(), crate::package::store_dirs()]
                 .into_iter()
                 .flatten()
                 .flat_map(|dirs| [dirs.data, dirs.cache])

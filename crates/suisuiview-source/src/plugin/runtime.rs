@@ -10,13 +10,13 @@ use super::host::{HostConfig, PluginHost};
 use super::manifest::{LocalizedText, SourceContribution, SourceKind};
 use super::protocol::InitializeParams;
 use super::registry::{default_plugins_dir, InstalledPlugin, PluginRegistry};
-use crate::core::formats::descriptor_for_extension;
-use crate::core::i18n::{Language, ResolvedLanguage};
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use suisuiview_foundation::formats::descriptor_for_extension;
+use suisuiview_foundation::i18n::{Language, ResolvedLanguage};
 
 /// A catalog of an enabled plugin, as the catalog panel lists it.
 #[derive(Debug, Clone, PartialEq)]

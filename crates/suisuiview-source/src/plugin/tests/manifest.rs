@@ -1,4 +1,4 @@
-use crate::core::plugin::manifest::{
+use crate::plugin::manifest::{
     FilesystemAccess, LocalizedText, ManifestError, PluginManifest, SettingKind, SourceKind,
 };
 use serde_json::{json, Value};

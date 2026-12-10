@@ -1,7 +1,3 @@
-use crate::core::formats::{
-    descriptor_for_extension, is_image_page_name, unsupported_message_for_extension, FormatPolicy,
-};
-use crate::core::natural::cmp_natural;
 use blake3::Hasher;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -11,6 +7,10 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
+use suisuiview_foundation::formats::{
+    descriptor_for_extension, is_image_page_name, unsupported_message_for_extension, FormatPolicy,
+};
+use suisuiview_foundation::natural::cmp_natural;
 use zip::ZipArchive;
 
 mod page_identity;
@@ -246,7 +246,7 @@ pub enum SourceError {
     Unsupported(String),
     NoPages(PathBuf),
     InvalidPage { index: usize, page_count: usize },
-    Plugin(crate::core::plugin::host::PluginError),
+    Plugin(crate::plugin::host::PluginError),
 }
 
 impl fmt::Display for SourceError {
@@ -294,9 +294,10 @@ pub enum SourceKind {
 }
 
 pub fn classify_path(path: &Path) -> SourceKind {
-    let _stall_scope =
-        crate::core::stall_trace::scope(crate::core::stall_trace::Stage::ClassifyPath);
-    if crate::core::plugin::locator::is_virtual_book_path(path) {
+    let _stall_scope = suisuiview_foundation::stall_trace::scope(
+        suisuiview_foundation::stall_trace::Stage::ClassifyPath,
+    );
+    if crate::plugin::locator::is_virtual_book_path(path) {
         return SourceKind::PluginRemote;
     }
     if path.is_dir() {
@@ -318,7 +319,7 @@ pub fn classify_path(path: &Path) -> SourceKind {
     }
     // Plugins may claim only non-built-in extensions, so image-heavy folders
     // never reach this lookup.
-    if crate::core::plugin::runtime::current()
+    if crate::plugin::runtime::current()
         .is_some_and(|runtime| runtime.file_source_for_path(path).is_some())
     {
         return SourceKind::PluginFile;
@@ -348,7 +349,9 @@ fn open_source_with_intent(
     path: &Path,
     intent: plugin::OpenIntent,
 ) -> Result<(SharedSource, Option<usize>), SourceError> {
-    let _stall_scope = crate::core::stall_trace::scope(crate::core::stall_trace::Stage::OpenSource);
+    let _stall_scope = suisuiview_foundation::stall_trace::scope(
+        suisuiview_foundation::stall_trace::Stage::OpenSource,
+    );
     match classify_path(path) {
         SourceKind::Folder => {
             FolderSource::open(path).map(|source| (Arc::new(source) as SharedSource, None))
@@ -547,8 +550,9 @@ impl BookSource for FolderSource {
     }
 
     fn read_page(&self, index: usize) -> Result<Vec<u8>, SourceError> {
-        let _stall_scope =
-            crate::core::stall_trace::scope(crate::core::stall_trace::Stage::ReadPage);
+        let _stall_scope = suisuiview_foundation::stall_trace::scope(
+            suisuiview_foundation::stall_trace::Stage::ReadPage,
+        );
         let page = self.pages.get(index).ok_or(SourceError::InvalidPage {
             index,
             page_count: self.pages.len(),
@@ -729,8 +733,9 @@ impl BookSource for ZipCbzSource {
     }
 
     fn read_page(&self, index: usize) -> Result<Vec<u8>, SourceError> {
-        let _stall_scope =
-            crate::core::stall_trace::scope(crate::core::stall_trace::Stage::ReadPage);
+        let _stall_scope = suisuiview_foundation::stall_trace::scope(
+            suisuiview_foundation::stall_trace::Stage::ReadPage,
+        );
         let page = self.pages.get(index).ok_or(SourceError::InvalidPage {
             index,
             page_count: self.pages.len(),

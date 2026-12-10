@@ -22,7 +22,7 @@ pub const PLUGINS_DIR_NAME: &str = "plugins";
 /// Plugin processes run without the package identity, so in the Store edition
 /// they need the real path, which the package's profile folders already are.
 pub fn default_plugins_dir() -> Option<PathBuf> {
-    let dirs = crate::core::profile::dirs().ok()??;
+    let dirs = crate::profile::dirs().ok()??;
     Some(dirs.data.join(PLUGINS_DIR_NAME))
 }
 

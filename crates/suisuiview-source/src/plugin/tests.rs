@@ -1,5 +1,4 @@
-//! Plugin tests. `fake` and `catalog::fake_host` are crate-visible so app
-//! tests (the catalog window) can drive a fake plugin too.
+//! Plugin tests. The app's catalog tests also compile `fake` by path.
 
 mod book_source;
 pub(crate) mod catalog;
@@ -12,6 +11,8 @@ mod process;
 mod registry;
 mod runtime;
 
+// `fake` uses the plugin API through this name; see its module docs.
+use crate::plugin;
 use std::time::{Duration, Instant};
 
 /// Poll `condition` every few milliseconds until it holds or `timeout` passes.

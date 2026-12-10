@@ -1,13 +1,13 @@
 use super::temp_test_dir;
-use crate::core::i18n::Language;
-use crate::core::plugin::registry::PluginRegistry;
-use crate::core::plugin::runtime::{image_media_types, PluginRuntime};
-use crate::core::plugin::settings;
+use crate::plugin::registry::PluginRegistry;
+use crate::plugin::runtime::{image_media_types, PluginRuntime};
+use crate::plugin::settings;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use suisuiview_foundation::i18n::Language;
 
 fn install(root: &Path, manifest: Value) {
     let dir = root.join(manifest["id"].as_str().unwrap());

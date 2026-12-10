@@ -3,9 +3,9 @@
 
 #![cfg(windows)]
 
-use crate::core::plugin::host::{HostConfig, PluginError, PluginHost, PluginStatus};
-use crate::core::plugin::protocol::InitializeParams;
-use crate::core::plugin::transport::CommandLauncher;
+use crate::plugin::host::{HostConfig, PluginError, PluginHost, PluginStatus};
+use crate::plugin::protocol::InitializeParams;
+use crate::plugin::transport::CommandLauncher;
 use serde_json::Value;
 use std::time::Duration;
 

@@ -35,7 +35,7 @@ impl Default for HostConfig {
             handshake_timeout: Duration::from_secs(10),
             shutdown_grace: Duration::from_secs(2),
             max_in_flight: 8,
-            max_attachment_bytes: crate::core::source::MAX_SOURCE_PAGE_BYTES as usize,
+            max_attachment_bytes: crate::source::MAX_SOURCE_PAGE_BYTES as usize,
             restart_backoff: Duration::from_secs(1),
             max_restart_backoff: Duration::from_secs(30),
             max_failures: 3,

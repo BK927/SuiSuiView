@@ -1,8 +1,8 @@
 use super::fake::{serve, FakeIo, FakeLauncher, FakeStats};
-use crate::core::plugin::catalog::{self, CatalogItem, MAX_ITEMS_PER_PAGE};
-use crate::core::plugin::host::{HostConfig, PluginError, PluginHost};
-use crate::core::plugin::protocol::{method, InitializeParams, METHOD_NOT_FOUND};
-use crate::core::source::plugin::adjacent_locator;
+use crate::plugin::catalog::{self, CatalogItem, MAX_ITEMS_PER_PAGE};
+use crate::plugin::host::{HostConfig, PluginError, PluginHost};
+use crate::plugin::protocol::{method, InitializeParams, METHOD_NOT_FOUND};
+use crate::source::plugin::adjacent_locator;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;

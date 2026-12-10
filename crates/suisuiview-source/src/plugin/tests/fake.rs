@@ -1,12 +1,15 @@
 //! In-process fake plugin. Each launch runs a behavior on its own thread over
 //! real OS pipes, so the host's reader, writer and stderr threads see the same
 //! streams as with a child process.
+//!
+//! The app's catalog tests compile this file too (`#[path]`), so it reaches the
+//! plugin API through the including module's `plugin` import.
 
-use crate::core::plugin::protocol::{
+use super::plugin::protocol::{
     self, encode_frame, encode_json_frame, read_frame_body, read_frame_header,
     MAX_JSON_FRAME_BYTES, OCTET_STREAM,
 };
-use crate::core::plugin::transport::{LaunchedPlugin, Launcher, PluginProcess};
+use super::plugin::transport::{LaunchedPlugin, Launcher, PluginProcess};
 use serde_json::{json, Value};
 use std::io::{self, BufReader, PipeReader, PipeWriter, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};

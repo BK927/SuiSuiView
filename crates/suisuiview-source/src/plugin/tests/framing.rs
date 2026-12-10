@@ -1,8 +1,8 @@
-use crate::core::plugin::protocol::{
+use crate::plugin::protocol::{
     encode_frame, notification_message, parse_incoming, read_frame_body, read_frame_header,
     request_message, AttachmentSpec, FrameError, Incoming, RpcError, OCTET_STREAM,
 };
-use crate::core::plugin::protocol_major;
+use crate::plugin::protocol_major;
 use serde_json::{json, Value};
 use std::io::{BufReader, Cursor};
 

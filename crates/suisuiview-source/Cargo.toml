@@ -1,0 +1,20 @@
+[package]
+name = "suisuiview-source"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+# Enabled through the root package's features of the same names.
+[features]
+native-ai = ["suisuiview-foundation/native-ai"]
+
+[dependencies]
+blake3.workspace = true
+crossbeam-channel.workspace = true
+directories.workspace = true
+flate2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+suisuiview-foundation.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_Packaging_Appx", "Win32_System_JobObjects", "Win32_System_Threading"] }
+zip.workspace = true

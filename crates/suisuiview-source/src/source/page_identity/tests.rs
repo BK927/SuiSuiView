@@ -1,5 +1,5 @@
 use super::{next_source_instance_id, PageId, PageIdInterner};
-use crate::core::source::{BookSource, FolderSource, SourceError};
+use crate::source::{BookSource, FolderSource, SourceError};
 use std::fs;
 use std::path::PathBuf;
 

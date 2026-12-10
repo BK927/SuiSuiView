@@ -6,10 +6,10 @@ use super::{
     next_source_instance_id, BookSource, PageReadCompression, PageReadHint, PageReadSourceKind,
     SharedSource, SourceError,
 };
-use crate::core::plugin::host::{PluginError, PluginHost};
-use crate::core::plugin::locator::{is_virtual_book_path, RemoteBookLocation};
-use crate::core::plugin::protocol::{method, METHOD_NOT_FOUND};
-use crate::core::plugin::runtime;
+use crate::plugin::host::{PluginError, PluginHost};
+use crate::plugin::locator::{is_virtual_book_path, RemoteBookLocation};
+use crate::plugin::protocol::{method, METHOD_NOT_FOUND};
+use crate::plugin::runtime;
 use blake3::Hasher;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -274,7 +274,7 @@ impl PluginBookSource {
         method: &str,
         params: impl Fn(&Value) -> Value,
         timeout: Duration,
-    ) -> Result<crate::core::plugin::host::Reply, SourceError> {
+    ) -> Result<crate::plugin::host::Reply, SourceError> {
         let mut last_error = PluginError::Crashed;
         for _ in 0..2 {
             let (host, key, generation) = self.session()?;

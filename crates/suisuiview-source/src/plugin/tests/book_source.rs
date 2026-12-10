@@ -1,9 +1,9 @@
 use super::fake::{serve, FakeIo, FakeLauncher, FakeStats};
 use super::wait_for;
-use crate::core::plugin::host::{HostConfig, PluginError, PluginHost};
-use crate::core::plugin::protocol::{method, InitializeParams, METHOD_NOT_FOUND};
-use crate::core::source::plugin::{plugin_book_id, OpenIntent, PluginBookSource};
-use crate::core::source::{BookSource, PageReadSourceKind, SourceError};
+use crate::plugin::host::{HostConfig, PluginError, PluginHost};
+use crate::plugin::protocol::{method, InitializeParams, METHOD_NOT_FOUND};
+use crate::source::plugin::{plugin_book_id, OpenIntent, PluginBookSource};
+use crate::source::{BookSource, PageReadSourceKind, SourceError};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;

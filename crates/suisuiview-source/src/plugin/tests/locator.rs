@@ -1,5 +1,5 @@
-use crate::core::plugin::locator::{is_virtual_book_path, RemoteBookLocation};
-use crate::core::source::{classify_path, SourceKind};
+use crate::plugin::locator::{is_virtual_book_path, RemoteBookLocation};
+use crate::source::{classify_path, SourceKind};
 use std::path::{Component, Path};
 
 fn location(locator: &str) -> RemoteBookLocation {

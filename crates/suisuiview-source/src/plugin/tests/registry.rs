@@ -1,6 +1,6 @@
 use super::temp_test_dir;
-use crate::core::plugin::manifest::{ManifestError, SourceKind};
-use crate::core::plugin::registry::{PluginRegistry, ProblemReason};
+use crate::plugin::manifest::{ManifestError, SourceKind};
+use crate::plugin::registry::{PluginRegistry, ProblemReason};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;

@@ -1,7 +1,7 @@
 use super::fake::{echo, handshake_result, serve, FakeIo, FakeLauncher, FakeStats};
 use super::wait_for;
-use crate::core::plugin::host::{HostConfig, PluginError, PluginHost, PluginStatus};
-use crate::core::plugin::protocol::{method, InitializeParams, RpcError};
+use crate::plugin::host::{HostConfig, PluginError, PluginHost, PluginStatus};
+use crate::plugin::protocol::{method, InitializeParams, RpcError};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
