@@ -132,22 +132,17 @@ impl SuiSuiViewApp {
                 return;
             };
             let max_page = source.page_count().saturating_sub(1);
-            let target = if delta.is_negative() {
-                self.session
-                    .current_page
-                    .saturating_sub(delta.unsigned_abs())
-            } else {
-                self.session.current_page.saturating_add(delta as usize)
-            };
-            if target > max_page {
-                self.handle_edge_page(NavigationDirection::Forward);
-                return;
+            match forced_smart_move(self.session.current_page, delta, max_page) {
+                ForcedSmartMove::Edge(direction) => {
+                    self.handle_edge_page(direction);
+                    return;
+                }
+                ForcedSmartMove::Stay => return,
+                ForcedSmartMove::Step(target) => {
+                    self.session.smart_spread_phase = (target % 2) as u8;
+                    self.persist_reading_position();
+                }
             }
-            if target == self.session.current_page {
-                return;
-            }
-            self.session.smart_spread_phase = (target % 2) as u8;
-            self.persist_reading_position();
         }
         self.move_pages(delta);
     }
@@ -708,6 +703,34 @@ impl SuiSuiViewApp {
 fn plain_forward_step(page: usize, step: usize, max_page: usize) -> Option<usize> {
     let next = page.saturating_add(step);
     (next <= max_page).then_some(next)
+}
+
+/// Where a Smart-mode "force one-page move" by `delta` from `current` goes in
+/// a book whose last page index is `max_page`. Stepping past either end runs
+/// that end's edge action, as a plain page turn does (the backward end used
+/// to do nothing at all). Pure for testing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForcedSmartMove {
+    Edge(NavigationDirection),
+    Step(usize),
+    Stay,
+}
+
+fn forced_smart_move(current: usize, delta: isize, max_page: usize) -> ForcedSmartMove {
+    let target = if delta.is_negative() {
+        current.saturating_sub(delta.unsigned_abs())
+    } else {
+        current.saturating_add(delta as usize)
+    };
+    if target > max_page {
+        ForcedSmartMove::Edge(NavigationDirection::Forward)
+    } else if target != current {
+        ForcedSmartMove::Step(target)
+    } else if delta < 0 {
+        ForcedSmartMove::Edge(NavigationDirection::Backward)
+    } else {
+        ForcedSmartMove::Stay
+    }
 }
 
 fn toggled_double_mode(current: ViewMode, reading_direction: ReadingDirection) -> ViewMode {

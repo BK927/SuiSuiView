@@ -1,7 +1,8 @@
 use super::super::QueuedPageTurns;
 use super::{
-    plain_forward_step, push_queued_page_turn, should_open_edge_prompt, skip_missing_target,
-    toggled_double_mode, zoom_motion_active, EdgePrompt, MAX_QUEUED_PAGE_TURNS, ZOOM_SETTLE_MS,
+    forced_smart_move, plain_forward_step, push_queued_page_turn, should_open_edge_prompt,
+    skip_missing_target, toggled_double_mode, zoom_motion_active, EdgePrompt, ForcedSmartMove,
+    MAX_QUEUED_PAGE_TURNS, ZOOM_SETTLE_MS,
 };
 use crate::app::ViewMode;
 use crate::core::state::ReadingDirection;
@@ -192,4 +193,20 @@ fn skip_missing_respects_max_steps() {
         4,
     );
     assert_eq!(target, None);
+}
+
+#[test]
+fn forced_smart_move_runs_the_edge_action_past_either_end() {
+    use NavigationDirection::{Backward, Forward};
+
+    // Ten pages: stepping off page 0 backward is the edge, like stepping off
+    // page 9 forward, not a silent no-op.
+    assert_eq!(forced_smart_move(0, -1, 9), ForcedSmartMove::Edge(Backward));
+    assert_eq!(forced_smart_move(9, 1, 9), ForcedSmartMove::Edge(Forward));
+    assert_eq!(forced_smart_move(1, -1, 9), ForcedSmartMove::Step(0));
+    assert_eq!(forced_smart_move(8, 1, 9), ForcedSmartMove::Step(9));
+    assert_eq!(forced_smart_move(4, 0, 9), ForcedSmartMove::Stay);
+    // A one-page book has an edge in both directions.
+    assert_eq!(forced_smart_move(0, -1, 0), ForcedSmartMove::Edge(Backward));
+    assert_eq!(forced_smart_move(0, 1, 0), ForcedSmartMove::Edge(Forward));
 }
