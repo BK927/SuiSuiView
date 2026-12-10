@@ -175,6 +175,76 @@ fn cunny_reports_uncompiled_until_first_use() {
 }
 
 #[test]
+#[ignore = "requires a local WGPU adapter; compiles CuNNy pipelines"]
+fn cunny_pipelines_compile_off_the_paint_thread() {
+    pollster::block_on(async {
+        // CuNNy needs storage textures, so use the app's default limits rather
+        // than the smoke device's WebGL2 ones.
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
+        else {
+            eprintln!("Skipping CuNNy compile test: no adapter available");
+            return;
+        };
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("suisuiview-cunny-compile-test"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::default(),
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                trace: wgpu::Trace::Off,
+            })
+            .await
+            .expect("WGPU device with default limits");
+        let method = WgpuUpscaleMethod::CunnyFastSoft;
+        let size = [64usize, 64];
+        let source = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("suisuiview-cunny-compile-test-source"),
+            size: wgpu::Extent3d {
+                width: size[0] as u32,
+                height: size[1] as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut sr = RealtimeSrResources::new();
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+
+        // The first request only starts the worker; the paint path falls back.
+        assert!(sr
+            .render(method, 0, &device, &mut encoder, &source_view, size)
+            .is_none());
+        assert!(!sr.is_compiled(method));
+        assert!(sr.has_pending_async_work(method));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !sr.is_compiled(method) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "CuNNy pipelines never arrived"
+            );
+            sr.warm_up_async(method, &device);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!sr.has_pending_async_work(method));
+        let output = sr
+            .render(method, 0, &device, &mut encoder, &source_view, size)
+            .expect("compiled CuNNy renders");
+        assert_eq!(output.size, [size[0] * 2, size[1] * 2]);
+        queue.submit(Some(encoder.finish()));
+        device.poll(wgpu::PollType::Wait).unwrap();
+    });
+}
+
+#[test]
 fn realtime_sr_stage_texture_keys_separate_stack_stages() {
     let source_key = GpuPaintSourceKey {
         book: 1,

@@ -124,6 +124,17 @@ fn background_rows_match_synchronous_manual_models() {
         WgpuUpscaleMethod::CunnyVeryfastNvl,
         WgpuUpscaleMethod::WgslAcnetF8B4Luma,
     ] {
+        // CuNNy compiles its pipelines on a worker thread; wait for them so
+        // the reference render below is the real model, not the fallback.
+        let compile_deadline = Instant::now() + Duration::from_secs(60);
+        while !realtime.is_compiled(method) {
+            assert!(
+                Instant::now() < compile_deadline,
+                "pipelines never compiled"
+            );
+            realtime.warm_up_async(method, &device);
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let mut encoder = device.create_command_encoder(&Default::default());
         let reference = realtime
             .render(method, 1, &device, &mut encoder, &view, size)

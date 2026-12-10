@@ -1,7 +1,9 @@
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use crate::core::perf_trace::{self, PerfField};
 use crate::core::state::WgpuUpscaleMethod;
+use crossbeam_channel::{bounded, Receiver, TryRecvError};
 use std::borrow::Cow;
+use std::thread;
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
@@ -145,11 +147,10 @@ impl RealtimeSrResources {
             | WgpuUpscaleMethod::Cunny4x24Soft
             | WgpuUpscaleMethod::Cunny4x24Ds
             | WgpuUpscaleMethod::Cunny4x32Nvl
-            | WgpuUpscaleMethod::Cunny8x32Nvl => Some(
-                self.cunny
-                    .get_or_insert_with(|| CunnyRenderer::new(device))
-                    .render(method, device, encoder, source_view, source_size),
-            ),
+            | WgpuUpscaleMethod::Cunny8x32Nvl => self
+                .cunny
+                .get_or_insert_with(|| CunnyRenderer::new(device))
+                .render(method, device, encoder, source_view, source_size),
             WgpuUpscaleMethod::WgslAnime4kV32CnnX2S => Some(
                 self.anime4k_s
                     .get_or_insert_with(|| Anime4kSRenderer::new(device))
@@ -180,10 +181,9 @@ impl RealtimeSrResources {
             return true;
         }
         self.cunny.as_ref().is_some_and(|cunny| {
-            cunny
-                .variants
-                .iter()
-                .any(|variant| variant.method == method && variant.pipelines.is_some())
+            cunny.variants.iter().any(|variant| {
+                variant.method == method && matches!(variant.pipelines, CunnyPipelines::Ready(_))
+            })
         })
     }
 
@@ -192,6 +192,10 @@ impl RealtimeSrResources {
             method if method.is_artcnn() => {
                 self.artcnn.as_ref().is_some_and(ArtcnnRenderer::is_loading)
             }
+            method if method.is_cunny() => self
+                .cunny
+                .as_ref()
+                .is_some_and(|cunny| cunny.is_compiling(method)),
             _ => false,
         }
     }
@@ -201,6 +205,11 @@ impl RealtimeSrResources {
             self.artcnn
                 .get_or_insert_with(ArtcnnRenderer::new)
                 .warm_up(method, device);
+        }
+        if method.is_cunny() {
+            self.cunny
+                .get_or_insert_with(|| CunnyRenderer::new(device))
+                .prepare_pipelines(method, device);
         }
     }
 }
@@ -218,7 +227,20 @@ struct CunnyVariant {
     entry_points: &'static [&'static str],
     pass_specs: &'static [CunnyPassSpec],
     intermediate_count: usize,
-    pipelines: Option<Vec<wgpu::ComputePipeline>>,
+    pipelines: CunnyPipelines,
+}
+
+/// A CuNNy variant compiles up to 28 compute pipelines from a WGSL module of
+/// up to 4.4 MB. That runs on a worker thread, as ArtCNN's load does, so the
+/// paint thread never stalls; until the pipelines arrive the paint path draws
+/// its non-SR fallback and asks for a repaint.
+enum CunnyPipelines {
+    NotStarted,
+    Compiling(Receiver<Vec<wgpu::ComputePipeline>>),
+    Ready(Vec<wgpu::ComputePipeline>),
+    /// The compile worker ended without a result (it panicked); the variant
+    /// stays on the fallback instead of retrying the same failure every frame.
+    Failed,
 }
 
 #[derive(Clone, Copy)]
@@ -266,7 +288,7 @@ impl CunnyRenderer {
                 entry_points: variant.entry_points,
                 pass_specs: variant.pass_specs,
                 intermediate_count: intermediate_count(variant.pass_specs),
-                pipelines: None,
+                pipelines: CunnyPipelines::NotStarted,
             })
             .collect();
         Self {
@@ -276,6 +298,61 @@ impl CunnyRenderer {
         }
     }
 
+    fn is_compiling(&self, method: WgpuUpscaleMethod) -> bool {
+        self.variants.iter().any(|variant| {
+            variant.method == method && matches!(variant.pipelines, CunnyPipelines::Compiling(_))
+        })
+    }
+
+    /// Start compiling `method`'s pipelines on a worker thread, or collect
+    /// them once the worker is done. Returns true when they are ready.
+    fn prepare_pipelines(&mut self, method: WgpuUpscaleMethod, device: &wgpu::Device) -> bool {
+        let layout = self.pipeline_layout.clone();
+        let Some(variant) = self
+            .variants
+            .iter_mut()
+            .find(|variant| variant.method == method)
+        else {
+            return false;
+        };
+        if let CunnyPipelines::Compiling(receiver) = &variant.pipelines {
+            variant.pipelines = match receiver.try_recv() {
+                Ok(pipelines) => CunnyPipelines::Ready(pipelines),
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => CunnyPipelines::Failed,
+            };
+        }
+        if matches!(variant.pipelines, CunnyPipelines::NotStarted) {
+            let (sender, receiver) = bounded(1);
+            let worker_device = device.clone();
+            let worker_layout = layout.clone();
+            let (name, shader, entry_points) = (variant.name, variant.shader, variant.entry_points);
+            let spawned = thread::Builder::new()
+                .name("suisuiview-cunny-pipeline-compile".to_owned())
+                .spawn(move || {
+                    let _ = sender.send(compile_cunny_pipelines(
+                        &worker_device,
+                        &worker_layout,
+                        name,
+                        shader,
+                        entry_points,
+                    ));
+                });
+            variant.pipelines = match spawned {
+                Ok(_) => CunnyPipelines::Compiling(receiver),
+                // No thread available: compile here, as before the worker.
+                Err(_) => CunnyPipelines::Ready(compile_cunny_pipelines(
+                    device,
+                    &layout,
+                    variant.name,
+                    variant.shader,
+                    variant.entry_points,
+                )),
+            };
+        }
+        matches!(variant.pipelines, CunnyPipelines::Ready(_))
+    }
+
     fn render(
         &mut self,
         method: WgpuUpscaleMethod,
@@ -283,45 +360,18 @@ impl CunnyRenderer {
         encoder: &mut wgpu::CommandEncoder,
         source_view: &wgpu::TextureView,
         source_size: [usize; 2],
-    ) -> RealtimeSrOutput {
+    ) -> Option<RealtimeSrOutput> {
+        if !self.prepare_pipelines(method, device) {
+            return None;
+        }
         let variant = self
             .variants
-            .iter_mut()
+            .iter()
             .find(|variant| variant.method == method)
             .expect("CuNNy method should have a realtime variant");
-        let pipelines = variant.pipelines.get_or_insert_with(|| {
-            #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
-            let compile_started = Instant::now();
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(variant.name),
-                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(variant.shader)),
-            });
-            let pipelines: Vec<_> = variant
-                .entry_points
-                .iter()
-                .map(|entry_point| {
-                    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                        label: Some(entry_point),
-                        layout: Some(&self.pipeline_layout),
-                        module: &shader,
-                        entry_point: Some(entry_point),
-                        compilation_options: Default::default(),
-                        cache: None,
-                    })
-                })
-                .collect();
-            #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
-            perf_trace::record_duration_if_at_least(
-                "realtime_sr_pipeline_compile",
-                compile_started.elapsed(),
-                Duration::from_millis(16),
-                &[
-                    PerfField::Str("method", variant.name),
-                    PerfField::Usize("pipelines", pipelines.len()),
-                ],
-            );
-            pipelines
-        });
+        let CunnyPipelines::Ready(pipelines) = &variant.pipelines else {
+            return None;
+        };
         let output_size = RealtimeSrResources::output_size(method, source_size);
         let source_extent = extent_for_size(source_size);
         let output_extent = extent_for_size(output_size);
@@ -421,15 +471,54 @@ impl CunnyRenderer {
             );
         }
 
-        RealtimeSrOutput {
+        Some(RealtimeSrOutput {
             texture: output_texture,
             view: output_view,
             size: output_size,
             byte_size: output_size[0]
                 .saturating_mul(output_size[1])
                 .saturating_mul(4),
-        }
+        })
     }
+}
+
+fn compile_cunny_pipelines(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    name: &'static str,
+    shader: &'static str,
+    entry_points: &'static [&'static str],
+) -> Vec<wgpu::ComputePipeline> {
+    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    let compile_started = Instant::now();
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(name),
+        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(shader)),
+    });
+    let pipelines: Vec<_> = entry_points
+        .iter()
+        .map(|entry_point| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry_point),
+                layout: Some(layout),
+                module: &module,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        })
+        .collect();
+    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    perf_trace::record_duration_if_at_least(
+        "realtime_sr_pipeline_compile",
+        compile_started.elapsed(),
+        Duration::from_millis(16),
+        &[
+            PerfField::Str("method", name),
+            PerfField::Usize("pipelines", pipelines.len()),
+        ],
+    );
+    pipelines
 }
 
 fn intermediate_count(pass_specs: &[CunnyPassSpec]) -> usize {
