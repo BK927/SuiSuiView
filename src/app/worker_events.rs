@@ -222,7 +222,7 @@ impl SuiSuiViewApp {
     fn worker_event_page_is_paint_critical(&self, index: usize) -> bool {
         let paged_visible;
         let visible_indices = if self.view_mode == ViewMode::VerticalStrip {
-            self.strip_visible_indices.as_slice()
+            self.session.strip_visible_indices.as_slice()
         } else {
             paged_visible = self.spread_indices();
             paged_visible.as_slice()

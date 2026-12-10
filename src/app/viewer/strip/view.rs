@@ -73,7 +73,8 @@ impl SuiSuiViewApp {
                 &height_of,
             )
         };
-        self.strip_visible_indices = placements.iter().map(|placement| placement.index).collect();
+        self.session.strip_visible_indices =
+            placements.iter().map(|placement| placement.index).collect();
 
         if let Some(center) = page_at_viewport_center(&placements, viewport) {
             if let Some(target) = recenter_target(self.session.current_page, center) {
@@ -155,8 +156,8 @@ impl SuiSuiViewApp {
         if response.drag_started() {
             // Grabbing the strip stops any in-flight glide, like catching a
             // scrolling touch surface.
-            self.strip_scroll_pending_px = 0.0;
-            self.strip_flick_pending_px = 0.0;
+            self.session.strip_scroll_pending_px = 0.0;
+            self.session.strip_flick_pending_px = 0.0;
         }
         if response.dragged() {
             let delta = ui.input(|input| input.pointer.delta());
@@ -177,7 +178,7 @@ impl SuiSuiViewApp {
                 viewport_height,
             );
             if debt != 0.0 {
-                self.strip_flick_pending_px += debt;
+                self.session.strip_flick_pending_px += debt;
                 self.egui_ctx.request_repaint();
             }
         }
@@ -211,7 +212,7 @@ impl SuiSuiViewApp {
     /// Drag input must NOT come through here — it tracks the pointer 1:1 via
     /// [`Self::strip_scroll_by`].
     pub(in crate::app) fn strip_scroll_animate_by(&mut self, delta_px: f32) {
-        self.strip_scroll_pending_px += delta_px;
+        self.session.strip_scroll_pending_px += delta_px;
         self.egui_ctx.request_repaint();
     }
 
@@ -220,18 +221,26 @@ impl SuiSuiViewApp {
     /// than immediate: unthrottled it spins near 200fps for frames a 60Hz panel
     /// never shows, and the dt clamp bounds the jump a hitched frame can take.
     fn drain_strip_scroll_pending(&mut self, ctx: &egui::Context) {
-        if self.strip_scroll_pending_px == 0.0 && self.strip_flick_pending_px == 0.0 {
+        if self.session.strip_scroll_pending_px == 0.0 && self.session.strip_flick_pending_px == 0.0
+        {
             return;
         }
         let dt = ctx.input(|input| input.stable_dt).min(0.025);
-        let (step, remaining) =
-            smooth_scroll_step(self.strip_scroll_pending_px, dt, STRIP_SCROLL_DECAY_PER_SEC);
-        let (flick_step, flick_remaining) =
-            smooth_scroll_step(self.strip_flick_pending_px, dt, STRIP_FLICK_DECAY_PER_SEC);
-        self.strip_scroll_pending_px = remaining;
-        self.strip_flick_pending_px = flick_remaining;
+        let (step, remaining) = smooth_scroll_step(
+            self.session.strip_scroll_pending_px,
+            dt,
+            STRIP_SCROLL_DECAY_PER_SEC,
+        );
+        let (flick_step, flick_remaining) = smooth_scroll_step(
+            self.session.strip_flick_pending_px,
+            dt,
+            STRIP_FLICK_DECAY_PER_SEC,
+        );
+        self.session.strip_scroll_pending_px = remaining;
+        self.session.strip_flick_pending_px = flick_remaining;
         self.strip_scroll_by(step + flick_step);
-        if self.strip_scroll_pending_px != 0.0 || self.strip_flick_pending_px != 0.0 {
+        if self.session.strip_scroll_pending_px != 0.0 || self.session.strip_flick_pending_px != 0.0
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(8));
         }
     }
@@ -268,7 +277,7 @@ impl SuiSuiViewApp {
         };
         let moved = new_index != anchor_index || new_offset != offset_frac;
         if let Some(page_id) = source.page_id(new_index) {
-            self.strip_anchor = Some(StripAnchor {
+            self.session.strip_anchor = Some(StripAnchor {
                 page_id,
                 offset_frac: new_offset,
             });
@@ -285,11 +294,11 @@ impl SuiSuiViewApp {
             // Any queued smooth-scroll debt is dropped so one big flick cannot
             // keep pushing into the edge and turn the book on its own.
             Some(direction) if !moved => {
-                self.strip_scroll_pending_px = 0.0;
-                self.strip_flick_pending_px = 0.0;
+                self.session.strip_scroll_pending_px = 0.0;
+                self.session.strip_flick_pending_px = 0.0;
                 if accumulate_edge_overscroll(
-                    &mut self.strip_edge_overscroll_px,
-                    &mut self.strip_edge_overscroll_at,
+                    &mut self.session.strip_edge_overscroll_px,
+                    &mut self.session.strip_edge_overscroll_at,
                     direction,
                     delta_px,
                     Instant::now(),
@@ -298,8 +307,8 @@ impl SuiSuiViewApp {
                 }
             }
             _ => {
-                self.strip_edge_overscroll_px = 0.0;
-                self.strip_edge_overscroll_at = None;
+                self.session.strip_edge_overscroll_px = 0.0;
+                self.session.strip_edge_overscroll_at = None;
             }
         }
         // No repaint request here: direct callers run inside an input-driven
@@ -319,15 +328,15 @@ impl SuiSuiViewApp {
         let Some(page_id) = source.page_id(index) else {
             return;
         };
-        self.strip_anchor = Some(StripAnchor {
+        self.session.strip_anchor = Some(StripAnchor {
             page_id,
             offset_frac,
         });
         self.session.current_page = index;
-        self.strip_edge_overscroll_px = 0.0;
-        self.strip_edge_overscroll_at = None;
-        self.strip_scroll_pending_px = 0.0;
-        self.strip_flick_pending_px = 0.0;
+        self.session.strip_edge_overscroll_px = 0.0;
+        self.session.strip_edge_overscroll_at = None;
+        self.session.strip_scroll_pending_px = 0.0;
+        self.session.strip_flick_pending_px = 0.0;
         self.persist_reading_position_deferred();
         self.worker.set_page(
             index,
@@ -508,7 +517,7 @@ impl SuiSuiViewApp {
             .source
             .as_ref()
             .and_then(|source| source.page_id(index))?;
-        if let Some(gutters) = self.strip_panel_gutters.get(&page_id) {
+        if let Some(gutters) = self.session.strip_panel_gutters.get(&page_id) {
             return Some(gutters.clone());
         }
         if *budget == 0 {
@@ -517,7 +526,9 @@ impl SuiSuiViewApp {
         let gutters = self.strip_analyze_page_gutters(index)?;
         *budget -= 1;
         let gutters: Arc<[(f32, f32)]> = Arc::from(gutters);
-        self.strip_panel_gutters.insert(page_id, gutters.clone());
+        self.session
+            .strip_panel_gutters
+            .insert(page_id, gutters.clone());
         Some(gutters)
     }
 
@@ -603,14 +614,14 @@ impl SuiSuiViewApp {
         source: &dyn BookSource,
         page_count: usize,
     ) -> Option<(usize, f32)> {
-        if let Some(anchor) = self.strip_anchor {
+        if let Some(anchor) = self.session.strip_anchor {
             if let Some(index) = source.page_index_for_id(anchor.page_id) {
                 return Some((index, anchor.offset_frac));
             }
         }
         let index = self.session.current_page.min(page_count - 1);
         let page_id = source.page_id(index)?;
-        self.strip_anchor = Some(StripAnchor {
+        self.session.strip_anchor = Some(StripAnchor {
             page_id,
             offset_frac: 0.0,
         });
@@ -640,7 +651,7 @@ impl SuiSuiViewApp {
                 metrics.height.max(1.0) as u32,
             ]);
         }
-        if let Some(dims) = self.strip_dim_hints.get(&page_id) {
+        if let Some(dims) = self.session.strip_dim_hints.get(&page_id) {
             return StripPageDims::Hint(*dims);
         }
         StripPageDims::Unknown

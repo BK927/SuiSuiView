@@ -595,7 +595,7 @@ impl SuiSuiViewApp {
     /// `FitWidth` leaks into the paged view and is persisted to the book record.
     /// A no-op when the strip was never entered from a paged view.
     pub(in crate::app) fn restore_paged_fit_after_strip(&mut self) {
-        if let Some(mode) = self.paged_fit_mode_before_strip.take() {
+        if let Some(mode) = self.session.paged_fit_mode_before_strip.take() {
             self.set_fit_mode(mode);
         }
     }

@@ -177,7 +177,7 @@ impl SuiSuiViewApp {
         if self.view_mode == ViewMode::VerticalStrip {
             // Strip shows many pages; the worker's visible-page hint tracks the
             // last frame's virtualized window (at least one).
-            self.strip_visible_indices.len().max(1)
+            self.session.strip_visible_indices.len().max(1)
         } else {
             self.view_mode.step()
         }
@@ -188,7 +188,7 @@ impl SuiSuiViewApp {
     /// pinning and original-size probing see the strip's many visible pages.
     pub(in crate::app) fn visible_page_indices(&self) -> Vec<usize> {
         if self.view_mode == ViewMode::VerticalStrip {
-            self.strip_visible_indices.clone()
+            self.session.strip_visible_indices.clone()
         } else {
             self.spread_indices()
         }

@@ -400,9 +400,9 @@ impl SuiSuiViewApp {
         // stale one from the departing/arriving side must never be reused, and
         // neither may a queued smooth-scroll debt.
         if entering_strip || leaving_strip {
-            self.strip_anchor = None;
-            self.strip_scroll_pending_px = 0.0;
-            self.strip_flick_pending_px = 0.0;
+            self.session.strip_anchor = None;
+            self.session.strip_scroll_pending_px = 0.0;
+            self.session.strip_flick_pending_px = 0.0;
         }
         if entering_strip {
             self.clear_pending_page_turns();
@@ -412,7 +412,7 @@ impl SuiSuiViewApp {
             // the immediate save path. Remember what it displaced so the strip's
             // canon default cannot leak into the paged view, or into the book
             // record, once the reader toggles back.
-            self.paged_fit_mode_before_strip = Some(self.fit_mode);
+            self.session.paged_fit_mode_before_strip = Some(self.fit_mode);
             self.set_fit_mode(FitMode::FitWidth);
         }
         if leaving_strip {

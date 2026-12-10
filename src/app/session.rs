@@ -6,12 +6,12 @@
 //! windows) and the few values that cross a book switch on purpose.
 
 use super::{
-    CurrentViewState, OpenOrigin, PageCacheKey, PageMetrics, TextureCacheKey, TextureEntry,
-    ViewTargetSettle,
+    CurrentViewState, OpenOrigin, PageCacheKey, PageMetrics, StripAnchor, TextureCacheKey,
+    TextureEntry, ViewTargetSettle,
 };
 use crate::core::effects::ViewEffects;
 use crate::core::source::{PageId, SharedSource};
-use crate::core::state::AppSettings;
+use crate::core::state::{AppSettings, FitMode};
 use crate::core::worker::{NavigationDirection, PageError, PendingWorkerEvent, PreparedPage};
 use egui::Vec2;
 use lru::LruCache;
@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Entry limit of the prepared-page LRU; bytes are budgeted separately.
 const DECODED_PAGE_ENTRIES: usize = 64;
@@ -66,6 +67,36 @@ pub(in crate::app) struct ReaderSession {
     pub(in crate::app) textures: LruCache<TextureCacheKey, TextureEntry>,
     pub(in crate::app) deferred_worker_events: VecDeque<PendingWorkerEvent>,
     pub(in crate::app) debug_compare_inflight: HashSet<PageCacheKey>,
+
+    // Vertical strip. Inert unless `view_mode` is `VerticalStrip`.
+    /// Header-derived page dimensions from the background prescan. ISOLATED: these
+    /// predate EXIF orientation, so only the V2 strip layout may read this (behind
+    /// `page_metrics`). Never consult it from smart-spread / page_metrics paths.
+    pub(in crate::app) strip_dim_hints: HashMap<PageId, [u32; 2]>,
+    /// The anchor pins the scroll position by page identity;
+    /// `strip_visible_indices` is the last frame's virtualized window (the seam
+    /// read by prefetch pinning and original-size probing). The overscroll pair
+    /// accumulates at-edge scroll toward a page turn.
+    pub(in crate::app) strip_anchor: Option<StripAnchor>,
+    pub(in crate::app) strip_visible_indices: Vec<usize>,
+    pub(in crate::app) strip_edge_overscroll_px: f32,
+    pub(in crate::app) strip_edge_overscroll_at: Option<Instant>,
+    /// Wheel/keyboard scroll distance not yet applied; drained each strip frame
+    /// with an exponential ease-out so scrolling glides instead of stepping.
+    pub(in crate::app) strip_scroll_pending_px: f32,
+    /// Drag-release inertia distance not yet applied; drained alongside
+    /// `strip_scroll_pending_px` but with the slower flick decay.
+    pub(in crate::app) strip_flick_pending_px: f32,
+    /// The paged fit mode the strip displaced. Entering the strip forces
+    /// `FitWidth` (uniform column width is the webtoon invariant) and persists
+    /// it, so without stashing the outgoing value a round trip through the strip
+    /// would silently rewrite the book's saved fit. Restored on the way out.
+    pub(in crate::app) paged_fit_mode_before_strip: Option<FitMode>,
+    /// Lazily analysed panel-gutter ranges per page, `(start_frac, end_frac)` of
+    /// the page height, feeding the keyboard panel-snap step. Filled on demand
+    /// from already-decoded pixels; an empty list is a cached "analysed, none".
+    /// PageId-keyed so folder refreshes stay safe.
+    pub(in crate::app) strip_panel_gutters: HashMap<PageId, Arc<[(f32, f32)]>>,
 }
 
 impl ReaderSession {
@@ -95,6 +126,15 @@ impl ReaderSession {
             textures: LruCache::new(NonZeroUsize::new(TEXTURE_ENTRIES).unwrap()),
             deferred_worker_events: VecDeque::new(),
             debug_compare_inflight: HashSet::new(),
+            strip_dim_hints: HashMap::new(),
+            strip_anchor: None,
+            strip_visible_indices: Vec::new(),
+            strip_edge_overscroll_px: 0.0,
+            strip_edge_overscroll_at: None,
+            strip_scroll_pending_px: 0.0,
+            strip_flick_pending_px: 0.0,
+            paged_fit_mode_before_strip: None,
+            strip_panel_gutters: HashMap::new(),
         }
     }
 }

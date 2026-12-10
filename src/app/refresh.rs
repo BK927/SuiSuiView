@@ -192,7 +192,8 @@ impl SuiSuiViewApp {
         self.session
             .page_metrics
             .retain(|page_id, _| new_source.page_index_for_id(*page_id).is_some());
-        self.strip_dim_hints
+        self.session
+            .strip_dim_hints
             .retain(|page_id, _| new_source.page_index_for_id(*page_id).is_some());
         self.note_strip_dims_changed();
         self.session

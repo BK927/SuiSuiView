@@ -187,7 +187,7 @@ impl SuiSuiViewApp {
         if let Some(worker) = self.strip_dim_scan.as_ref() {
             worker.set_generation(self.strip_dim_scan_generation);
         }
-        self.strip_dim_hints.clear();
+        self.session.strip_dim_hints.clear();
         self.note_strip_dims_changed();
     }
 
@@ -237,7 +237,7 @@ impl SuiSuiViewApp {
                 if self.session.page_metrics.contains_key(&page_id) {
                     continue;
                 }
-                self.strip_dim_hints.insert(page_id, dims);
+                self.session.strip_dim_hints.insert(page_id, dims);
                 inserted = true;
             }
         }

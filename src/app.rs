@@ -8,7 +8,7 @@ use crossbeam_channel::{unbounded, Receiver, Sender};
 use debug_compare::{DebugCompareState, DebugCompareWorker};
 use egui::{self, Pos2, Rect, Vec2};
 use image_info::ImageInfoState;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
@@ -231,38 +231,9 @@ pub struct SuiSuiViewApp {
     probed_page_ids: HashSet<crate::core::source::PageId>,
     upscale_probe_failures: usize,
     book_upscale_decision: Option<WgpuUpscaleMethod>,
-    /// Header-derived page dimensions from the background prescan. ISOLATED: these
-    /// predate EXIF orientation, so only the V2 strip layout may read this (behind
-    /// `page_metrics`). Never consult it from smart-spread / page_metrics paths.
-    strip_dim_hints: HashMap<crate::core::source::PageId, [u32; 2]>,
     strip_dim_scan_generation: u64,
     strip_dim_scan: Option<StripDimScanWorker>,
-    /// Vertical-strip runtime state (all inert unless `view_mode` is
-    /// `VerticalStrip`). The anchor pins the scroll position by page identity;
-    /// `strip_visible_indices` is the last frame's virtualized window (the seam
-    /// read by prefetch pinning and original-size probing). The overscroll pair
-    /// accumulates at-edge scroll toward a page turn.
-    strip_anchor: Option<StripAnchor>,
-    strip_visible_indices: Vec<usize>,
     strip_last_scroll_dir: NavigationDirection,
-    strip_edge_overscroll_px: f32,
-    strip_edge_overscroll_at: Option<Instant>,
-    /// Wheel/keyboard scroll distance not yet applied; drained each strip frame
-    /// with an exponential ease-out so scrolling glides instead of stepping.
-    strip_scroll_pending_px: f32,
-    /// Drag-release inertia distance not yet applied; drained alongside
-    /// `strip_scroll_pending_px` but with the slower flick decay.
-    strip_flick_pending_px: f32,
-    /// The paged fit mode the strip displaced. Entering the strip forces
-    /// `FitWidth` (uniform column width is the webtoon invariant) and persists
-    /// it, so without stashing the outgoing value a round trip through the strip
-    /// would silently rewrite the book's saved fit. Restored on the way out.
-    paged_fit_mode_before_strip: Option<FitMode>,
-    /// Lazily analysed panel-gutter ranges per page, `(start_frac, end_frac)` of
-    /// the page height, feeding the keyboard panel-snap step. Filled on demand
-    /// from already-decoded pixels; an empty list is a cached "analysed, none".
-    /// PageId-keyed so folder refreshes stay safe; cleared on book change.
-    strip_panel_gutters: HashMap<crate::core::source::PageId, Arc<[(f32, f32)]>>,
     bookmark_thumbnails: Option<BookmarkThumbnails>,
     gpu_effects_available: bool,
     gpu_target_format: Option<wgpu::TextureFormat>,
@@ -416,18 +387,9 @@ impl SuiSuiViewApp {
             probed_page_ids: HashSet::new(),
             upscale_probe_failures: 0,
             book_upscale_decision: None,
-            strip_dim_hints: HashMap::new(),
             strip_dim_scan_generation: 0,
             strip_dim_scan: None,
-            strip_anchor: None,
-            strip_scroll_pending_px: 0.0,
-            strip_flick_pending_px: 0.0,
-            paged_fit_mode_before_strip: None,
-            strip_panel_gutters: HashMap::new(),
-            strip_visible_indices: Vec::new(),
             strip_last_scroll_dir: NavigationDirection::Forward,
-            strip_edge_overscroll_px: 0.0,
-            strip_edge_overscroll_at: None,
             bookmark_thumbnails: None,
             // Both stages start on Glow; the WGPU stage patches these in
             // `begin_handoff` once its render state is available.
@@ -646,12 +608,13 @@ impl SuiSuiViewApp {
     /// with no offset.
     fn persisted_position(&self, source: &dyn BookSource) -> (usize, Option<f32>) {
         let anchor_index = self
+            .session
             .strip_anchor
             .as_ref()
             .and_then(|anchor| source.page_index_for_id(anchor.page_id));
         strip_persist_target(
             self.view_mode == ViewMode::VerticalStrip,
-            self.strip_anchor.map(|anchor| anchor.offset_frac),
+            self.session.strip_anchor.map(|anchor| anchor.offset_frac),
             anchor_index,
             self.session.current_page,
         )
@@ -744,14 +707,14 @@ impl SuiSuiViewApp {
         self.clear_debug_compare_requests();
         self.clear_upscale_probe_state();
         self.clear_strip_dim_scan_state();
-        self.strip_anchor = None;
-        self.strip_visible_indices.clear();
-        self.strip_edge_overscroll_px = 0.0;
-        self.strip_edge_overscroll_at = None;
-        self.strip_scroll_pending_px = 0.0;
-        self.strip_flick_pending_px = 0.0;
-        self.paged_fit_mode_before_strip = None;
-        self.strip_panel_gutters.clear();
+        self.session.strip_anchor = None;
+        self.session.strip_visible_indices.clear();
+        self.session.strip_edge_overscroll_px = 0.0;
+        self.session.strip_edge_overscroll_at = None;
+        self.session.strip_scroll_pending_px = 0.0;
+        self.session.strip_flick_pending_px = 0.0;
+        self.session.paged_fit_mode_before_strip = None;
+        self.session.strip_panel_gutters.clear();
         if let Some(thumbnails) = self.bookmark_thumbnails.as_mut() {
             thumbnails.clear();
         }
