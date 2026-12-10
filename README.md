@@ -168,14 +168,15 @@ instructions; the application offers Korean, English, and automatic selection.
 
 MSI and portable copies use separate per-user file registrations. Registering
 formats makes SuiSuiView available in Open with / Default apps; Windows still
-asks you to choose the default application. Generic ZIP and 7Z remain opt-in. Keep a
-portable folder in a permanent location after registering it, and unregister
-that copy before moving or deleting it.
+asks you to choose the default application (see File Associations And Default
+Apps below). Generic ZIP and 7Z remain opt-in. Keep a portable folder in a
+permanent location after registering it, and unregister that copy before moving
+or deleting it.
 
 The Microsoft Store edition is an MSIX package built from the same verified ZIP
 (`scripts/build_msix.py`; the Store signs it). Its manifest declares the image,
-CBZ and CB7 file types, so Settings > File associations only opens Windows Default
-Apps there. It keeps its own settings and bookmarks, and Windows removes them
+CBZ and CB7 file types, so Settings > File associations only shows the
+default-app guidance there. It keeps its own settings and bookmarks, and Windows removes them
 when the app is uninstalled. On its first start, if the PC already has ZIP or
 MSI data, it copies that data once (settings, reading positions, bookmarks and
 plugins). The original stays unchanged, and the two are not kept in sync
@@ -209,6 +210,8 @@ in Settings (`F5`) > Rendering and restart the app.
 - `8`: fit width.
 - `7`: two-page left-to-right.
 - `6`: two-page right-to-left.
+- `T`: thumbnail overview (see below).
+- `P`: start or stop a slideshow (see below).
 - `F5`: settings.
 - `F1`: app information and third-party open-source notices.
 
@@ -217,6 +220,24 @@ delete, copy, and window actions.
 
 When `[` or `]` opens a neighboring book, the current view mode carries over if
 that book does not already have a saved reading position.
+
+`T` (rebindable in Settings > Keyboard, also in the right-click menu) replaces
+the viewer with a grid of the current book's page thumbnails. Arrow keys,
+`PgUp`/`PgDn` and `Home`/`End` move the selection, `Enter` or a click jumps to
+that page, and `Esc` or `T` closes the grid. Right-to-left books fill each row
+from the right. `Tab` or the second tab shows the books in the same folder,
+in the order `[` and `]` use, with their covers; opening one works like `]`.
+Thumbnails are decoded in the background at a small size, only for the part
+of the grid on screen, and kept in memory only (up to about 64 MB per book);
+nothing is written to disk.
+
+`P` starts a slideshow that turns pages like the next-page key, every 5
+seconds by default (Settings > Reading > Slideshow, 1 to 600 seconds). Each
+page gets the full time from when it appears, and the slideshow waits while a
+dialog, menu, settings or the overview is open. It ends at the last page,
+unless the page edge setting for that kind of book moves to the next
+folder/file, in which case it continues with the next book. `P` or `Esc`
+stops it; while it runs, `Esc` stops the slideshow instead of quitting.
 
 ## Supported Files
 
@@ -271,16 +292,17 @@ codecs; they follow the EXIF orientation and embedded ICC settings too.
 position and page bookmarks are saved in one database file, `suisuiview.db`.
 
 - General: UI language, in-app delete confirmation, ESC exit, always-on-top,
-  notifications, remembering recent locations, and single instance (off by
-  default; when on, files opened from Explorer go to the running window).
+  notifications, remembering recent locations, single instance (off by
+  default; when on, files opened from Explorer go to the running window), and
+  the external editor for `Ctrl+E`.
 - View: viewer chrome (status bar, file name overlay, page arrows, window
   border, pixel grid at high zoom), which top-bar groups are shown and whether
   the top bar stays pinned, and the top-bar scaler quick picks.
 - Reading: automatic resume, resume by file identity, remembering ZIP page names
   (with a button to clear them) and zoom per book; the transition effect,
   first/last-page behavior for images and archives (Ask prompts auto-dismiss
-  unless hovered), wheel mode and large-image anchor; and vertical scroll
-  amounts and panel snapping.
+  unless hovered), wheel mode and large-image anchor; the slideshow time per
+  page; and vertical scroll amounts and panel snapping.
 - Rendering: GPU acceleration (changing it restarts the app), GPU upscaler, CPU
   upscale filter, linear-light downscaling, debanding, fast sampled/scaled
   decode, EXIF orientation, and embedded ICC conversion.
@@ -307,12 +329,13 @@ position and page bookmarks are saved in one database file, `suisuiview.db`.
   estimate of cached display-image and GPU texture bytes. This is not total
   process RAM or physical VRAM usage. Image information reports the actual
   decoder and preparation path.
-- File associations: on Windows, add SuiSuiView to Open with and Default Apps
-  for selected image and comic file types. Windows still asks you to choose the
-  default app. The section shows what this copy has registered. HEIC/HEIF,
-  JPEG XR and camera RAW are listed, and selected by default, only when the
-  Windows codec for them is installed; the MSI does not register them by
-  default and the Store edition does not declare them.
+- File associations: on Windows, explains how to make SuiSuiView the default
+  app and which of its file types still open with another app, and adds
+  SuiSuiView to Open with and Default Apps for selected image and comic file
+  types. The section shows what this copy has registered. HEIC/HEIF, JPEG XR
+  and camera RAW are listed, and selected by default, only when the Windows
+  codec for them is installed; the MSI does not register them by default and
+  the Store edition does not declare them.
 - Plugins: lists the plugins installed in the profile's `plugins` folder, what
   each one opens and the permissions it declares, and turns them on or off.
   Installed plugins stay off until you enable them. A plugin's own settings
@@ -330,6 +353,37 @@ PNG row decoding is independent of these display-preparation switches.
 The UI language can be set to system default, Korean, or English. UI text and
 state words such as Default, Off, and Experimental are localized, while
 technical names such as JPEG and ZIP/CBZ stay in English.
+
+## File Associations And Default Apps
+
+SuiSuiView never changes which app opens your files: Windows lets only you
+choose default apps. The MSI registers SuiSuiView for the image types, CBZ and
+CB7 so it appears in Open with; a portable copy registers only when you select
+Register and open Default Apps in Settings > File associations; the Microsoft
+Store edition declares the same types in its manifest.
+
+To make SuiSuiView the default app:
+
+1. Open Settings (`F5`) > File associations and select Open Default Apps.
+   Windows Settings opens SuiSuiView's own page under Apps > Default apps (a
+   portable copy that is not registered yet gets the general Default apps
+   page).
+2. Under a file type such as `.jpg`, select the box that shows its current
+   app (or Choose a default), pick SuiSuiView, and select Set default. Repeat
+   for each type you want; the others keep their current app.
+3. A type that page does not list, such as `.cbz` on a PC without another
+   comic reader, is set from File Explorer: right-click a file, select Open
+   with > Choose another app, pick SuiSuiView, and select Always.
+
+The same section lists the registered types that still open with another app;
+Check again refreshes it after you change defaults in Windows. SuiSuiView reads
+this without administrator rights and never writes it.
+
+After the MSI installs SuiSuiView, or after you register a portable copy, the
+next start shows a small hint in the corner of the window that points to this
+section. It never blocks reading, and it is shown only once. The MSI's finish
+page also has an Open Windows Default Apps after setup checkbox, off by
+default.
 
 ## Plugins
 
@@ -429,6 +483,8 @@ On Windows, SuiSuiView keeps its data in these places:
   names or book titles.
 - `%LOCALAPPDATA%\SuiSuiView\cache\bookmark-thumbnails\`: thumbnails of
   bookmarked pages, removed when their bookmarks are.
+- `%LOCALAPPDATA%\SuiSuiView\cache\external-open\`: copies of archive pages
+  opened with `Ctrl+E`, removed after a day.
 - Per-user registry entries (`HKCU`) for file associations, written from
   Settings or by the installer.
 
@@ -473,6 +529,8 @@ Opening or closing a book resets only rotation and flips.
 - `Delete`: move the current file to the Recycle Bin.
 - `Shift+Delete`: permanently delete after confirmation.
 - `Ctrl+Enter`: reveal the current file.
+- `Ctrl+E`: open the current page in an external editor.
+- `Ctrl+P`: print the page or spread on screen.
 - `Ctrl+C`: copy the current page image.
 - `Ctrl+Alt+C`: copy the visible spread image.
 - `Ctrl+Alt+Shift+C`: copy the page path.
@@ -484,6 +542,25 @@ the target is the current image file.
 For archive books, copied page paths use a virtual form such as
 `book.cbz::chapter/page001.jpg` because archive-internal pages are not
 standalone files.
+
+`Ctrl+E` (Open in external editor) opens the current page in the program
+chosen in Settings > General > External editor, or with the Windows default
+app for its file type. When that default app is SuiSuiView itself, Windows'
+Open with dialog asks which app to use instead (without changing the
+default). A page inside an archive is first copied to `external-open` in the
+app's cache folder under a name made from the book, the page and the page's
+file name; copies older than a day are removed later, so save edits
+elsewhere.
+
+`Ctrl+P` (Print, also in the right-click menu) opens the Windows print dialog
+and prints what is on screen: the current page, or both pages of a two-page
+spread side by side in reading order. The page or spread is scaled to fit the
+printable area with its aspect ratio kept and centred; there is no layout
+editor. Where Windows shows the classic print dialog, its Current Page option
+prints only the current page of a spread. Pages print from the image file
+(with EXIF orientation as set), without the view's rotation, flips or
+adjustments and without color management, and the window keeps working while
+the job runs.
 
 ## Roadmap
 

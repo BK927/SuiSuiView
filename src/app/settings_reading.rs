@@ -3,8 +3,8 @@ use super::SuiSuiViewApp;
 use crate::core::i18n::I18n;
 use crate::core::state::{
     AppSettings, EdgePageAction, LargeImageAnchor, PageTransitionStyle, WheelMode,
-    STRIP_DRAG_SCROLL_PCT_MAX, STRIP_DRAG_SCROLL_PCT_MIN, STRIP_WHEEL_SCROLL_PCT_MAX,
-    STRIP_WHEEL_SCROLL_PCT_MIN,
+    SLIDESHOW_INTERVAL_SECS_MAX, SLIDESHOW_INTERVAL_SECS_MIN, STRIP_DRAG_SCROLL_PCT_MAX,
+    STRIP_DRAG_SCROLL_PCT_MIN, STRIP_WHEEL_SCROLL_PCT_MAX, STRIP_WHEEL_SCROLL_PCT_MIN,
 };
 
 impl SuiSuiViewApp {
@@ -145,6 +145,36 @@ impl SuiSuiViewApp {
                                         .changed();
                                 }
                             });
+                        ui.end_row();
+                    });
+            },
+        );
+
+        ui.add_space(8.0);
+        setting_group(
+            ui,
+            &i18n.text("settings.reading.slideshow.title"),
+            &i18n.text("settings.reading.slideshow.desc"),
+            |ui| {
+                egui::Grid::new("settings_slideshow_grid")
+                    .num_columns(2)
+                    .spacing([14.0, 8.0])
+                    .show(ui, |ui| {
+                        grid_label_with_help(
+                            ui,
+                            &i18n.text("settings.reading.slideshow.interval"),
+                            &i18n.text("settings.reading.slideshow.interval.help"),
+                        );
+                        *changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut draft.slideshow_interval_secs)
+                                    .range(
+                                        SLIDESHOW_INTERVAL_SECS_MIN..=SLIDESHOW_INTERVAL_SECS_MAX,
+                                    )
+                                    .speed(0.2)
+                                    .suffix(i18n.text("settings.reading.slideshow.seconds_suffix")),
+                            )
+                            .changed();
                         ui.end_row();
                     });
             },

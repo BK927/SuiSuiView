@@ -18,6 +18,14 @@ NAMESPACE = uuid.UUID(UPGRADE_CODE)
 APP_ID = 'SuiSuiView.Installed'
 INSTALLER_KEY = r'Software\BK927\SuiSuiView\Installer'
 CAPABILITIES = rf'Software\BK927\SuiSuiView\Associations\{APP_ID}\Capabilities'
+# The finish dialog's "Open Windows Default Apps" box. Type 51 puts explorer's
+# path in a property, then type 50 runs it with SuiSuiView's own page in
+# Settings > Apps > Default apps (registered under RegisteredApplications).
+OPEN_DEFAULT_APPS_PROPERTY = 'SUI_OPEN_DEFAULT_APPS'
+EXPLORER_PROPERTY = 'SUI_EXPLORER'
+SET_EXPLORER_ACTION = 'SetExplorerPath'
+OPEN_DEFAULT_APPS_ACTION = 'OpenDefaultApps'
+DEFAULT_APPS_URI = f'ms-settings:defaultapps?registeredAppUser={APP_ID}'
 
 
 def identity(prefix: str, value: str) -> str:
@@ -45,12 +53,19 @@ def add_ui(product):
     ui = node(product, 'UI', Id='SuiSuiViewUI')
     node(ui, 'TextStyle', Id='Normal', FaceName='Segoe UI', Size='9')
     node(ui, 'Property', Id='DefaultUIFont', Value='Normal')
-    def dialog(name, message, button, event, value):
+    def dialog(name, message, button, event, value, before=()):
         d = node(ui, 'Dialog', Id=name, Width=370, Height=180, Title='SuiSuiView Setup')
-        node(d, 'Control', Id='Message', Type='Text', X=20, Y=25, Width=330, Height=85, Text=message)
+        node(d, 'Control', Id='Message', Type='Text', X=20, Y=25, Width=330, Height=80, Text=message)
         c = node(d, 'Control', Id='Continue', Type='PushButton', X=260, Y=145, Width=90, Height=20,
                  Text=button, Default='yes')
-        node(c, 'Publish', Event=event, Value=value).text = '1'
+        # Events run in Order, so actions listed in `before` run ahead of the
+        # one that closes the dialog. wixl reads the Condition attribute; the
+        # text keeps the WiX v3 form.
+        for order, (action, condition) in enumerate(before, 1):
+            node(c, 'Publish', Event='DoAction', Value=action, Order=order,
+                 Condition=condition).text = condition
+        last = {'Order': len(before) + 1} if before else {}
+        node(c, 'Publish', Event=event, Value=value, **last).text = '1'
         return d
     d = dialog('WelcomeDlg', 'Install or repair SuiSuiView for your Windows account.\n\n'
                'No administrator access is required. Existing default apps are preserved.\n'
@@ -58,8 +73,17 @@ def add_ui(product):
     c = node(d, 'Control', Id='Cancel', Type='PushButton', X=160, Y=145, Width=90, Height=20,
              Text='Cancel', Cancel='yes')
     node(c, 'Publish', Event='EndDialog', Value='Exit').text = '1'
-    dialog('ExitDlg', 'SuiSuiView setup completed. Open SuiSuiView from the Start menu.\n\n'
-           'Choose default file types in Windows Settings when needed.', 'Finish', 'EndDialog', 'Return')
+    # Setup never changes default apps; Windows lets only the user choose
+    # them. The unchecked box offers the Settings page where that happens.
+    checked = f'{OPEN_DEFAULT_APPS_PROPERTY} = "1"'
+    d = dialog('ExitDlg', 'SuiSuiView setup completed. Open SuiSuiView from the Start menu.\n\n'
+               'SuiSuiView is now in Open with. Windows lets only you choose default apps:\n'
+               'select SuiSuiView in Windows Default Apps to open your images with it.',
+               'Finish', 'EndDialog', 'Return',
+               before=[(SET_EXPLORER_ACTION, checked), (OPEN_DEFAULT_APPS_ACTION, checked)])
+    node(d, 'Control', Id='OpenDefaultApps', Type='CheckBox', X=20, Y=112, Width=330, Height=17,
+         Property=OPEN_DEFAULT_APPS_PROPERTY, CheckBoxValue='1',
+         Text='Open Windows Default Apps after setup')
     dialog('ErrorDlg', 'Setup did not complete. No successful installation is claimed.\n'
            'Use the Windows Installer log to diagnose the failure.', 'Close', 'EndDialog', 'Return')
     dialog('CancelDlg', 'Setup was cancelled.', 'Close', 'EndDialog', 'Return')
@@ -177,6 +201,10 @@ def make_xml(payload: Path, manifest: dict, version: str, destination: Path, cle
          WorkingDirectory='INSTALLDIR')
     node(shortcut, 'RegistryValue', Root='HKCU', Key=INSTALLER_KEY, Name='StartMenu', Value='1', Type='integer', KeyPath='yes')
     node(shortcut, 'RemoveFolder', Id='RemoveMenu', On='uninstall')
+    node(product, 'CustomAction', Id=SET_EXPLORER_ACTION, Property=EXPLORER_PROPERTY,
+         Value='[WindowsFolder]explorer.exe')
+    node(product, 'CustomAction', Id=OPEN_DEFAULT_APPS_ACTION, Property=EXPLORER_PROPERTY,
+         ExeCommand=DEFAULT_APPS_URI, Return='asyncNoWait')
     node(product, 'UIRef', Id='SuiSuiViewUI')
     add_ui(node(wix, 'Fragment'))
     ET.indent(wix)

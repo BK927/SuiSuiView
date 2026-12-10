@@ -212,6 +212,10 @@ pub const STRIP_WHEEL_SCROLL_PCT_MAX: u32 = 1200;
 pub const STRIP_DRAG_SCROLL_PCT_MIN: u32 = 100;
 pub const STRIP_DRAG_SCROLL_PCT_MAX: u32 = 400;
 
+/// Seconds each page stays on screen in a slideshow.
+pub const SLIDESHOW_INTERVAL_SECS_MIN: u32 = 1;
+pub const SLIDESHOW_INTERVAL_SECS_MAX: u32 = 600;
+
 /// Fixed total-memory budgets (bytes) for the preset modes. These caps dominate every cache
 /// pool; the current-page working set is always exempt so display never breaks.
 pub const SAVER_TOTAL_BUDGET_BYTES: usize = 128 * 1024 * 1024;
@@ -468,6 +472,16 @@ pub struct AppSettings {
     /// plugins stay off until they appear here.
     #[serde(default)]
     pub enabled_plugins: Vec<String>,
+    /// The one-time "make SuiSuiView the default app" hint has been shown to
+    /// a registered copy (Windows only).
+    #[serde(default)]
+    pub default_app_hint_shown: bool,
+    #[serde(default = "default_slideshow_interval_secs")]
+    pub slideshow_interval_secs: u32,
+    /// Program "Open in external editor" starts with the page's file. Empty:
+    /// the file's Windows default app.
+    #[serde(default)]
+    pub external_editor_path: String,
 }
 
 impl AppSettings {
@@ -495,6 +509,9 @@ impl AppSettings {
         self.strip_drag_scroll_pct = self
             .strip_drag_scroll_pct
             .clamp(STRIP_DRAG_SCROLL_PCT_MIN, STRIP_DRAG_SCROLL_PCT_MAX);
+        self.slideshow_interval_secs = self
+            .slideshow_interval_secs
+            .clamp(SLIDESHOW_INTERVAL_SECS_MIN, SLIDESHOW_INTERVAL_SECS_MAX);
 
         adopt_default_bindings_for_new_commands(&mut self.key_bindings, &mut self.seen_commands);
     }
@@ -616,6 +633,9 @@ impl Default for AppSettings {
             mouse_bindings: default_mouse_bindings(),
             seen_commands: CommandId::ALL.to_vec(),
             enabled_plugins: Vec::new(),
+            default_app_hint_shown: false,
+            slideshow_interval_secs: default_slideshow_interval_secs(),
+            external_editor_path: String::new(),
         }
     }
 }
@@ -721,6 +741,10 @@ fn default_strip_wheel_scroll_pct() -> u32 {
 
 fn default_strip_drag_scroll_pct() -> u32 {
     150
+}
+
+fn default_slideshow_interval_secs() -> u32 {
+    5
 }
 
 fn default_cpu_upscale_filter() -> CpuScaleFilter {

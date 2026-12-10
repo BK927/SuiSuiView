@@ -1,6 +1,7 @@
 //! Per-user registration. Each installation owns a distinct namespace; UserChoice
 //! and extension defaults are deliberately outside the write set.
 use std::collections::BTreeSet;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
@@ -260,20 +261,219 @@ fn registered_extensions_in(
     Ok(registered)
 }
 
+/// The general Default Apps page, for a copy Windows does not list as an app.
+const DEFAULT_APPS_PAGE: &str = "ms-settings:defaultapps";
+
 pub(in crate::app) fn open_windows_default_apps_for_suisuiview() -> Result<(), String> {
-    // A packaged app registers through its manifest, under its own AUMID.
-    let target = match super::packaged_app_user_model_id() {
-        Some(aumid) => format!("ms-settings:defaultapps?registeredAUMID={aumid}"),
-        None => format!(
-            "ms-settings:defaultapps?registeredAppUser={}",
-            Context::current()?.id
-        ),
+    let aumid = super::packaged_app_user_model_id();
+    let registered_name = match aumid {
+        Some(_) => None,
+        None => {
+            let context = Context::current()?;
+            WindowsRegistry
+                .read(REGISTERED_APPS, &context.id)?
+                .is_some()
+                .then_some(context.id)
+        }
     };
+    let target = default_apps_uri(aumid.as_deref(), registered_name.as_deref());
     Command::new("explorer.exe")
         .arg(target)
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// The Settings page that lists SuiSuiView's file types. A packaged app is
+/// registered through its manifest under its AUMID; the MSI and the ZIP
+/// edition register under `HKCU\Software\RegisteredApplications`. A copy that
+/// is not registered has no page of its own, so it gets the general one.
+fn default_apps_uri(packaged_aumid: Option<&str>, registered_name: Option<&str>) -> String {
+    match (packaged_aumid, registered_name) {
+        (Some(aumid), _) => format!("{DEFAULT_APPS_PAGE}?registeredAUMID={aumid}"),
+        (None, Some(name)) => format!("{DEFAULT_APPS_PAGE}?registeredAppUser={name}"),
+        (None, None) => DEFAULT_APPS_PAGE.to_owned(),
+    }
+}
+
+/// What Windows currently opens a file type with. Read-only: AssocQueryString
+/// resolves the user's choice without admin rights and without changing it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct AssociationOwner {
+    prog_id: Option<String>,
+    app_id: Option<String>,
+    executable: Option<String>,
+}
+
+/// How this copy appears in an association: its ProgID namespace for the MSI
+/// and ZIP editions, its AUMID for the Store edition, and its executable.
+struct OwnIdentity {
+    prog_id_prefix: Option<String>,
+    app_user_model_id: Option<String>,
+    executable: Option<String>,
+}
+
+impl OwnIdentity {
+    fn current() -> Self {
+        let aumid = super::packaged_app_user_model_id();
+        let context = Context::current().ok();
+        Self {
+            prog_id_prefix: match aumid {
+                Some(_) => None,
+                None => context.as_ref().map(|context| format!("{}.", context.id)),
+            },
+            app_user_model_id: aumid,
+            executable: context.map(|context| context.executable),
+        }
+    }
+
+    fn owns(&self, owner: &AssociationOwner) -> bool {
+        let prog_id_matches = owner
+            .prog_id
+            .as_ref()
+            .zip(self.prog_id_prefix.as_ref())
+            .is_some_and(|(prog_id, prefix)| {
+                prog_id.len() > prefix.len()
+                    && prog_id.is_char_boundary(prefix.len())
+                    && prog_id[..prefix.len()].eq_ignore_ascii_case(prefix)
+            });
+        let app_id_matches = owner
+            .app_id
+            .as_ref()
+            .zip(self.app_user_model_id.as_ref())
+            .is_some_and(|(owner, ours)| owner.eq_ignore_ascii_case(ours));
+        let executable_matches = owner
+            .executable
+            .as_ref()
+            .zip(self.executable.as_ref())
+            .is_some_and(|(owner, ours)| same_executable(owner, ours));
+        prog_id_matches || app_id_matches || executable_matches
+    }
+}
+
+fn same_executable(left: &str, right: &str) -> bool {
+    let normalize = |path: &str| {
+        crate::core::package::strip_verbatim_prefix(Path::new(path.trim_matches('"')))
+            .to_string_lossy()
+            .to_lowercase()
+    };
+    normalize(left) == normalize(right)
+}
+
+/// The extensions among `extensions` that Windows does not open with this copy
+/// of SuiSuiView. Reads the current associations only; it never changes them.
+pub(in crate::app) fn extensions_not_defaulted(extensions: &[String]) -> Vec<String> {
+    let identity = OwnIdentity::current();
+    extensions
+        .iter()
+        .filter(|extension| !identity.owns(&association_owner(extension)))
+        .cloned()
+        .collect()
+}
+
+/// Opens `path` with the app Windows opens its type with. When that app is
+/// this copy of SuiSuiView, Windows' Open with dialog asks instead, so the
+/// page does not come straight back here; the dialog never offers to change
+/// the default. Call from a worker thread: the shell may block, and it needs
+/// COM on the calling thread.
+pub(in crate::app) fn open_with_default_app(path: &Path) -> Result<(), String> {
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        SHOpenWithDialog, ShellExecuteExW, OAIF_EXEC, OAIF_HIDE_REGISTRATION, OPENASINFO,
+        SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    /// HRESULT_FROM_WIN32(ERROR_CANCELLED): the user closed the dialog.
+    const CANCELLED: i32 = 0x8007_04C7_u32 as i32;
+
+    let opens_here = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            OwnIdentity::current().owns(&association_owner(&format!(".{extension}")))
+        });
+    let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: COM is initialized for this thread only and balanced below.
+    let com = unsafe {
+        CoInitializeEx(
+            std::ptr::null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        )
+    };
+    let result = if opens_here {
+        let info = OPENASINFO {
+            pcszFile: file.as_ptr(),
+            pcszClass: std::ptr::null(),
+            oaifInFlags: OAIF_EXEC | OAIF_HIDE_REGISTRATION,
+        };
+        // SAFETY: `info` and the NUL-terminated path outlive the call.
+        let hr = unsafe { SHOpenWithDialog(std::ptr::null_mut(), &info) };
+        if hr >= 0 || hr == CANCELLED {
+            Ok(())
+        } else {
+            Err(format!("HRESULT 0x{:08X}", hr as u32))
+        }
+    } else {
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC,
+            lpFile: file.as_ptr(),
+            nShow: SW_SHOWNORMAL,
+            ..Default::default()
+        };
+        // SAFETY: `info` is initialized and the path outlives the call.
+        if unsafe { ShellExecuteExW(&mut info) } != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error().to_string())
+        }
+    };
+    if com >= 0 {
+        // SAFETY: balances the successful CoInitializeEx above.
+        unsafe { CoUninitialize() };
+    }
+    result
+}
+
+fn association_owner(extension: &str) -> AssociationOwner {
+    use windows_sys::Win32::UI::Shell::{ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE, ASSOCSTR_PROGID};
+    AssociationOwner {
+        prog_id: assoc_query_string(extension, ASSOCSTR_PROGID),
+        app_id: assoc_query_string(extension, ASSOCSTR_APPID),
+        executable: assoc_query_string(extension, ASSOCSTR_EXECUTABLE),
+    }
+}
+
+fn assoc_query_string(
+    extension: &str,
+    kind: windows_sys::Win32::UI::Shell::ASSOCSTR,
+) -> Option<String> {
+    use windows_sys::Win32::UI::Shell::{
+        AssocQueryStringW, ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_NOTRUNCATE,
+    };
+    let extension: Vec<u16> = extension.encode_utf16().chain(Some(0)).collect();
+    let mut buffer = vec![0u16; 2048];
+    let mut length = buffer.len() as u32;
+    // SAFETY: both strings are NUL-terminated and `length` is the buffer size
+    // in characters; NOTRUNCATE makes a too-small buffer fail instead.
+    let result = unsafe {
+        AssocQueryStringW(
+            ASSOCF_INIT_IGNOREUNKNOWN | ASSOCF_NOTRUNCATE,
+            kind,
+            extension.as_ptr(),
+            std::ptr::null(),
+            buffer.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    if result < 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    let value = String::from_utf16_lossy(&buffer[..end]);
+    (!value.is_empty()).then_some(value)
 }
 
 #[cfg(test)]

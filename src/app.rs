@@ -26,6 +26,7 @@ mod debug_compare;
 mod delete_dialog;
 mod deletion;
 mod edge_prompt;
+mod external_open;
 pub(crate) mod fast_start;
 #[cfg(target_os = "windows")]
 mod file_associations;
@@ -37,8 +38,10 @@ mod keyboard;
 pub(crate) mod monitor_color;
 mod navigation;
 mod opening;
+mod overview;
 mod perf;
 mod platform;
+mod print;
 mod realtime_sr;
 mod refresh;
 mod runtime;
@@ -52,6 +55,7 @@ mod settings_reading;
 mod settings_rendering;
 mod settings_view;
 mod sibling_books;
+mod slideshow;
 mod texture_prewarm;
 mod ui;
 mod update_loop;
@@ -181,6 +185,10 @@ pub struct SuiSuiViewApp {
     settings_section: settings::SettingsSection,
     #[cfg(target_os = "windows")]
     file_association_selection: file_associations::FileAssociationSelection,
+    #[cfg(target_os = "windows")]
+    default_app_check: file_associations::DefaultAppCheck,
+    #[cfg(target_os = "windows")]
+    default_app_hint: file_associations::DefaultAppHint,
     pending_gpu_acceleration: Option<bool>,
     startup_reveal_pending: bool,
     // Set when the app asks to close (esc-to-quit, restart, etc). The winit
@@ -246,6 +254,15 @@ pub struct SuiSuiViewApp {
     /// accumulator: no book switch has ever reset it.
     strip_last_scroll_dir: NavigationDirection,
     bookmark_thumbnails: Option<BookmarkThumbnails>,
+    /// The thumbnail overview's decode thread, started on first use. The
+    /// overview's grid and thumbnails are per book, in the session.
+    overview_worker: Option<overview::OverviewWorker>,
+    /// A running slideshow. App state: it carries on into the next book.
+    slideshow: Option<slideshow::SlideshowClock>,
+    /// The result of an "Open in external editor" still in progress.
+    external_open: Option<Receiver<Result<(), String>>>,
+    /// The print dialog and job, while open; the slideshow waits for it.
+    print_job: Option<print::PrintJob>,
     gpu_effects_available: bool,
     gpu_target_format: Option<wgpu::TextureFormat>,
     /// Lazily compiled Glow draw-time kernel-upscale program, shared with the
@@ -353,6 +370,10 @@ impl SuiSuiViewApp {
             settings_section: settings::SettingsSection::default(),
             #[cfg(target_os = "windows")]
             file_association_selection: file_associations::FileAssociationSelection::default(),
+            #[cfg(target_os = "windows")]
+            default_app_check: file_associations::DefaultAppCheck::default(),
+            #[cfg(target_os = "windows")]
+            default_app_hint: file_associations::DefaultAppHint::default(),
             pending_gpu_acceleration: None,
             startup_reveal_pending,
             close_requested: false,
@@ -394,6 +415,10 @@ impl SuiSuiViewApp {
             strip_dim_scan: None,
             strip_last_scroll_dir: NavigationDirection::Forward,
             bookmark_thumbnails: None,
+            overview_worker: None,
+            slideshow: None,
+            external_open: None,
+            print_job: None,
             // Both stages start on Glow; the WGPU stage patches these in
             // `begin_handoff` once its render state is available.
             gpu_effects_available: false,
@@ -452,6 +477,9 @@ impl SuiSuiViewApp {
         } else if let Some(path) = startup_open_path {
             app.open_path(path);
         }
+        #[cfg(target_os = "windows")]
+        app.start_default_app_hint_check();
+        external_open::spawn_startup_cleanup();
         perf::record_app_new(app_started);
         app
     }

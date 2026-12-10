@@ -56,6 +56,9 @@ impl SuiSuiViewApp {
         if let Some(thumbnails) = self.bookmark_thumbnails.as_mut() {
             thumbnails.drain(ctx);
         }
+        self.drain_overview_events(ctx);
+        self.poll_external_open();
+        self.poll_print_job();
         if self.loader_pending {
             ctx.request_repaint_after(Duration::from_millis(25));
         }
@@ -76,6 +79,7 @@ impl SuiSuiViewApp {
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("handle_keyboard");
         self.drive_queued_sibling_book_turn(ctx);
+        self.drive_slideshow(ctx);
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("drive_queued_sibling_book_before_viewer");
         self.maintain_native_window_state(ctx);
@@ -95,6 +99,8 @@ impl SuiSuiViewApp {
         self.show_top_bar(ctx);
         self.show_adjustment_window(ctx);
         self.show_status_surfaces(ctx);
+        #[cfg(target_os = "windows")]
+        self.show_default_app_hint(ctx);
         self.show_settings_window(ctx);
         self.show_about_window(ctx);
         self.show_fast_start_failure_dialog(ctx);
@@ -106,7 +112,13 @@ impl SuiSuiViewApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
-                self.show_viewer(ui, ctx);
+                // The overview replaces the viewer, which is not painted
+                // while it is open.
+                if self.session.overview.is_open() {
+                    self.show_overview(ui, ctx);
+                } else {
+                    self.show_viewer(ui, ctx);
+                }
                 self.paint_refine_frame_finish(ui.painter(), ui.max_rect());
             });
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]

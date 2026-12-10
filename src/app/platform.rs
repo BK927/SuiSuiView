@@ -157,6 +157,45 @@ pub(in crate::app) fn reveal_in_file_manager(path: &Path) -> Result<(), String> 
     }
 }
 
+/// Opens `path` in `editor`, or with the file type's default app when no
+/// editor is set. Blocks on the shell, so call it from a worker thread.
+pub(in crate::app) fn open_with_external_app(
+    path: &Path,
+    editor: Option<&Path>,
+) -> Result<(), String> {
+    // Other programs get a plain path: the Store edition's real path, without
+    // the `\\?\` prefix many editors cannot open.
+    #[cfg(target_os = "windows")]
+    let path =
+        crate::core::package::strip_verbatim_prefix(&package::path_for_explorer(path)).into_owned();
+    #[cfg(not(target_os = "windows"))]
+    let path = path.to_path_buf();
+    if let Some(editor) = editor {
+        return Command::new(editor)
+            .arg(&path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        associations::open_with_default_app(&path)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        Command::new(opener)
+            .arg(&path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+}
+
 pub(in crate::app) fn restart_current_process(reopen_path: Option<&Path>) -> Result<(), String> {
     restart_current_process_with_env(reopen_path, false)
 }
@@ -237,9 +276,13 @@ mod associations;
 #[cfg(target_os = "windows")]
 mod package;
 #[cfg(target_os = "windows")]
+mod print;
+#[cfg(target_os = "windows")]
 pub(in crate::app) use associations::{
-    open_windows_default_apps_for_suisuiview, register_file_associations,
+    extensions_not_defaulted, open_windows_default_apps_for_suisuiview, register_file_associations,
     registered_file_extensions, unregister_file_associations,
 };
 #[cfg(target_os = "windows")]
 pub(in crate::app) use package::{is_packaged, packaged_app_user_model_id};
+#[cfg(target_os = "windows")]
+pub(in crate::app) use print::{main_window_handle, ComApartment, PrintImage, Printer};

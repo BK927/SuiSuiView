@@ -601,6 +601,62 @@ fn show_general_settings(
             );
         },
     );
+    ui.add_space(8.0);
+    show_external_editor_setting(ui, draft, changed, i18n);
+}
+
+/// The program "Open in external editor" uses. Chosen with the file picker
+/// rather than typed, so every change is a whole, existing path.
+fn show_external_editor_setting(
+    ui: &mut egui::Ui,
+    draft: &mut AppSettings,
+    changed: &mut bool,
+    i18n: I18n,
+) {
+    setting_group(
+        ui,
+        &i18n.text("settings.general.external_editor.title"),
+        &i18n.text("settings.general.external_editor.desc"),
+        |ui| {
+            let current = draft.external_editor_path.trim().to_owned();
+            let shown = if current.is_empty() {
+                i18n.text("settings.general.external_editor.default")
+            } else {
+                current.clone()
+            };
+            ui.label(RichText::new(shown).size(13.0).color(theme::TEXT_PRIMARY));
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button(i18n.text("settings.general.external_editor.choose"))
+                    .clicked()
+                {
+                    let dialog = rfd::FileDialog::new();
+                    #[cfg(target_os = "windows")]
+                    let dialog = dialog.add_filter(
+                        i18n.text("settings.general.external_editor.programs"),
+                        &["exe"],
+                    );
+                    if let Some(path) = dialog.pick_file() {
+                        draft.external_editor_path = path.display().to_string();
+                        *changed = true;
+                    }
+                }
+                if ui
+                    .add_enabled(
+                        !current.is_empty(),
+                        egui::Button::new(
+                            i18n.text("settings.general.external_editor.use_default"),
+                        ),
+                    )
+                    .clicked()
+                {
+                    draft.external_editor_path.clear();
+                    *changed = true;
+                }
+            });
+        },
+    );
 }
 
 pub(in crate::app) fn setting_group(

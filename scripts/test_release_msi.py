@@ -66,3 +66,31 @@ class InstallerAuthoring(unittest.TestCase):
             verify_payload(payload, extracted)
             (installed / 'licenses/LICENSE').write_text('wrong license')
             with self.assertRaises(RuntimeError): verify_payload(payload, extracted)
+
+    def test_finish_dialog_offers_default_apps_without_changing_defaults(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            payload = root / 'payload'
+            payload.mkdir()
+            (payload / 'suisuiview.exe').write_bytes(b'fixture')
+            association = {'known_extensions': ['.png', '.cbz'], 'default_extensions': ['.png', '.cbz']}
+            make_xml(payload, association, '0.1.0', root / 'setup.wxs')
+            tree = ET.parse(root / 'setup.wxs')
+            ns = {'w': 'http://schemas.microsoft.com/wix/2006/wi'}
+            exit_dialog = tree.find(".//w:Dialog[@Id='ExitDlg']", ns)
+            box = exit_dialog.find("w:Control[@Type='CheckBox']", ns)
+            self.assertEqual(box.get('Property'), 'SUI_OPEN_DEFAULT_APPS')
+            self.assertEqual(box.get('CheckBoxValue'), '1')
+            # Unchecked unless the user ticks it: no Property row sets it.
+            self.assertIsNone(tree.find(".//w:Property[@Id='SUI_OPEN_DEFAULT_APPS']", ns))
+            events = exit_dialog.findall("w:Control[@Id='Continue']/w:Publish", ns)
+            self.assertEqual([(e.get('Event'), e.get('Value'), e.get('Order')) for e in events],
+                             [('DoAction', 'SetExplorerPath', '1'), ('DoAction', 'OpenDefaultApps', '2'),
+                              ('EndDialog', 'Return', '3')])
+            self.assertTrue(all(e.get('Condition') == 'SUI_OPEN_DEFAULT_APPS = "1"' for e in events[:2]))
+            actions = {e.get('Id'): e for e in tree.findall('.//w:CustomAction', ns)}
+            self.assertEqual(actions['SetExplorerPath'].get('Value'), '[WindowsFolder]explorer.exe')
+            self.assertEqual(actions['OpenDefaultApps'].get('Property'), 'SUI_EXPLORER')
+            self.assertEqual(actions['OpenDefaultApps'].get('ExeCommand'),
+                             f'ms-settings:defaultapps?registeredAppUser={APP_ID}')
+            self.assertEqual(actions['OpenDefaultApps'].get('Return'), 'asyncNoWait')
