@@ -181,6 +181,22 @@ impl SuiSuiViewApp {
         self.delete_job.is_some()
     }
 
+    #[cfg(test)]
+    pub(in crate::app) fn set_pending_delete_job_for_test(&mut self, target: PathBuf) {
+        let (_sender, receiver) = bounded(1);
+        self.delete_job = Some(DeleteJob {
+            receiver,
+            mode: DeleteMode::Permanent,
+            target: target.clone(),
+            restore: DeleteOpenPlan {
+                path: target,
+                direction: NavigationDirection::Forward,
+                explicit_page: Some(0),
+            },
+            view_fallback: self.open_view_fallback(),
+        });
+    }
+
     fn start_delete(&mut self, mode: DeleteMode, plan: DeleteAfterPlan) {
         // Nothing may act on the book while it is deleted: drop what was
         // waiting to, and `delete_in_progress` holds off the rest.
@@ -195,6 +211,11 @@ impl SuiSuiViewApp {
             self.notify(self.i18n().text("status.delete_busy"));
             return;
         }
+        // Release any background worker handles (prescan, overview, bookmark
+        // thumbnail cache, adjacent seed) and, for archive deletes, the open
+        // session source itself so Windows does not hold an open file handle
+        // against the target while Recycle Bin or remove_file runs.
+        self.release_handles_for_delete(&plan.target, plan.subject.origin);
 
         let DeleteAfterPlan {
             target,
@@ -208,8 +229,7 @@ impl SuiSuiViewApp {
         let spawned = std::thread::Builder::new()
             .name("suisuiview-delete".to_owned())
             .spawn(move || {
-                let _ = sender.send(run_delete(mode, &thread_target, successor));
-                ctx.request_repaint();
+                run_delete_thread_body(sender, ctx, || run_delete(mode, &thread_target, successor));
             });
         let job = DeleteJob {
             receiver,
@@ -227,6 +247,25 @@ impl SuiSuiViewApp {
                 };
                 self.finish_delete(job, outcome);
             }
+        }
+    }
+
+    pub(in crate::app) fn release_handles_for_delete(
+        &mut self,
+        target: &Path,
+        origin: OpenOrigin,
+    ) {
+        self.cancel_strip_dim_scan_blocking();
+        self.close_overview();
+        if let Some(worker) = self.overview_worker.as_ref() {
+            worker.release_blocking();
+        }
+        if let Some(thumbnails) = self.bookmark_thumbnails.as_ref() {
+            thumbnails.evict_source_blocking(target);
+        }
+        self.drop_adjacent_seed_matching_path(target);
+        if matches!(origin, OpenOrigin::ZipCbz | OpenOrigin::PluginFile) {
+            self.session.source = None;
         }
     }
 
@@ -280,7 +319,7 @@ impl SuiSuiViewApp {
         self.egui_ctx.request_repaint();
     }
 
-    fn current_delete_after_plan(&self) -> Option<DeleteAfterPlan> {
+    pub(in crate::app) fn current_delete_after_plan(&self) -> Option<DeleteAfterPlan> {
         let source = self.session.source.as_ref()?;
         delete_after_plan_for(
             self.session.open_origin?,
@@ -307,6 +346,22 @@ impl SuiSuiViewApp {
 
 fn can_begin_delete(loader_pending: bool) -> bool {
     !loader_pending
+}
+
+/// Runs the delete closure on the background thread and guarantees a UI repaint
+/// even if the delete implementation panics, so `delete_in_progress_blocker`
+/// never stays stuck until unrelated input arrives.
+fn run_delete_thread_body(
+    sender: crossbeam_channel::Sender<DeleteOutcome>,
+    ctx: egui::Context,
+    work: impl FnOnce() -> DeleteOutcome,
+) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    if let Ok(outcome) = result {
+        let _ = sender.send(outcome);
+    }
+    drop(sender);
+    ctx.request_repaint();
 }
 
 /// The delete thread's work: find what to open next while the target is still
@@ -877,6 +932,34 @@ mod tests {
     fn delete_confirmation_is_not_started_while_another_book_is_loading() {
         assert!(!can_begin_delete(true));
         assert!(can_begin_delete(false));
+    }
+
+    #[test]
+    fn delete_thread_panic_still_requests_repaint_and_disconnects() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let ctx = egui::Context::default();
+        let repaints = Arc::new(AtomicUsize::new(0));
+        let repaints_cb = repaints.clone();
+        ctx.set_request_repaint_callback(move |_| {
+            repaints_cb.fetch_add(1, Ordering::Relaxed);
+        });
+        let (sender, receiver) = crossbeam_channel::bounded(1);
+        super::run_delete_thread_body(sender, ctx, || {
+            panic!("simulated delete panic");
+        });
+
+        assert_eq!(
+            receiver.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Disconnected)
+        );
+        assert!(
+            repaints.load(Ordering::Relaxed) >= 1,
+            "panicking delete thread must still request a UI repaint"
+        );
     }
 
     struct FakeSource {

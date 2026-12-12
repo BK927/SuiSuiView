@@ -222,6 +222,9 @@ impl SuiSuiViewApp {
 
         if self.session.source.is_none() {
             self.session.current_view_state = None;
+            if self.delete_in_progress() {
+                return;
+            }
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,

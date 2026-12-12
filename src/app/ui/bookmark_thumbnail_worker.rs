@@ -72,6 +72,11 @@ pub(super) fn run_thumbnail_worker(
                 Ok(BookmarkThumbnailCommand::ForgetRemoved { store, generation }) => {
                     pending_forget = Some((*store, generation));
                 }
+                Ok(BookmarkThumbnailCommand::EvictSource { path, done }) => {
+                    worker.evict_source(&path);
+                    requests.retain(|req| !thumbnail_request_matches_path(req, &path));
+                    let _ = done.send(());
+                }
                 Ok(BookmarkThumbnailCommand::Shutdown) => {
                     shutting_down = true;
                 }
@@ -109,6 +114,11 @@ pub(super) fn run_thumbnail_worker(
                 }),
                 Ok(BookmarkThumbnailCommand::ForgetRemoved { store, generation }) => {
                     pending_forget = Some((*store, generation));
+                }
+                Ok(BookmarkThumbnailCommand::EvictSource { path, done }) => {
+                    worker.evict_source(&path);
+                    requests.retain(|req| !thumbnail_request_matches_path(req, &path));
+                    let _ = done.send(());
                 }
                 Ok(BookmarkThumbnailCommand::Shutdown) | Err(_) => {
                     shutting_down = true;
@@ -311,6 +321,38 @@ impl ThumbnailWorkerState {
         }
         self.thumbnail_writes_since_prune = 0;
         true
+    }
+
+    fn evict_source(&mut self, target: &Path) {
+        let keys_to_remove: Vec<PathBuf> = self
+            .sources
+            .iter()
+            .filter(|(key, cached)| {
+                paths_match(key, target) || paths_match(cached.source.source_path(), target)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys_to_remove {
+            self.sources.pop(&key);
+        }
+    }
+}
+
+fn thumbnail_request_matches_path(request: &QueuedThumbnailRequest, target: &Path) -> bool {
+    match request.source.as_ref() {
+        Some(ThumbnailSource::Opened(source)) => paths_match(source.source_path(), target),
+        Some(ThumbnailSource::KnownPath(path)) => paths_match(path, target),
+        None => false,
+    }
+}
+
+fn paths_match(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
     }
 }
 

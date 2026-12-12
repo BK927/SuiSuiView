@@ -25,6 +25,7 @@ use std::io::Cursor;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 /// Header prefix read per page; enough for every supported format's dimension
 /// fields without pulling the whole image.
@@ -35,6 +36,11 @@ const STRIP_DIM_BATCH: usize = 16;
 const STRIP_DIM_REQUEST_QUEUE: usize = 4;
 /// Delivered batches buffered before the worker blocks on the drain.
 const STRIP_DIM_EVENT_QUEUE: usize = 64;
+
+enum StripDimScanCommand {
+    Scan(StripDimScanJob),
+    Sync(Sender<()>),
+}
 
 struct StripDimScanJob {
     generation: u64,
@@ -48,14 +54,14 @@ pub(in crate::app) struct StripDimBatch {
 }
 
 pub(in crate::app) struct StripDimScanWorker {
-    tx: Sender<StripDimScanJob>,
+    tx: Sender<StripDimScanCommand>,
     rx: Receiver<StripDimBatch>,
     generation: Arc<AtomicU64>,
 }
 
 impl StripDimScanWorker {
     pub(in crate::app) fn new(ctx: egui::Context) -> Self {
-        let (request_tx, request_rx) = bounded::<StripDimScanJob>(STRIP_DIM_REQUEST_QUEUE);
+        let (request_tx, request_rx) = bounded::<StripDimScanCommand>(STRIP_DIM_REQUEST_QUEUE);
         let (event_tx, event_rx) = bounded::<StripDimBatch>(STRIP_DIM_EVENT_QUEUE);
         let generation = Arc::new(AtomicU64::new(0));
         let worker_generation = generation.clone();
@@ -63,7 +69,14 @@ impl StripDimScanWorker {
         let _ = thread::Builder::new()
             .name("suisuiview-strip-dims".to_owned())
             .spawn(move || {
-                while let Ok(job) = request_rx.recv() {
+                while let Ok(command) = request_rx.recv() {
+                    let job = match command {
+                        StripDimScanCommand::Scan(job) => job,
+                        StripDimScanCommand::Sync(done) => {
+                            let _ = done.send(());
+                            continue;
+                        }
+                    };
                     if job.generation != worker_generation.load(Ordering::Acquire) {
                         continue;
                     }
@@ -117,11 +130,26 @@ impl StripDimScanWorker {
         page_ids: Vec<PageId>,
     ) {
         // Best-effort: a full queue only holds stale jobs the worker will skip.
-        let _ = self.tx.try_send(StripDimScanJob {
+        let _ = self.tx.try_send(StripDimScanCommand::Scan(StripDimScanJob {
             generation,
             source,
             page_ids,
-        });
+        }));
+    }
+
+    pub(in crate::app) fn cancel_blocking(&self, next_generation: u64) {
+        self.set_generation(next_generation);
+        // Drain any buffered batches so a worker blocked on `deliver_batch`
+        // wakes immediately and drops its source handle.
+        while self.rx.try_recv().is_ok() {}
+        let (done_tx, done_rx) = bounded(1);
+        if self
+            .tx
+            .send_timeout(StripDimScanCommand::Sync(done_tx), Duration::from_millis(50))
+            .is_ok()
+        {
+            let _ = done_rx.recv_timeout(Duration::from_millis(200));
+        }
     }
 
     pub(in crate::app) fn try_recv(&self) -> Option<StripDimBatch> {
@@ -227,6 +255,13 @@ impl SuiSuiViewApp {
         let generation = self.strip_dim_scan_generation;
         self.ensure_strip_dim_scan_worker()
             .enqueue(generation, source, page_ids);
+    }
+
+    pub(in crate::app) fn cancel_strip_dim_scan_blocking(&mut self) {
+        self.strip_dim_scan_generation = self.strip_dim_scan_generation.wrapping_add(1);
+        if let Some(worker) = self.strip_dim_scan.as_ref() {
+            worker.cancel_blocking(self.strip_dim_scan_generation);
+        }
     }
 
     pub(in crate::app) fn drain_strip_dim_scan_events(&mut self) {

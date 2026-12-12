@@ -151,6 +151,28 @@ impl SuiSuiViewApp {
         drop_adjacent_seed_caches_off_thread(std::mem::take(&mut self.adjacent_seed_cache));
     }
 
+    /// Synchronously drop any prefetched adjacent-book seed whose source points
+    /// at `target` (preserving seeds for other books such as the delete
+    /// successor). Used before deleting a file so no cached archive handle
+    /// outlives the delete request.
+    pub(in crate::app) fn drop_adjacent_seed_matching_path(&mut self, target: &Path) {
+        let canonical_target = target.canonicalize().ok();
+        let matches_target = |path: &Path| {
+            if path == target {
+                return true;
+            }
+            canonical_target.as_ref().is_some_and(|canon| {
+                path.canonicalize()
+                    .is_ok_and(|candidate| candidate == *canon)
+            })
+        };
+        // Drop matching entries inline on this thread rather than off-thread so
+        // their OS file handles are closed before deletion starts.
+        self.adjacent_seed_cache.retain(|cache| {
+            !matches_target(&cache.path) && !matches_target(cache.source.source_path())
+        });
+    }
+
     pub(in crate::app) fn request_adjacent_seed_prefetch(&mut self) {
         if !perf::adjacent_seed_prefetch_enabled() || self.session.source.is_none() {
             return;

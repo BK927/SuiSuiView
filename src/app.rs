@@ -2903,6 +2903,197 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    fn write_synthetic_cbz(path: &Path, page_names: &[&str]) {
+        use image::{codecs::png::PngEncoder, ColorType, ImageEncoder};
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let file = fs::File::create(path).expect("create synthetic cbz");
+        let mut zip = zip::ZipWriter::new(file);
+        let options = SimpleFileOptions::default();
+        for (index, name) in page_names.iter().enumerate() {
+            let width = 16 + index as u32 * 4;
+            let pixels = vec![120u8; width as usize * 16 * 3];
+            let mut bytes = Vec::new();
+            PngEncoder::new(&mut bytes)
+                .write_image(&pixels, width, 16, ColorType::Rgb8.into())
+                .expect("encode synthetic png");
+            zip.start_file(*name, options).expect("zip start_file");
+            zip.write_all(&bytes).expect("zip write");
+        }
+        zip.finish().expect("zip finish");
+    }
+
+    #[test]
+    fn delete_archive_releases_open_handles_without_leaving_ghost_entry() {
+        let dir = temp_test_dir("delete-archive-handles");
+        let books_dir = dir.join("books");
+        fs::create_dir_all(&books_dir).expect("create books_dir");
+        let book1 = books_dir.join("book-1.cbz");
+        let book2 = books_dir.join("book-2.cbz");
+        write_synthetic_cbz(&book1, &["001.png"]);
+        write_synthetic_cbz(&book2, &["001.png"]);
+
+        let ctx = egui::Context::default();
+        let store = super::StateStore::open_in(&dir);
+        let mut app = super::SuiSuiViewApp::new(
+            super::runtime::AppRuntime::new(
+                ctx.clone(),
+                super::runtime::StartupReveal::HostManaged,
+            ),
+            store,
+            None,
+            None,
+            None,
+        );
+        let source: crate::core::source::SharedSource =
+            Arc::new(crate::core::source::ZipCbzSource::open(&book1).expect("open book1"));
+        let source_weak = Arc::downgrade(&source);
+        let book_id = source.book_id().to_owned();
+        app.session.book_id = Some(book_id.clone());
+        app.session.open_origin = Some(super::OpenOrigin::ZipCbz);
+        app.session.opened_path = Some(book1.clone());
+        app.session.source = Some(source);
+
+        // Cache book1's archive handle in the bookmark thumbnail worker too.
+        let mut thumbs = super::ui::BookmarkThumbnails::new(ctx.clone());
+        let book1_str = book1.to_string_lossy().to_string();
+        let _ = thumbs.thumbnail(
+            None,
+            &book_id,
+            Some(&book1_str),
+            0,
+            Some("001.png"),
+            crate::core::worker::DecodeOptions::default(),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut thumb_ready = false;
+        while std::time::Instant::now() < deadline {
+            thumbs.drain(&ctx);
+            if matches!(
+                thumbs.thumbnail(
+                    None,
+                    &book_id,
+                    Some(&book1_str),
+                    0,
+                    Some("001.png"),
+                    crate::core::worker::DecodeOptions::default(),
+                ),
+                super::ui::BookmarkThumbnailState::Ready { .. }
+            ) {
+                thumb_ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(thumb_ready, "bookmark thumbnail should load and cache source");
+        app.bookmark_thumbnails = Some(thumbs);
+
+        // On Windows, verify open OS handles currently block exclusive access
+        // (the same lock that breaks Recycle Bin moves and folder cleanup).
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let exclusive_before = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&book1);
+            assert!(
+                exclusive_before.is_err(),
+                "book1 should have open archive handles before delete"
+            );
+        }
+
+        // Releasing handles before delete must immediately drop both session
+        // and bookmark-thumbnail handles so exclusive OS access succeeds.
+        app.release_handles_for_delete(&book1, super::OpenOrigin::ZipCbz);
+        assert!(
+            source_weak.upgrade().is_none(),
+            "open archive SharedSource handle must be dropped before delete runs"
+        );
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let exclusive_after = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&book1);
+            assert!(
+                exclusive_after.is_ok(),
+                "after releasing handles, exclusive access to book1 must succeed: {exclusive_after:?}"
+            );
+        }
+
+        // Reinstall book1 and run the full end-to-end delete path as well.
+        let source2: crate::core::source::SharedSource =
+            Arc::new(crate::core::source::ZipCbzSource::open(&book1).expect("reopen book1"));
+        let source2_weak = Arc::downgrade(&source2);
+        app.session.source = Some(source2);
+        app.settings.confirm_delete = false;
+        let plan = app
+            .current_delete_after_plan()
+            .expect("delete plan for open cbz");
+        app.execute_delete_plan(super::commands::DeleteMode::Permanent, plan);
+        let delete_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while app.delete_in_progress() && std::time::Instant::now() < delete_deadline {
+            app.poll_delete_job();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!app.delete_in_progress(), "delete job should finish");
+        assert!(
+            source2_weak.upgrade().is_none(),
+            "execute_delete_plan must drop open archive SharedSource handle"
+        );
+        assert!(!book1.exists(), "deleted archive must be gone");
+
+        // Removing book2 and the parent directory must succeed immediately.
+        fs::remove_file(&book2).expect("remove book2");
+        let remove_dir_res = fs::remove_dir(&books_dir);
+        assert!(
+            remove_dir_res.is_ok(),
+            "parent directory removal must succeed immediately once archive handles are released: {remove_dir_res:?}"
+        );
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn page_arrows_ignore_clicks_while_delete_is_in_progress() {
+        let dir = temp_test_dir("delete-guards-page-arrows");
+        let (mut app, ctx, book_path) = strip_test_app(&dir, "arrow-guard", 5, false);
+        app.view_mode = ViewMode::Single;
+        app.settings.show_page_arrows = true;
+        app.session.current_page = 1;
+        app.set_pending_delete_job_for_test(book_path);
+
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+        // Right arrow button is centered at (rect.right() - 42, rect.center().y).
+        let arrow_pos = egui::pos2(rect.right() - 42.0, rect.center().y);
+
+        // Press then release directly on the right page-arrow zone while delete is running.
+        for pressed in [true, false] {
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::PointerMoved(arrow_pos));
+            input.events.push(egui::Event::PointerButton {
+                pos: arrow_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let _ = ctx.run(input, |ctx| {
+                app.paint_page_arrows(
+                    ctx,
+                    &ctx.layer_painter(egui::LayerId::background()),
+                    rect,
+                );
+            });
+        }
+
+        assert_eq!(app.session.current_page, 1);
+        assert!(app.session.pending_page_turn.is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     #[ignore = "release-only synthetic perf probe; run explicitly with --release -- --ignored --nocapture"]
     fn strip_scroll_10k_pages_perf_probe() {

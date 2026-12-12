@@ -11,6 +11,7 @@ use egui::{self, Color32, ColorImage, TextureHandle, TextureOptions, Vec2};
 use lru::LruCache;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
@@ -71,6 +72,12 @@ pub(super) enum BookmarkThumbnailCommand {
     ForgetRemoved {
         store: Box<StateStore>,
         generation: u64,
+    },
+    /// Drop any open `SharedSource` handle cached or queued for `path` so a
+    /// pending file delete on Windows does not see a lingering open handle.
+    EvictSource {
+        path: PathBuf,
+        done: Sender<()>,
     },
     Shutdown,
 }
@@ -264,6 +271,20 @@ impl BookmarkThumbnails {
             .is_err()
         {
             mark_thumbnail_prune_pending();
+        }
+    }
+
+    pub(in crate::app) fn evict_source_blocking(&self, path: &Path) {
+        let (done_tx, done_rx) = bounded(1);
+        if self
+            .command_tx
+            .send(BookmarkThumbnailCommand::EvictSource {
+                path: path.to_path_buf(),
+                done: done_tx,
+            })
+            .is_ok()
+        {
+            let _ = done_rx.recv_timeout(Duration::from_millis(200));
         }
     }
 

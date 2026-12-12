@@ -11,11 +11,12 @@ use crate::core::worker::{
     color_image_within_texture_limit, prepare_image_with_options, DecodeOptions,
     PREVIEW_TARGET_LONG_EDGE,
 };
-use crossbeam_channel::{unbounded, Receiver, Sender, TryRecvError};
+use crossbeam_channel::{bounded, unbounded, Receiver, Sender, TryRecvError};
 use egui::ColorImage;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::thread;
+use std::time::Duration;
 
 /// Long edge of a decoded thumbnail in pixels: sharp for a ~150-point cell at
 /// 200% scaling, about 0.3 MB per page.
@@ -52,6 +53,8 @@ pub(super) enum OverviewCommand {
     ListBooks { token: u64, current: PathBuf },
     /// The overview closed: forget queued work and open files.
     Release,
+    /// Release queued work and open archive handles, then signal completion.
+    ReleaseSync(Sender<()>),
 }
 
 pub(super) enum OverviewEvent {
@@ -87,6 +90,13 @@ impl OverviewWorker {
 
     pub(super) fn send(&self, command: OverviewCommand) {
         let _ = self.commands.send(command);
+    }
+
+    pub(in crate::app) fn release_blocking(&self) {
+        let (done_tx, done_rx) = bounded(1);
+        if self.commands.send(OverviewCommand::ReleaseSync(done_tx)).is_ok() {
+            let _ = done_rx.recv_timeout(Duration::from_millis(200));
+        }
     }
 }
 
@@ -149,6 +159,13 @@ fn run(commands: Receiver<OverviewCommand>, events: Sender<OverviewEvent>, ctx: 
                     delivered.clear();
                     listing = None;
                     reader = IndependentReader::default();
+                }
+                OverviewCommand::ReleaseSync(done) => {
+                    queue.requests.clear();
+                    delivered.clear();
+                    listing = None;
+                    reader = IndependentReader::default();
+                    let _ = done.send(());
                 }
             }
         }

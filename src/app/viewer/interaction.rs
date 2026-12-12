@@ -21,13 +21,16 @@ use wheel::{route_wheel_scroll, WheelBehavior, WheelScrollRoute};
 const VIEW_TARGET_SETTLE_DELAY: Duration = Duration::from_millis(250);
 
 impl SuiSuiViewApp {
-    pub(super) fn paint_page_arrows(
+    pub(in crate::app) fn paint_page_arrows(
         &mut self,
         ctx: &egui::Context,
         painter: &egui::Painter,
         rect: Rect,
     ) {
-        if !self.settings.show_page_arrows || self.session.source.is_none() {
+        if !self.settings.show_page_arrows
+            || self.session.source.is_none()
+            || self.delete_in_progress()
+        {
             return;
         }
         let Some(pointer_pos) = ctx.pointer_hover_pos() else {
@@ -86,7 +89,7 @@ impl SuiSuiViewApp {
     }
 
     pub(super) fn update_target_long_edge(&mut self, ctx: &egui::Context, viewport: Vec2) {
-        if self.session.source.is_none() {
+        if self.session.source.is_none() || self.delete_in_progress() {
             return;
         }
 
@@ -261,6 +264,9 @@ impl SuiSuiViewApp {
     }
 
     pub(super) fn handle_viewer_pointer(&mut self, ui: &egui::Ui, response: &egui::Response) {
+        if self.delete_in_progress() {
+            return;
+        }
         self.sync_wheel_view_mode(ui);
         if self.view_mode == ViewMode::VerticalStrip {
             if response.hovered() {
