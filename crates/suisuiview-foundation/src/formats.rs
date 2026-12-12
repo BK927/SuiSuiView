@@ -200,11 +200,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "AVIF / Animated AVIF",
         extensions: &["avif"],
-        policy: if cfg!(feature = "native-avif") {
-            FormatPolicy::ExperimentalBuiltIn
-        } else {
-            FormatPolicy::SystemCodecOnly
-        },
+        policy: FormatPolicy::ExperimentalBuiltIn,
         current_decode: cfg!(feature = "native-avif") || WIC_DECODE,
         note: "native-avif uses libavif/dav1d; default Windows builds use the user's WIC AV1 Video Extension without bundling a decoder",
     },
