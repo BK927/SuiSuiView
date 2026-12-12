@@ -561,6 +561,7 @@ impl SuiSuiViewApp {
         let Some(source) = self.session.source.as_ref() else {
             return Ok(());
         };
+        self.session.strip_position_dirty = false;
         let path = self.current_bookmark_path(source.as_ref()).to_path_buf();
         let (last_page, strip_offset_frac) = self.persisted_position(source.as_ref());
         let result = self.store.upsert_book_record(BookRecordInput {
@@ -593,6 +594,7 @@ impl SuiSuiViewApp {
         let Some(source) = self.session.source.as_ref() else {
             return;
         };
+        self.session.strip_position_dirty = false;
         if !self.settings.auto_save_reading_position {
             return;
         }
@@ -613,9 +615,13 @@ impl SuiSuiViewApp {
             smart_spread_phase: self.session.smart_spread_phase,
         });
         if changed {
-            self.pending_state_save_at = Some(Instant::now() + STATE_SAVE_DEBOUNCE);
-            self.egui_ctx.request_repaint_after(STATE_SAVE_DEBOUNCE);
+            self.schedule_deferred_state_save();
         }
+    }
+
+    pub(in crate::app) fn schedule_deferred_state_save(&mut self) {
+        self.pending_state_save_at = Some(Instant::now() + STATE_SAVE_DEBOUNCE);
+        self.egui_ctx.request_repaint_after(STATE_SAVE_DEBOUNCE);
     }
 
     fn current_bookmark_path<'a>(&'a self, source: &'a dyn BookSource) -> &'a Path {
@@ -698,6 +704,10 @@ impl SuiSuiViewApp {
     }
 
     fn flush_deferred_state_save(&mut self) {
+        if self.session.strip_position_dirty {
+            self.session.strip_position_dirty = false;
+            self.persist_reading_position_deferred();
+        }
         if self.pending_state_save_at.is_none() {
             return;
         }
@@ -2331,5 +2341,213 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("suisuiview-app-{name}-{stamp}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    struct StripTestBook {
+        path: PathBuf,
+        id: String,
+        count: usize,
+    }
+
+    impl super::BookSource for StripTestBook {
+        fn title(&self) -> &str {
+            &self.id
+        }
+        fn source_path(&self) -> &Path {
+            &self.path
+        }
+        fn book_id(&self) -> &str {
+            &self.id
+        }
+        fn page_count(&self) -> usize {
+            self.count
+        }
+        fn page_name(&self, index: usize) -> Option<&str> {
+            (index < self.count).then_some("page.png")
+        }
+        fn read_page(&self, _index: usize) -> Result<Vec<u8>, crate::core::source::SourceError> {
+            unreachable!("strip scroll tests do not decode page bytes")
+        }
+    }
+
+    fn strip_test_app(
+        profile_dir: &Path,
+        book_id: &str,
+        page_count: usize,
+        auto_save: bool,
+    ) -> (super::SuiSuiViewApp, egui::Context, PathBuf) {
+        let ctx = egui::Context::default();
+        let store = super::StateStore::open_in(profile_dir);
+        let book_path = profile_dir.join(book_id);
+        let mut app = super::SuiSuiViewApp::new(
+            super::runtime::AppRuntime::new(
+                ctx.clone(),
+                super::runtime::StartupReveal::HostManaged,
+            ),
+            store,
+            None,
+            None,
+            None,
+        );
+        app.session.source = Some(Arc::new(StripTestBook {
+            path: book_path.clone(),
+            id: book_id.to_owned(),
+            count: page_count,
+        }));
+        app.session.book_id = Some(book_id.to_owned());
+        app.session.opened_path = Some(book_path.clone());
+        app.session.open_origin = Some(super::OpenOrigin::ZipCbz);
+        app.settings.auto_save_reading_position = auto_save;
+        app.view_mode = ViewMode::VerticalStrip;
+        app.fit_mode = FitMode::FitWidth;
+        app.last_viewer_size_points = Some(egui::vec2(1000.0, 800.0));
+        (app, ctx, book_path)
+    }
+
+    #[test]
+    fn strip_scroll_within_tall_page_persists_on_close_switch_and_exit() {
+        let dir = temp_test_dir("strip-scroll-persist");
+
+        // 1. Close book after scrolling 60% inside a single tall page.
+        let (mut app, _ctx, book_path) = strip_test_app(&dir, "vertical-close", 1, true);
+        app.session.page_metrics.insert(
+            PageId(0),
+            PageMetrics {
+                width: 1000.0,
+                height: 10000.0,
+            },
+        );
+        app.strip_jump_to_page(0);
+        app.flush_deferred_state_save();
+        app.strip_scroll_by(6000.0);
+        let current = app.session.strip_anchor.unwrap().offset_frac;
+        assert!((current - 0.6).abs() < 0.001);
+        assert!(app.session.strip_position_dirty);
+        app.close_book("closed");
+        drop(app);
+
+        let saved = super::StateStore::open_in(&dir)
+            .reading_position("vertical-close", &book_path, true)
+            .unwrap()
+            .strip_offset_frac;
+        assert_eq!(saved, Some(current));
+
+        // 2. App exit (Drop) without explicit close_book still flushes dirty scroll.
+        let (mut app, _ctx, exit_path) = strip_test_app(&dir, "vertical-exit", 1, true);
+        app.session.page_metrics.insert(
+            PageId(0),
+            PageMetrics {
+                width: 1000.0,
+                height: 10000.0,
+            },
+        );
+        app.strip_jump_to_page(0);
+        app.flush_deferred_state_save();
+        app.strip_scroll_by(4500.0);
+        let exit_offset = app.session.strip_anchor.unwrap().offset_frac;
+        assert!((exit_offset - 0.45).abs() < 0.001);
+        drop(app);
+
+        let saved_exit = super::StateStore::open_in(&dir)
+            .reading_position("vertical-exit", &exit_path, true)
+            .unwrap()
+            .strip_offset_frac;
+        assert_eq!(saved_exit, Some(exit_offset));
+
+        // 3. Switching to another book flushes outgoing book's scrolled offset.
+        let (mut app, _ctx, switch_path) = strip_test_app(&dir, "vertical-switch", 1, true);
+        app.session.page_metrics.insert(
+            PageId(0),
+            PageMetrics {
+                width: 1000.0,
+                height: 10000.0,
+            },
+        );
+        app.strip_jump_to_page(0);
+        app.flush_deferred_state_save();
+        app.strip_scroll_by(3000.0);
+        let switch_offset = app.session.strip_anchor.unwrap().offset_frac;
+        let next_path = dir.join("next-book");
+        let next_source: crate::core::source::SharedSource = Arc::new(StripTestBook {
+            path: next_path.clone(),
+            id: "next-book".to_owned(),
+            count: 2,
+        });
+        app.install_source(
+            next_source,
+            None,
+            crate::core::state::PreparedBookState {
+                adoption: crate::core::state::BookRecordAdoption::NotNeeded,
+                reading_position: None,
+                has_page_bookmarks: false,
+            },
+            super::OpenOrigin::ZipCbz,
+            next_path,
+            None,
+            NavigationDirection::Forward,
+            None,
+            None,
+        );
+        drop(app);
+
+        let saved_switch = super::StateStore::open_in(&dir)
+            .reading_position("vertical-switch", &switch_path, true)
+            .unwrap()
+            .strip_offset_frac;
+        assert_eq!(saved_switch, Some(switch_offset));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strip_scroll_within_short_multi_page_view_persists_offset() {
+        let dir = temp_test_dir("strip-short-pages");
+        let (mut app, _ctx, book_path) = strip_test_app(&dir, "short-pages", 5, true);
+        for index in 0..5 {
+            app.session.page_metrics.insert(
+                PageId(index),
+                PageMetrics {
+                    width: 1000.0,
+                    height: 300.0,
+                },
+            );
+        }
+        app.strip_jump_to_page(0);
+        app.flush_deferred_state_save();
+        app.strip_scroll_by(150.0);
+        let anchor = app.session.strip_anchor.unwrap();
+        assert_eq!(anchor.page_id, PageId(0));
+        assert!((anchor.offset_frac - 0.5).abs() < 0.001);
+        app.close_book("closed");
+        drop(app);
+
+        let pos = super::StateStore::open_in(&dir)
+            .reading_position("short-pages", &book_path, true)
+            .unwrap();
+        assert_eq!(pos.last_page, 0);
+        assert_eq!(pos.strip_offset_frac, Some(anchor.offset_frac));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strip_scroll_respects_disabled_auto_save() {
+        let dir = temp_test_dir("strip-autosave-off");
+        let (mut app, _ctx, book_path) = strip_test_app(&dir, "no-autosave", 1, false);
+        app.session.page_metrics.insert(
+            PageId(0),
+            PageMetrics {
+                width: 1000.0,
+                height: 10000.0,
+            },
+        );
+        app.strip_jump_to_page(0);
+        app.strip_scroll_by(6000.0);
+        assert!(app.pending_state_save_at.is_none());
+        app.close_book("closed");
+        drop(app);
+
+        let saved = super::StateStore::open_in(&dir).reading_position("no-autosave", &book_path, true);
+        assert!(saved.is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

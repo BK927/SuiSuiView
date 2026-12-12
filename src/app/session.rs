@@ -94,6 +94,10 @@ pub(in crate::app) struct ReaderSession {
     /// read by prefetch pinning and original-size probing). The overscroll pair
     /// accumulates at-edge scroll toward a page turn.
     pub(in crate::app) strip_anchor: Option<StripAnchor>,
+    /// True after `strip_anchor` moved without yet folding into `StateStore`.
+    /// Deferred flush, book close/switch and app exit fold it once instead of
+    /// mutating the store on every scroll frame.
+    pub(in crate::app) strip_position_dirty: bool,
     pub(in crate::app) strip_visible_indices: Vec<usize>,
     pub(in crate::app) strip_edge_overscroll_px: f32,
     pub(in crate::app) strip_edge_overscroll_at: Option<Instant>,
@@ -169,6 +173,7 @@ impl ReaderSession {
             strip_dim_hints: HashMap::new(),
             strip_dim_scan_started: false,
             strip_anchor: None,
+            strip_position_dirty: false,
             strip_visible_indices: Vec::new(),
             strip_edge_overscroll_px: 0.0,
             strip_edge_overscroll_at: None,

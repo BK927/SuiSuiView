@@ -281,6 +281,12 @@ impl SuiSuiViewApp {
                 page_id,
                 offset_frac: new_offset,
             });
+            if moved {
+                self.session.strip_position_dirty = true;
+                if self.settings.auto_save_reading_position {
+                    self.schedule_deferred_state_save();
+                }
+            }
         }
         if delta_px > 0.0 {
             self.strip_last_scroll_dir = NavigationDirection::Forward;

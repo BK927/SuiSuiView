@@ -406,6 +406,9 @@ impl SuiSuiViewApp {
         view_fallback: Option<OpenViewFallback>,
         explicit_page: Option<usize>,
     ) {
+        // Persist any dirty reading position (such as intra-page strip scroll)
+        // for the outgoing book before view_mode/fit_mode switch to the new one.
+        self.flush_deferred_state_save();
         let book_id = source.book_id().to_owned();
         let page_count = source.page_count();
         let bookmark_path =
