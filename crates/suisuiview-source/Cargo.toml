@@ -7,6 +7,7 @@ publish = false
 # Enabled through the root package's features of the same names.
 [features]
 format-7z = ["dep:sevenz-rust2", "suisuiview-foundation/format-7z"]
+format-pdf = ["dep:pdfium-render", "suisuiview-foundation/format-pdf"]
 native-ai = ["suisuiview-foundation/native-ai"]
 
 [dependencies]
@@ -14,6 +15,7 @@ blake3.workspace = true
 crossbeam-channel.workspace = true
 directories.workspace = true
 flate2.workspace = true
+pdfium-render = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sevenz-rust2 = { workspace = true, optional = true }

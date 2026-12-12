@@ -15,6 +15,8 @@ use suisuiview_foundation::natural::cmp_natural;
 use zip::ZipArchive;
 
 mod page_identity;
+#[cfg(feature = "format-pdf")]
+mod pdf;
 pub mod plugin;
 mod rar;
 #[cfg(feature = "format-7z")]
@@ -22,6 +24,8 @@ mod sevenz;
 mod zip_name;
 use page_identity::next_source_instance_id;
 pub use page_identity::{PageId, PageIdInterner};
+#[cfg(feature = "format-pdf")]
+pub use pdf::PdfSource;
 pub use rar::{default_worker_path, RarSource, WORKER_EXE};
 #[cfg(feature = "format-7z")]
 pub use sevenz::SevenZSource;
@@ -186,6 +190,7 @@ pub enum PageReadSourceKind {
     ZipCbz,
     SevenZ,
     Rar,
+    Pdf,
     Plugin,
     Unknown,
 }
@@ -197,6 +202,7 @@ impl PageReadSourceKind {
             Self::ZipCbz => "zip_cbz",
             Self::SevenZ => "7z_cb7",
             Self::Rar => "rar_cbr",
+            Self::Pdf => "pdf",
             Self::Plugin => "plugin",
             Self::Unknown => "unknown",
         }
@@ -458,6 +464,10 @@ fn open_source_with_intent(
 /// opens: a `.cbz` that holds 7z or RAR data, a `.cbr` that holds ZIP data
 /// (both common).
 fn open_archive(path: &Path) -> Result<SharedSource, SourceError> {
+    #[cfg(feature = "format-pdf")]
+    if pdf::has_signature(path)? {
+        return PdfSource::open(path).map(|source| Arc::new(source) as SharedSource);
+    }
     #[cfg(feature = "format-7z")]
     if sevenz::has_signature(path)? {
         return SevenZSource::open(path).map(|source| Arc::new(source) as SharedSource);

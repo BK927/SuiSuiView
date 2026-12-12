@@ -20,6 +20,8 @@ native-avif = ["dep:libavif"]
 native-ai = ["dep:pdfium-render"]
 # RAR/CBR books open through the archive worker (suisuiview-source).
 format-rar = []
+# PDF books open through app-local PDFium (suisuiview-source).
+format-pdf = []
 perf-dev = []
 perf-diagnostics = []
 stall-diagnostics = []

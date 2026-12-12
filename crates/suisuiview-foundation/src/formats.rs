@@ -284,11 +284,11 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
 ];
 
 pub const OPENABLE_FILE_EXTENSIONS: &[&str] = &[
-    "zip", "cbz", "7z", "cb7", "rar", "cbr", "jpg", "jpeg", "jpe", "jfif", "png", "apng", "webp",
-    "bmp", "dib", "gif", "tif", "tiff", "tga", "pnm", "pbm", "pgm", "ppm", "ico", "qoi", "dds",
-    "exr", "hdr", "rgbe", "avif", "psd", "clip", "ai", "jxl", "svg", "svgz", "heic", "heif", "hif",
-    "jxr", "wdp", "hdp", "dng", "cr2", "cr3", "crw", "nef", "nrw", "orf", "rw2", "pef", "sr2",
-    "arw", "raf", "raw",
+    "zip", "cbz", "7z", "cb7", "rar", "cbr", "pdf", "jpg", "jpeg", "jpe", "jfif", "png", "apng",
+    "webp", "bmp", "dib", "gif", "tif", "tiff", "tga", "pnm", "pbm", "pgm", "ppm", "ico", "qoi",
+    "dds", "exr", "hdr", "rgbe", "avif", "psd", "clip", "ai", "jxl", "svg", "svgz", "heic",
+    "heif", "hif", "jxr", "wdp", "hdp", "dng", "cr2", "cr3", "crw", "nef", "nrw", "orf", "rw2",
+    "pef", "sr2", "arw", "raf", "raw",
 ];
 
 /// Archive containers the core opens itself (`source.rs`). They are not in
@@ -298,15 +298,20 @@ pub const BUILT_IN_ARCHIVE_EXTENSIONS: &[&str] = &["zip", "cbz", "7z", "cb7"];
 #[cfg(not(feature = "format-7z"))]
 pub const BUILT_IN_ARCHIVE_EXTENSIONS: &[&str] = &["zip", "cbz"];
 
-/// Whether the extension names an archive book the core opens itself:
-/// ZIP/CBZ, 7Z/CB7 (`format-7z`) and RAR/CBR (`format-rar`, listed as a
-/// restricted read-only format in `FORMAT_DESCRIPTORS`).
+/// Whether the extension names an archive/document book the core opens itself:
+/// ZIP/CBZ, 7Z/CB7 (`format-7z`), RAR/CBR (`format-rar`), and PDF (`format-pdf`).
 pub fn is_built_in_archive_extension(extension: &str) -> bool {
     let extension = extension.trim_start_matches('.');
     BUILT_IN_ARCHIVE_EXTENSIONS
         .iter()
         .any(|candidate| candidate.eq_ignore_ascii_case(extension))
         || is_rar_book_extension(extension)
+        || is_pdf_book_extension(extension)
+}
+
+/// `.pdf` in builds that enable app-local PDFium book reading (`format-pdf`).
+pub fn is_pdf_book_extension(extension: &str) -> bool {
+    cfg!(feature = "format-pdf") && extension.trim_start_matches('.').eq_ignore_ascii_case("pdf")
 }
 
 /// Whether the core handles this extension itself, which also means a plugin

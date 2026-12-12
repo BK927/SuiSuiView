@@ -18,6 +18,8 @@ format-7z = ["suisuiview-foundation/format-7z", "suisuiview-source/format-7z"]
 # Read-only RAR/CBR books through suisuiview-archive-worker, which runs
 # libarchive in its own process and ships beside the app.
 format-rar = ["suisuiview-foundation/format-rar"]
+# Read-only PDF books through app-local PDFium (late-bound beside the exe; no DLL committed).
+format-pdf = ["suisuiview-foundation/format-pdf", "suisuiview-source/format-pdf"]
 # JPEG XL pages (jxl-oxide, pure Rust; color conversion reuses Little CMS).
 format-jxl = ["suisuiview-foundation/format-jxl", "suisuiview-render/format-jxl"]
 # SVG/SVGZ pages (resvg/usvg/tiny-skia). Text uses installed system fonts;
