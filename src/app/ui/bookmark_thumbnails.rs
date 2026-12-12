@@ -528,9 +528,10 @@ mod tests {
     #[test]
     fn shutdown_after_bookmark_delete_removes_png_and_keeps_other_bookmarks() {
         use super::super::bookmark_thumbnail_cache::{
-            store_cached_thumbnail, BookmarkThumbnailDiskEntry,
+            lock_test_thumbnail_cache, store_cached_thumbnail, BookmarkThumbnailDiskEntry,
         };
         use super::BookmarkThumbnails;
+        let _cache_guard = lock_test_thumbnail_cache();
         use crate::core::source::{BookSource, SourceError};
         use crate::core::state::StateStore;
         use crate::core::worker::DecodeOptions;
@@ -643,9 +644,10 @@ mod tests {
     #[test]
     fn readding_bookmark_before_shutdown_preserves_cached_png() {
         use super::super::bookmark_thumbnail_cache::{
-            store_cached_thumbnail, BookmarkThumbnailDiskEntry,
+            lock_test_thumbnail_cache, store_cached_thumbnail, BookmarkThumbnailDiskEntry,
         };
         use super::BookmarkThumbnails;
+        let _cache_guard = lock_test_thumbnail_cache();
         use crate::core::state::StateStore;
         use egui::{Color32, ColorImage};
 
@@ -680,7 +682,10 @@ mod tests {
 
     #[test]
     fn inflight_decode_does_not_resurrect_deleted_bookmark_png() {
-        use super::super::bookmark_thumbnail_cache::BookmarkThumbnailDiskEntry;
+        use super::super::bookmark_thumbnail_cache::{
+            lock_test_thumbnail_cache, BookmarkThumbnailDiskEntry,
+        };
+        let _cache_guard = lock_test_thumbnail_cache();
         use super::BookmarkThumbnails;
         use crate::core::source::{BookSource, SourceError};
         use crate::core::state::StateStore;

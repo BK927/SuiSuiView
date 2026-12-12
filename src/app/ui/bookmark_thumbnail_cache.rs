@@ -133,6 +133,15 @@ fn bookmark_thumbnail_cache_dir() -> PathBuf {
 }
 
 #[cfg(test)]
+pub(super) fn lock_test_thumbnail_cache() -> std::sync::MutexGuard<'static, ()> {
+    use std::sync::{Mutex, OnceLock};
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
 fn bookmark_thumbnail_cache_dir() -> PathBuf {
     if let Some(directory) = crate::core::profile::override_directory()
         .expect("invalid profile override: refusing to use normal cache")

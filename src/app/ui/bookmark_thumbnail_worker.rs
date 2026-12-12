@@ -468,6 +468,7 @@ mod tests {
 
     #[test]
     fn cached_thumbnail_is_returned_without_source() {
+        let _cache_guard = super::super::bookmark_thumbnail_cache::lock_test_thumbnail_cache();
         let key = sample_key("disk-first");
         let entry = BookmarkThumbnailDiskEntry::new(bookmark_thumbnail_cache_key(&key));
         let source_image = ColorImage::new([3, 2], vec![Color32::WHITE; 6]);

@@ -601,9 +601,15 @@ impl SuiSuiViewApp {
                 .set(Some((revision, None)));
             return (None, None);
         }
-        let mut widths = Vec::new();
-        let mut heights = Vec::new();
-        let mut ratios = Vec::new();
+        let cap = self
+            .session
+            .page_metrics
+            .len()
+            .max(self.session.strip_dim_hints.len())
+            .min(page_count);
+        let mut widths = Vec::with_capacity(cap);
+        let mut heights = Vec::with_capacity(cap);
+        let mut ratios = Vec::with_capacity(cap);
         for index in 0..page_count {
             if let StripPageDims::Exact([width, height]) | StripPageDims::Hint([width, height]) =
                 self.strip_page_dims(source, index)
