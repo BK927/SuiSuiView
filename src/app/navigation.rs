@@ -191,12 +191,16 @@ impl SuiSuiViewApp {
             return Some(target);
         }
         let source = self.session.source.as_ref()?;
+        let page_count = source.page_count();
+        // `target` was already placed by the view mode's spread step; if that
+        // file vanished, probe one page at a time so a 2-page step cannot jump
+        // past a surviving page at `target + 1` (e.g., the final page).
         skip_missing_target(
             target,
             direction,
             |i| source.page_file_path(i).is_some_and(|p| p.exists()),
-            |page, dir| self.page_turn_target_from(page, dir),
-            source.page_count(),
+            |page, dir| single_page_step(page, dir, page_count),
+            page_count,
         )
     }
 
@@ -829,6 +833,22 @@ fn push_queued_page_turn(
                 remaining: 1,
             });
         }
+    }
+}
+
+/// Single-page index step used while probing past vanished folder files so
+/// multi-page view modes do not leap over a surviving page in the same spread.
+fn single_page_step(
+    page: usize,
+    direction: NavigationDirection,
+    page_count: usize,
+) -> Option<usize> {
+    match direction {
+        NavigationDirection::Forward => {
+            let next = page.saturating_add(1);
+            (next < page_count).then_some(next)
+        }
+        NavigationDirection::Backward => page.checked_sub(1),
     }
 }
 

@@ -2639,4 +2639,91 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    struct FolderFileTestBook {
+        dir: PathBuf,
+        id: String,
+        count: usize,
+    }
+
+    impl super::BookSource for FolderFileTestBook {
+        fn title(&self) -> &str {
+            &self.id
+        }
+        fn source_path(&self) -> &Path {
+            &self.dir
+        }
+        fn book_id(&self) -> &str {
+            &self.id
+        }
+        fn page_count(&self) -> usize {
+            self.count
+        }
+        fn page_name(&self, index: usize) -> Option<&str> {
+            (index < self.count).then_some("page.jpg")
+        }
+        fn page_file_path(&self, index: usize) -> Option<PathBuf> {
+            (index < self.count).then(|| self.dir.join(format!("{}.jpg", index + 1)))
+        }
+        fn read_page(&self, _index: usize) -> Result<Vec<u8>, crate::core::source::SourceError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn double_mode_skips_missing_leading_page_without_skipping_surviving_pages() {
+        let dir = temp_test_dir("double-missing-skip");
+        let book_dir = dir.join("book");
+        fs::create_dir_all(&book_dir).unwrap();
+        // Pages 1, 2, 4 exist; page 3 vanished.
+        for page_num in [1, 2, 4] {
+            fs::write(book_dir.join(format!("{page_num}.jpg")), b"fixture").unwrap();
+        }
+
+        // LTR and RTL double modes both land on surviving page 4 (index 3)
+        // rather than triggering the end-of-book edge action.
+        for mode in [ViewMode::DoubleLeftToRight, ViewMode::DoubleRightToLeft] {
+            for edge_action in [
+                crate::core::state::EdgePageAction::Ask,
+                crate::core::state::EdgePageAction::NextBook,
+            ] {
+                let (mut app, _ctx, _) = strip_test_app(&dir, "pair-book", 4, false);
+                app.session.source = Some(Arc::new(FolderFileTestBook {
+                    dir: book_dir.clone(),
+                    id: "pair-book".to_owned(),
+                    count: 4,
+                }));
+                app.session.opened_path = Some(book_dir.clone());
+                app.session.open_origin = Some(super::OpenOrigin::Folder);
+                app.view_mode = mode;
+                app.settings.image_edge_page_action = edge_action;
+                app.next_page();
+                assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(3));
+                assert!(app.session.edge_prompt.is_none());
+            }
+        }
+
+        // Consecutive missing pages (3 and 4 gone, 5 survives) still reach page 5.
+        fs::remove_file(book_dir.join("4.jpg")).unwrap();
+        fs::write(book_dir.join("5.jpg"), b"fixture").unwrap();
+        let (mut app, _ctx, _) = strip_test_app(&dir, "pair-run", 5, false);
+        app.session.source = Some(Arc::new(FolderFileTestBook {
+            dir: book_dir.clone(),
+            id: "pair-run".to_owned(),
+            count: 5,
+        }));
+        app.session.opened_path = Some(book_dir.clone());
+        app.session.open_origin = Some(super::OpenOrigin::Folder);
+        app.view_mode = ViewMode::DoubleLeftToRight;
+        app.next_page();
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(4));
+
+        // Backward from page 5 (index 4) when page 3 (index 2) is gone lands on page 2 (index 1).
+        app.clear_pending_page_turns();
+        app.session.current_page = 4;
+        app.previous_page();
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(1));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
