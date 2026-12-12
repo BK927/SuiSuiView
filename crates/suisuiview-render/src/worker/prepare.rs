@@ -230,10 +230,10 @@ fn skips_image_metadata_probe(format: Option<DecoderFormat>) -> bool {
 
 fn decodes_through_wic(format: Option<DecoderFormat>) -> bool {
     suisuiview_foundation::formats::WIC_DECODE
-        && matches!(
+        && (matches!(
             format,
             Some(DecoderFormat::Heif | DecoderFormat::JpegXr | DecoderFormat::CameraRaw)
-        )
+        ) || (!cfg!(feature = "native-avif") && matches!(format, Some(DecoderFormat::Avif))))
 }
 
 pub(in crate::worker) fn reject_oversized_original(

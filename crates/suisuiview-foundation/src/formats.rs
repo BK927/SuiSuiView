@@ -200,9 +200,13 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "AVIF / Animated AVIF",
         extensions: &["avif"],
-        policy: FormatPolicy::ExperimentalBuiltIn,
-        current_decode: cfg!(feature = "native-avif"),
-        note: "decode-only native-avif libavif/dav1d backend; no encoder and no HEVC fallback",
+        policy: if cfg!(feature = "native-avif") {
+            FormatPolicy::ExperimentalBuiltIn
+        } else {
+            FormatPolicy::SystemCodecOnly
+        },
+        current_decode: cfg!(feature = "native-avif") || WIC_DECODE,
+        note: "native-avif uses libavif/dav1d; default Windows builds use the user's WIC AV1 Video Extension without bundling a decoder",
     },
     FormatDescriptor {
         name: "Photoshop PSD",
@@ -427,6 +431,7 @@ impl UnsupportedContent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemCodec {
     Heif,
+    Avif,
     JpegXr,
     CameraRaw,
 }
@@ -435,6 +440,7 @@ impl SystemCodec {
     pub fn message(self) -> &'static str {
         match self {
             Self::Heif => "This HEIC/HEIF page needs Windows codecs that are not installed: get \"HEIF Image Extensions\" and \"HEVC Video Extensions\" from the Microsoft Store.",
+            Self::Avif => "This AVIF page needs a Windows codec that is not installed: get \"AV1 Video Extension\" from the Microsoft Store.",
             Self::JpegXr => "This JPEG XR page needs the Windows JPEG XR codec, which is missing or turned off on this PC.",
             Self::CameraRaw => "This camera RAW page needs a Windows codec that is not installed: get \"Raw Image Extension\" from the Microsoft Store.",
         }
@@ -531,7 +537,10 @@ mod tests {
             unsupported_message_for_extension("heic").is_none(),
             WIC_DECODE
         );
-        assert!(!is_image_page_name("candidate.avif"));
+        assert_eq!(
+            is_image_page_name("candidate.avif"),
+            cfg!(feature = "native-avif") || WIC_DECODE
+        );
         assert_eq!(
             is_image_page_name("candidate.ai"),
             cfg!(feature = "native-ai")

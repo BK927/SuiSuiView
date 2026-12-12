@@ -155,10 +155,12 @@ fn system_codec_formats_are_not_indexed_without_backend() {
     };
     assert_eq!(classify_path(Path::new("photo.heic")), heic);
     assert_eq!(classify_path(Path::new("photo.nef")), heic);
-    assert_eq!(
-        classify_path(Path::new("candidate.avif")),
+    let avif = if suisuiview_foundation::formats::is_image_page_name("candidate.avif") {
+        SourceKind::SingleImage
+    } else {
         SourceKind::Unsupported
-    );
+    };
+    assert_eq!(classify_path(Path::new("candidate.avif")), avif);
 }
 
 #[test]

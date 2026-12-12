@@ -188,6 +188,7 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("viewer.page_error.unsupported_bpg", "BPG는 HEVC 기반이라 지원하지 않습니다."),
     ("viewer.page_error.unsupported_postscript", "AI/PostScript 파일을 미리 보려면 PDF 호환 콘텐츠를 포함해 다시 저장해야 합니다."),
     ("viewer.page_error.missing_codec_heif", "이 HEIC/HEIF 페이지를 보려면 Windows 코덱이 필요합니다. Microsoft Store에서 \"HEIF 이미지 확장\"과 \"HEVC 비디오 확장\"을 설치하세요."),
+    ("viewer.page_error.missing_codec_avif", "이 AVIF 페이지를 보려면 Windows 코덱이 필요합니다. Microsoft Store에서 \"AV1 비디오 확장\"을 설치하세요."),
     ("viewer.page_error.missing_codec_jpeg_xr", "이 JPEG XR 페이지를 보려면 Windows JPEG XR 코덱이 필요한데, 이 PC에 없거나 꺼져 있습니다."),
     ("viewer.page_error.missing_codec_camera_raw", "이 카메라 RAW 페이지를 보려면 Windows 코덱이 필요합니다. Microsoft Store에서 \"Raw 이미지 확장\"을 설치하세요."),
     ("viewer.page_error.fallback_failed", "{backend} 디코더가 실패했습니다: {reason}; 기본 디코더도 실패했습니다: {error}"),

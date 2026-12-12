@@ -412,7 +412,16 @@ fn prepare_libavif_or_fallback(
     )
 }
 
-#[cfg(not(feature = "native-avif"))]
+#[cfg(all(windows, feature = "format-wic", not(feature = "native-avif")))]
+fn prepare_libavif_or_fallback(
+    bytes: &[u8],
+    target_long_edge: u32,
+    options: DecodeOptions,
+) -> Result<PreparedPage, PageError> {
+    prepare_system_codec(bytes, target_long_edge, options, SystemCodec::Avif)
+}
+
+#[cfg(all(not(feature = "native-avif"), not(all(windows, feature = "format-wic"))))]
 fn prepare_libavif_or_fallback(
     bytes: &[u8],
     target_long_edge: u32,
@@ -532,6 +541,7 @@ fn prepare_system_codec(
         SystemCodec::Heif => Err(PageError::Unsupported(
             suisuiview_foundation::formats::UnsupportedContent::Heif,
         )),
+        SystemCodec::Avif => Err(PageError::MissingSystemCodec(SystemCodec::Avif)),
         SystemCodec::JpegXr | SystemCodec::CameraRaw => {
             prepare_image_with_image_crate(bytes, target_long_edge, options)
         }
