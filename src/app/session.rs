@@ -15,6 +15,7 @@
 //! branch on `source`, and the empty session still carries the display target
 //! the next open plans its first-page seed for.
 
+use super::animation::BookAnimationState;
 use super::overview::OverviewSession;
 use super::upscale_probe::PageProbeResult;
 use super::{
@@ -145,6 +146,8 @@ pub(in crate::app) struct ReaderSession {
 
     /// The thumbnail overview of this book: its grid state and thumbnails.
     pub(in crate::app) overview: OverviewSession,
+    /// On-demand decoded frame caches and clocks for animated pages in this book.
+    pub(in crate::app) animations: BookAnimationState,
 }
 
 impl ReaderSession {
@@ -200,6 +203,7 @@ impl ReaderSession {
             pending_delete_dialog: None,
             refresh_inflight: None,
             overview: OverviewSession::default(),
+            animations: BookAnimationState::default(),
         }
     }
 

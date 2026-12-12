@@ -214,6 +214,7 @@ impl SuiSuiViewApp {
         self.session
             .page_errors
             .retain(|key, _| new_source.page_index_for_id(key.page_id).is_some());
+        self.retain_animations_for_source(new_source.as_ref());
 
         // Saved bookmarks are stored by page index, so the snapshot's new ordering
         // has to be written back or every bookmark past a removed file points one

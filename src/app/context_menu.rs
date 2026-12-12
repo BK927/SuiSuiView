@@ -97,6 +97,16 @@ impl SuiSuiViewApp {
                     AppCommand::ToggleSlideshow,
                 );
             }
+            if has_book && self.has_visible_animated_page() {
+                self.context_toggle(
+                    ui,
+                    ctx,
+                    &i18n.text("context.animation_playback"),
+                    "",
+                    self.session.animations.playing,
+                    AppCommand::ToggleAnimationPlayback,
+                );
+            }
             ui.menu_button(i18n.text("context.image_move"), |ui| {
                 self.context_action(
                     ui,

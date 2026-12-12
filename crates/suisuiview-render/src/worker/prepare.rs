@@ -174,6 +174,8 @@ pub fn prepare_image_with_options(
         page = apply_exif_orientation_to_page(page, orientation);
     }
 
+    page.is_animated = super::detect_animated_format(bytes).is_some();
+
     Ok(page)
 }
 
@@ -334,6 +336,7 @@ fn prepared_page_from_pixels(
         target_long_edge,
         decode_backend,
         notice: None,
+        is_animated: false,
     })
 }
 

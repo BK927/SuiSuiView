@@ -520,6 +520,7 @@ mod tests {
                 target_long_edge: 2048,
                 decode_backend: DecodeBackend::ImageCrate,
                 notice: None,
+                is_animated: false,
             })
         };
         let cached = make_page(1024);
@@ -601,6 +602,7 @@ mod tests {
             target_long_edge: 2048,
             decode_backend: DecodeBackend::ImageCrate,
             notice: None,
+            is_animated: false,
         });
         let mut state = WorkerSession::default();
         state.apply(load_book("book", 0));

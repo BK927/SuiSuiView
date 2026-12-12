@@ -268,6 +268,7 @@ pub struct PreparedPage {
     pub target_long_edge: u32,
     pub decode_backend: DecodeBackend,
     pub notice: Option<PageNotice>,
+    pub is_animated: bool,
 }
 
 /// A non-fatal problem met while preparing a page. The app layer shows it in

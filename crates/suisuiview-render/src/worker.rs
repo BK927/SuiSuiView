@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use suisuiview_foundation::perf_trace::{self, PerfField};
 use suisuiview_source::source::SharedSource;
 
+mod animation;
 mod api;
 mod bmp;
 mod cache;
@@ -40,6 +41,11 @@ mod webp;
 #[cfg(all(windows, feature = "format-wic"))]
 mod wic;
 
+pub use animation::{
+    decode_animation_frames, detect_animated_format, normalize_frame_delay, AnimatedFormat,
+    AnimatedFrame, AnimationLoopCount, DecodedAnimation, MAX_ANIMATION_FRAMES,
+    MAX_ANIMATION_LONG_EDGE, MAX_ANIMATION_MEMORY_BYTES,
+};
 pub use api::*;
 pub use delivery::PendingWorkerEvent;
 #[cfg(test)]

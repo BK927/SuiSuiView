@@ -512,6 +512,7 @@ mod tests {
             target_long_edge,
             decode_backend: DecodeBackend::ImageCrate,
             notice: None,
+            is_animated: false,
         }
     }
 }

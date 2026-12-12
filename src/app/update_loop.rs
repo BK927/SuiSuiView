@@ -83,6 +83,7 @@ impl SuiSuiViewApp {
         record_update_phase!("handle_keyboard");
         self.drive_queued_sibling_book_turn(ctx);
         self.drive_slideshow(ctx);
+        self.drive_animations(ctx);
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("drive_queued_sibling_book_before_viewer");
         self.maintain_native_window_state(ctx);

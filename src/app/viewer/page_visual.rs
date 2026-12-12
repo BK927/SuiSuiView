@@ -34,7 +34,12 @@ impl SuiSuiViewApp {
             sampling,
         };
 
-        if !use_wgsl_effects {
+        let is_animated = self
+            .session
+            .decoded_pages
+            .peek(&best_key)
+            .is_some_and(|page| page.is_animated);
+        if !use_wgsl_effects && !is_animated {
             if let Some(texture) = self
                 .session
                 .textures
@@ -71,6 +76,11 @@ impl SuiSuiViewApp {
             .get(&best_key)
             .cloned()
             .expect("best page key should exist in decoded cache");
+        if page.is_animated {
+            if let Some(visual) = self.animated_page_visual(ctx, index, best_key, &page) {
+                return visual;
+            }
+        }
         if use_wgsl_effects {
             let (wgpu_upscale_method, wgpu_upscale_origin) =
                 self.book_aware_wgpu_upscale_method(self.active_wgpu_upscale_method());

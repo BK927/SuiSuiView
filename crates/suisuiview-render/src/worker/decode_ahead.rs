@@ -785,6 +785,7 @@ mod tests {
             target_long_edge: 2048,
             decode_backend: crate::worker::DecodeBackend::ImageCrate,
             notice: None,
+            is_animated: false,
         });
         let source: SharedSource = Arc::new(StaticSource {
             path: PathBuf::from("static-source"),

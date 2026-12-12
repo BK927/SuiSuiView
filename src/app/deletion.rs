@@ -256,6 +256,7 @@ impl SuiSuiViewApp {
         origin: OpenOrigin,
     ) {
         self.cancel_strip_dim_scan_blocking();
+        self.cancel_animation_worker_blocking();
         self.close_overview();
         if let Some(worker) = self.overview_worker.as_ref() {
             worker.release_blocking();

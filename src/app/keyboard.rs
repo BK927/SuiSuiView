@@ -206,6 +206,7 @@ impl SuiSuiViewApp {
             AppCommand::NextBook => self.open_sibling_book(1),
             AppCommand::PreviousBook => self.open_sibling_book(-1),
             AppCommand::ToggleSlideshow => self.toggle_slideshow(),
+            AppCommand::ToggleAnimationPlayback => self.toggle_animation_playback(),
             AppCommand::SetFitMode(mode) => self.set_fit_mode(mode),
             AppCommand::SetDouble(direction) => self.set_double_mode(direction),
             AppCommand::ToggleDouble => self.toggle_double_mode(),

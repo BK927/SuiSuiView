@@ -19,6 +19,7 @@ use ui::{
 mod about;
 mod adjacent_seed;
 mod adjustments;
+mod animation;
 mod background_job;
 mod cache;
 mod catalog;
@@ -253,6 +254,8 @@ pub struct SuiSuiViewApp {
     upscale_probe_generation: u64,
     strip_dim_scan_generation: u64,
     strip_dim_scan: Option<StripDimScanWorker>,
+    animation_generation: u64,
+    animation_worker: Option<animation::AnimationWorker>,
     /// Direction of the last strip scroll. Input continuity like the wheel
     /// accumulator: no book switch has ever reset it.
     strip_last_scroll_dir: NavigationDirection,
@@ -427,6 +430,8 @@ impl SuiSuiViewApp {
             upscale_probe_generation: 0,
             strip_dim_scan_generation: 0,
             strip_dim_scan: None,
+            animation_generation: 0,
+            animation_worker: None,
             strip_last_scroll_dir: NavigationDirection::Forward,
             bookmark_thumbnails: None,
             overview_worker: None,
@@ -784,6 +789,7 @@ impl SuiSuiViewApp {
         if let Some(worker) = self.strip_dim_scan.as_ref() {
             worker.set_generation(self.strip_dim_scan_generation);
         }
+        self.bump_animation_generation();
         self.session = self.session.successor(&self.settings, next);
     }
 
@@ -2330,6 +2336,7 @@ mod tests {
             target_long_edge,
             decode_backend: DecodeBackend::ImageCrate,
             notice: None,
+            is_animated: false,
         })
     }
 

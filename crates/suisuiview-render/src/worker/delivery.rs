@@ -144,6 +144,7 @@ mod tests {
                 target_long_edge: 1024,
                 decode_backend: DecodeBackend::ImageCrate,
                 notice: None,
+                is_animated: false,
             }),
         }
     }

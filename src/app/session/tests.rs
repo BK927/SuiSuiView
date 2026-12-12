@@ -80,6 +80,7 @@ fn prepared(target_long_edge: u32) -> Arc<PreparedPage> {
         target_long_edge,
         decode_backend: DecodeBackend::ImageCrate,
         notice: None,
+        is_animated: false,
     })
 }
 
