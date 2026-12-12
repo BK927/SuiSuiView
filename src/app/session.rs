@@ -75,6 +75,10 @@ pub(in crate::app) struct ReaderSession {
     /// read-only accessor can refresh it without threading `&mut` through every
     /// caller. Recomputed only when `strip_dims_revision` moves.
     pub(in crate::app) strip_median_cache: Cell<Option<(u64, Option<[u32; 2]>)>>,
+    /// `(revision, median_height_over_width)` memo for `strip_fallback_height`.
+    /// Storing the scale-invariant aspect ratio lets column-width resizes
+    /// recompute the exact median display height in O(1) without rescanning.
+    pub(in crate::app) strip_aspect_ratio_cache: Cell<Option<(u64, Option<f32>)>>,
     /// Kept untranslated so the placeholder follows a UI language change.
     pub(in crate::app) page_errors: HashMap<PageCacheKey, PageError>,
     pub(in crate::app) textures: LruCache<TextureCacheKey, TextureEntry>,
@@ -166,6 +170,7 @@ impl ReaderSession {
             page_metrics: HashMap::new(),
             strip_dims_revision: 0,
             strip_median_cache: Cell::new(None),
+            strip_aspect_ratio_cache: Cell::new(None),
             page_errors: HashMap::new(),
             textures: LruCache::new(NonZeroUsize::new(TEXTURE_ENTRIES).unwrap()),
             deferred_worker_events: VecDeque::new(),

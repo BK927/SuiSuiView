@@ -107,6 +107,9 @@ fn read_for_a_while(session: &mut ReaderSession) {
     );
     session.strip_dims_revision = 7;
     session.strip_median_cache.set(Some((7, Some([900, 1400]))));
+    session
+        .strip_aspect_ratio_cache
+        .set(Some((7, Some(1400.0 / 900.0))));
     session.page_errors.insert(key, PageError::DecoderPanicked);
     session.debug_compare_inflight.insert(key);
     session.strip_dim_hints.insert(PageId(3), [900, 1400]);
@@ -153,6 +156,7 @@ fn assert_fresh(session: &ReaderSession) {
     assert!(session.page_metrics.is_empty());
     assert_eq!(session.strip_dims_revision, 0);
     assert!(session.strip_median_cache.get().is_none());
+    assert!(session.strip_aspect_ratio_cache.get().is_none());
     assert!(session.page_errors.is_empty());
     assert!(session.textures.is_empty());
     assert!(session.deferred_worker_events.is_empty());

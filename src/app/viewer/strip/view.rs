@@ -579,36 +579,62 @@ impl SuiSuiViewApp {
             }
         }
         let source = self.session.source.as_ref()?;
-        let median = self.strip_median_dims(source.as_ref(), source.page_count());
-        self.session
-            .strip_median_cache
-            .set(Some((self.session.strip_dims_revision, median)));
-        median
+        self.strip_refresh_median_caches(source.as_ref(), source.page_count())
+            .0
     }
 
-    /// Per-axis medians of every page whose size is known (page_metrics first,
-    /// prescan hint next). Independent medians of width and height rather than a
-    /// median aspect ratio: webtoon pages are near-uniform so the two agree, and
-    /// per-axis medians resist a single stray page skewing the typical size.
-    fn strip_median_dims(&self, source: &dyn BookSource, page_count: usize) -> Option<[u32; 2]> {
+    /// Recomputes both the per-axis pixel median and the median height/width
+    /// aspect ratio in a single pass, caching both against `strip_dims_revision`.
+    /// Independent medians of width and height resist a single stray page skewing
+    /// the typical column width, while the median aspect ratio matches
+    /// `median(column * height / width)` exactly for any positive `column`.
+    fn strip_refresh_median_caches(
+        &self,
+        source: &dyn BookSource,
+        page_count: usize,
+    ) -> (Option<[u32; 2]>, Option<f32>) {
+        let revision = self.session.strip_dims_revision;
+        if self.session.page_metrics.is_empty() && self.session.strip_dim_hints.is_empty() {
+            self.session.strip_median_cache.set(Some((revision, None)));
+            self.session
+                .strip_aspect_ratio_cache
+                .set(Some((revision, None)));
+            return (None, None);
+        }
         let mut widths = Vec::new();
         let mut heights = Vec::new();
+        let mut ratios = Vec::new();
         for index in 0..page_count {
             if let StripPageDims::Exact([width, height]) | StripPageDims::Hint([width, height]) =
                 self.strip_page_dims(source, index)
             {
-                if width != 0 && height != 0 {
-                    widths.push(width as f32);
-                    heights.push(height as f32);
+                if width != 0 {
+                    ratios.push(height as f32 / width as f32);
+                    if height != 0 {
+                        widths.push(width as f32);
+                        heights.push(height as f32);
+                    }
                 }
             }
         }
-        let median_w = median_known_height(widths.into_iter())?;
-        let median_h = median_known_height(heights.into_iter())?;
-        Some([
-            median_w.round().max(1.0) as u32,
-            median_h.round().max(1.0) as u32,
-        ])
+        let median_dims = match (
+            median_known_height(widths.into_iter()),
+            median_known_height(heights.into_iter()),
+        ) {
+            (Some(median_w), Some(median_h)) => Some([
+                median_w.round().max(1.0) as u32,
+                median_h.round().max(1.0) as u32,
+            ]),
+            _ => None,
+        };
+        let median_ratio = median_known_height(ratios.into_iter());
+        self.session
+            .strip_median_cache
+            .set(Some((revision, median_dims)));
+        self.session
+            .strip_aspect_ratio_cache
+            .set(Some((revision, median_ratio)));
+        (median_dims, median_ratio)
     }
 
     /// Resolve the anchor to `(index, offset_frac)` in the current source,
@@ -665,20 +691,19 @@ impl SuiSuiViewApp {
 
     /// Median of the known page heights at the current column width, the height
     /// estimate for pages not yet measured; the viewport height when nothing is
-    /// known yet.
-    fn strip_fallback_height(
+    /// known yet. Memoized via the scale-invariant median aspect ratio against
+    /// `strip_dims_revision` so steady scroll and paint stay O(visible pages).
+    pub(in crate::app) fn strip_fallback_height(
         &self,
         source: &dyn BookSource,
         page_count: usize,
         column: f32,
         viewport_height: f32,
     ) -> f32 {
-        let known = (0..page_count).filter_map(|index| match self.strip_page_dims(source, index) {
-            StripPageDims::Exact([width, height]) | StripPageDims::Hint([width, height]) => {
-                (width != 0).then(|| column * height as f32 / width as f32)
-            }
-            StripPageDims::Unknown => None,
-        });
-        median_known_height(known).unwrap_or(viewport_height)
+        let median_ratio = match self.session.strip_aspect_ratio_cache.get() {
+            Some((revision, ratio)) if revision == self.session.strip_dims_revision => ratio,
+            _ => self.strip_refresh_median_caches(source, page_count).1,
+        };
+        median_ratio.map_or(viewport_height, |ratio| column * ratio)
     }
 }

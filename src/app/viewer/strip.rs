@@ -244,29 +244,30 @@ pub(in crate::app) fn scroll_by(
     }
 
     // Forward renormalize across page boundaries; stop advancing at the last page.
-    loop {
+    let anchor_height = loop {
         let height = height_of(index);
         if pos < height || index + 1 >= page_count {
-            break;
+            break height;
         }
         pos -= height;
         index += 1;
-    }
+    };
 
     // Bottom clamp: measure content from the viewport top down to the book bottom;
-    // if it underflows the viewport the last page's bottom would rise above the
-    // viewport bottom, so snap to the bottom-pinned position instead.
-    let mut content_below = height_of(index) - pos;
+    // once remaining content already fills the viewport, no underflow is possible.
+    let mut content_below = anchor_height - pos;
     for next in (index + 1)..page_count {
+        if content_below >= viewport_height {
+            break;
+        }
         content_below += height_of(next);
     }
     if content_below < viewport_height {
         return clamp_to_bottom(viewport_height, page_count, height_of);
     }
 
-    let height = height_of(index);
-    let offset = if height > 0.0 {
-        (pos / height).clamp(0.0, 1.0)
+    let offset = if anchor_height > 0.0 {
+        (pos / anchor_height).clamp(0.0, 1.0)
     } else {
         0.0
     };
