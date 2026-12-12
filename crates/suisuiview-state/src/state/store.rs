@@ -63,8 +63,7 @@ impl StateStore {
 
     /// A store on the profile whose data folder is `data_dir`, opened like
     /// `load` opens the current one.
-    #[cfg(test)]
-    pub(super) fn open_in(data_dir: &Path) -> Self {
+    pub fn open_in(data_dir: &Path) -> Self {
         Self::load_layout(&Layout::in_data_dir(data_dir))
     }
 

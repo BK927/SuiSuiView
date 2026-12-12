@@ -233,7 +233,12 @@ impl SuiSuiViewApp {
                 decode,
             );
         } else {
-            self.forget_removed_bookmark_thumbnails();
+            self.forget_removed_bookmark_thumbnail(
+                &book_id,
+                Some(prewarm_path.as_str()),
+                page,
+                page_name.as_deref(),
+            );
         }
         self.bookmark_rows.clear();
         let message = match change {
@@ -628,7 +633,12 @@ impl SuiSuiViewApp {
                     self.notify_state_save_failed(&error);
                     return;
                 }
-                self.forget_removed_bookmark_thumbnails();
+                self.forget_removed_bookmark_thumbnail(
+                    &row.book_id,
+                    Some(path),
+                    row.bookmark.page,
+                    row.bookmark.page_name.as_deref(),
+                );
             }
             self.bookmark_rows.clear();
         } else if jump_to_page {
@@ -686,6 +696,18 @@ impl SuiSuiViewApp {
         let store = self.store.fork_for_background();
         self.ensure_bookmark_thumbnails()
             .forget_removed_bookmarks(store);
+    }
+
+    fn forget_removed_bookmark_thumbnail(
+        &mut self,
+        book_id: &str,
+        known_path: Option<&str>,
+        page: usize,
+        page_name: Option<&str>,
+    ) {
+        let store = self.store.fork_for_background();
+        self.ensure_bookmark_thumbnails()
+            .forget_removed_bookmark_key(store, book_id, known_path, page, page_name);
     }
 
     fn bookmark_delete_scope_count(&mut self) -> usize {

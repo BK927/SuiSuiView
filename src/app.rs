@@ -499,6 +499,7 @@ impl SuiSuiViewApp {
         #[cfg(target_os = "windows")]
         app.start_default_app_hint_check();
         external_open::spawn_startup_cleanup();
+        BookmarkThumbnails::spawn_pending_cleanup_recovery(app.store.fork_for_background());
         perf::record_app_new(app_started);
         app
     }

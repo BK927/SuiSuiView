@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 const THUMBNAIL_DISK_CACHE_LIMIT_BYTES: u64 = 128 * 1024 * 1024;
+const PRUNE_PENDING_MARKER: &str = ".prune-pending";
 
 pub(super) struct BookmarkThumbnailDiskEntry {
     key: String,
@@ -13,9 +14,11 @@ pub(super) struct BookmarkThumbnailDiskEntry {
 
 impl BookmarkThumbnailDiskEntry {
     pub(super) fn new(key: String) -> Self {
-        let path = bookmark_thumbnail_cache_dir()
-            .join(&key[..2])
-            .join(format!("{key}.png"));
+        Self::in_dir(&bookmark_thumbnail_cache_dir(), key)
+    }
+
+    pub(super) fn in_dir(cache_dir: &Path, key: String) -> Self {
+        let path = cache_dir.join(&key[..2]).join(format!("{key}.png"));
         Self { key, path }
     }
 
@@ -23,6 +26,32 @@ impl BookmarkThumbnailDiskEntry {
     pub(super) fn path_for_test(&self) -> &Path {
         &self.path
     }
+}
+
+pub(super) fn mark_thumbnail_prune_pending() {
+    mark_thumbnail_prune_pending_in(&bookmark_thumbnail_cache_dir());
+}
+
+pub(super) fn clear_thumbnail_prune_pending() {
+    clear_thumbnail_prune_pending_in(&bookmark_thumbnail_cache_dir());
+}
+
+pub(super) fn has_pending_thumbnail_prune() -> bool {
+    has_pending_thumbnail_prune_in(&bookmark_thumbnail_cache_dir())
+}
+
+pub(super) fn mark_thumbnail_prune_pending_in(cache_dir: &Path) {
+    if fs::create_dir_all(cache_dir).is_ok() {
+        let _ = fs::write(cache_dir.join(PRUNE_PENDING_MARKER), b"");
+    }
+}
+
+pub(super) fn clear_thumbnail_prune_pending_in(cache_dir: &Path) {
+    let _ = fs::remove_file(cache_dir.join(PRUNE_PENDING_MARKER));
+}
+
+pub(super) fn has_pending_thumbnail_prune_in(cache_dir: &Path) -> bool {
+    cache_dir.join(PRUNE_PENDING_MARKER).is_file()
 }
 
 pub(super) fn read_cached_thumbnail(
@@ -141,11 +170,18 @@ fn prune_bookmark_thumbnail_cache() -> Result<(), String> {
 pub(super) fn retain_cached_thumbnails(
     keep_keys: impl IntoIterator<Item = String>,
 ) -> Result<(), String> {
+    retain_cached_thumbnails_in(&bookmark_thumbnail_cache_dir(), keep_keys)
+}
+
+pub(super) fn retain_cached_thumbnails_in(
+    cache_dir: &Path,
+    keep_keys: impl IntoIterator<Item = String>,
+) -> Result<(), String> {
     let keep = keep_keys
         .into_iter()
-        .map(|key| BookmarkThumbnailDiskEntry::new(key).path)
+        .map(|key| BookmarkThumbnailDiskEntry::in_dir(cache_dir, key).path)
         .collect();
-    retain_thumbnail_cache_files(&bookmark_thumbnail_cache_dir(), &keep)
+    retain_thumbnail_cache_files(cache_dir, &keep)
 }
 
 fn retain_thumbnail_cache_files(dir: &Path, keep: &HashSet<PathBuf>) -> Result<(), String> {

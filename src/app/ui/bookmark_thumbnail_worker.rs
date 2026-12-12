@@ -1,6 +1,7 @@
 use super::bookmark_thumbnail_cache::{
-    read_cached_thumbnail, retain_cached_thumbnails, store_cached_thumbnail,
-    BookmarkThumbnailDiskEntry,
+    clear_thumbnail_prune_pending, clear_thumbnail_prune_pending_in, has_pending_thumbnail_prune,
+    has_pending_thumbnail_prune_in, read_cached_thumbnail, retain_cached_thumbnails,
+    retain_cached_thumbnails_in, store_cached_thumbnail, BookmarkThumbnailDiskEntry,
 };
 use super::bookmark_thumbnails::{
     bookmark_entry_cache_keys, bookmark_thumbnail_cache_key, BookmarkThumbnailCommand,
@@ -14,10 +15,11 @@ use crate::core::worker::{prepare_image_with_options, DecodeOptions, PREVIEW_TAR
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use egui::{self, ColorImage, Vec2};
 use lru::LruCache;
+use std::collections::VecDeque;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -33,98 +35,212 @@ pub(super) enum ThumbnailSource {
     KnownPath(PathBuf),
 }
 
+struct QueuedThumbnailRequest {
+    key: BookmarkThumbnailKey,
+    source: Option<ThumbnailSource>,
+    decode: DecodeOptions,
+}
+
 pub(super) fn run_thumbnail_worker(
     command_rx: Receiver<BookmarkThumbnailCommand>,
     event_tx: Sender<BookmarkThumbnailEvent>,
     ctx: egui::Context,
+    cleanup_generation: Arc<AtomicU64>,
+    cleanup_pending: Arc<AtomicBool>,
     shutdown_requested: Arc<AtomicBool>,
 ) {
-    let mut worker = ThumbnailWorkerState::new();
-    let mut pending_forget: Option<StateStore> = None;
-    while !shutdown_requested.load(Ordering::Acquire) {
-        let command = match pending_forget.take() {
-            Some(store) => match command_rx.try_recv() {
-                Ok(command) => {
-                    pending_forget = Some(store);
-                    command
+    let mut worker =
+        ThumbnailWorkerState::with_controls(cleanup_generation.clone(), shutdown_requested.clone());
+    let mut requests = VecDeque::<QueuedThumbnailRequest>::new();
+    let mut pending_forget: Option<(StateStore, u64)> = None;
+    let mut shutting_down = false;
+
+    loop {
+        // Always drain available commands first so bookmark-deletion cleanups
+        // take priority over queued thumbnail decode requests and coalesce bursts.
+        loop {
+            match command_rx.try_recv() {
+                Ok(BookmarkThumbnailCommand::Request {
+                    key,
+                    source,
+                    decode,
+                }) => requests.push_back(QueuedThumbnailRequest {
+                    key,
+                    source,
+                    decode,
+                }),
+                Ok(BookmarkThumbnailCommand::ForgetRemoved { store, generation }) => {
+                    pending_forget = Some((*store, generation));
                 }
-                Err(TryRecvError::Empty) => {
-                    forget_removed_thumbnails(&store);
-                    continue;
+                Ok(BookmarkThumbnailCommand::Shutdown) => {
+                    shutting_down = true;
                 }
-                Err(TryRecvError::Disconnected) => break,
-            },
-            None => match command_rx.recv() {
-                Ok(command) => command,
-                Err(_) => break,
-            },
-        };
-        if shutdown_requested.load(Ordering::Acquire) {
-            break;
-        }
-        match command {
-            BookmarkThumbnailCommand::Request {
-                key,
-                source,
-                decode,
-            } => {
-                #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
-                let started = Instant::now();
-                let event = match worker.load_thumbnail(&key, source, decode) {
-                    Ok((image, original_size)) => BookmarkThumbnailEvent::Ready {
-                        key,
-                        image,
-                        original_size,
-                    },
-                    Err(reason) => BookmarkThumbnailEvent::Failed { key, reason },
-                };
-                #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
-                perf_trace::record_duration_if_at_least(
-                    "bookmark_thumbnail_prepare",
-                    started.elapsed(),
-                    Duration::from_millis(40),
-                    &[PerfField::Bool(
-                        "cancel_requested",
-                        shutdown_requested.load(Ordering::Acquire),
-                    )],
-                );
-                if shutdown_requested.load(Ordering::Acquire) {
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    shutting_down = true;
                     break;
                 }
-                let _ = event_tx.send(event);
-                ctx.request_repaint();
             }
-            BookmarkThumbnailCommand::ForgetRemoved { store } => pending_forget = Some(*store),
-            BookmarkThumbnailCommand::Shutdown => break,
         }
+
+        if let Some((store, generation)) = pending_forget.take() {
+            if forget_removed_thumbnails(&store)
+                && cleanup_generation.load(Ordering::Acquire) == generation
+            {
+                cleanup_pending.store(false, Ordering::Release);
+            }
+            continue;
+        }
+
+        if shutting_down || shutdown_requested.load(Ordering::Acquire) {
+            break;
+        }
+
+        let Some(request) = requests.pop_front() else {
+            match command_rx.recv() {
+                Ok(BookmarkThumbnailCommand::Request {
+                    key,
+                    source,
+                    decode,
+                }) => requests.push_back(QueuedThumbnailRequest {
+                    key,
+                    source,
+                    decode,
+                }),
+                Ok(BookmarkThumbnailCommand::ForgetRemoved { store, generation }) => {
+                    pending_forget = Some((*store, generation));
+                }
+                Ok(BookmarkThumbnailCommand::Shutdown) | Err(_) => {
+                    shutting_down = true;
+                }
+            }
+            continue;
+        };
+
+        let start_generation = cleanup_generation.load(Ordering::Acquire);
+        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        let started = Instant::now();
+        let event = match worker.load_thumbnail_checked(
+            &request.key,
+            request.source,
+            request.decode,
+            start_generation,
+        ) {
+            Ok((image, original_size)) => BookmarkThumbnailEvent::Ready {
+                key: request.key,
+                image,
+                original_size,
+                generation: start_generation,
+            },
+            Err(reason) => BookmarkThumbnailEvent::Failed {
+                key: request.key,
+                reason,
+            },
+        };
+        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        perf_trace::record_duration_if_at_least(
+            "bookmark_thumbnail_prepare",
+            started.elapsed(),
+            Duration::from_millis(40),
+            &[PerfField::Bool(
+                "cancel_requested",
+                shutdown_requested.load(Ordering::Acquire),
+            )],
+        );
+        if shutdown_requested.load(Ordering::Acquire) {
+            // Do not break without draining any deletion cleanup queued while
+            // this decode was running.
+            shutting_down = true;
+            continue;
+        }
+        let _ = event_tx.send(event);
+        ctx.request_repaint();
     }
 }
 
-fn forget_removed_thumbnails(store: &StateStore) {
+pub(super) fn recover_pending_cleanup(store: &StateStore) -> bool {
+    if !has_pending_thumbnail_prune() {
+        return false;
+    }
+    forget_removed_thumbnails(store)
+}
+
+#[cfg(test)]
+pub(super) fn recover_pending_cleanup_in(cache_dir: &Path, store: &StateStore) -> bool {
+    if !has_pending_thumbnail_prune_in(cache_dir) {
+        return false;
+    }
+    forget_removed_thumbnails_in(cache_dir, store)
+}
+
+fn forget_removed_thumbnails(store: &StateStore) -> bool {
     // An unreadable library must not look like "no bookmarks left".
-    if let Ok(entries) = store.try_all_page_bookmarks() {
-        let _ = retain_cached_thumbnails(bookmark_entry_cache_keys(&entries));
+    let Ok(entries) = store.try_all_page_bookmarks() else {
+        return false;
+    };
+    if retain_cached_thumbnails(bookmark_entry_cache_keys(&entries)).is_ok() {
+        clear_thumbnail_prune_pending();
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(test)]
+fn forget_removed_thumbnails_in(cache_dir: &Path, store: &StateStore) -> bool {
+    let Ok(entries) = store.try_all_page_bookmarks() else {
+        return false;
+    };
+    if retain_cached_thumbnails_in(cache_dir, bookmark_entry_cache_keys(&entries)).is_ok() {
+        clear_thumbnail_prune_pending_in(cache_dir);
+        true
+    } else {
+        false
     }
 }
 
 struct ThumbnailWorkerState {
     sources: LruCache<PathBuf, CachedThumbnailSource>,
     thumbnail_writes_since_prune: usize,
+    cleanup_generation: Arc<AtomicU64>,
+    shutdown_requested: Arc<AtomicBool>,
 }
 
 impl ThumbnailWorkerState {
+    #[cfg(test)]
     fn new() -> Self {
+        Self::with_controls(Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)))
+    }
+
+    fn with_controls(
+        cleanup_generation: Arc<AtomicU64>,
+        shutdown_requested: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             sources: LruCache::new(NonZeroUsize::new(THUMBNAIL_SOURCE_CACHE_LIMIT).unwrap()),
             thumbnail_writes_since_prune: THUMBNAIL_CACHE_PRUNE_INTERVAL.saturating_sub(1),
+            cleanup_generation,
+            shutdown_requested,
         }
     }
 
+    #[cfg(test)]
     fn load_thumbnail(
         &mut self,
         key: &BookmarkThumbnailKey,
         source: Option<ThumbnailSource>,
         decode: DecodeOptions,
+    ) -> Result<(Arc<ColorImage>, Vec2), BookmarkThumbnailFailure> {
+        let start_generation = self.cleanup_generation.load(Ordering::Acquire);
+        self.load_thumbnail_checked(key, source, decode, start_generation)
+    }
+
+    fn load_thumbnail_checked(
+        &mut self,
+        key: &BookmarkThumbnailKey,
+        source: Option<ThumbnailSource>,
+        decode: DecodeOptions,
+        start_generation: u64,
     ) -> Result<(Arc<ColorImage>, Vec2), BookmarkThumbnailFailure> {
         let _stall_scope =
             crate::core::stall_trace::scope(crate::core::stall_trace::Stage::Thumbnail);
@@ -153,7 +269,13 @@ impl ThumbnailWorkerState {
             .map_err(|_| BookmarkThumbnailFailure::DecodeFailed)?;
         let original_size = egui::vec2(page.original_width as f32, page.original_height as f32);
         let image = thumbnail_color_image(&page.color_image());
-        let _ = store_cached_thumbnail(&disk_entry, &image, self.should_prune_after_store());
+        // If a bookmark deletion or shutdown arrived while decoding, do not
+        // write the result back to disk where it could resurrect a deleted PNG.
+        if self.cleanup_generation.load(Ordering::Acquire) == start_generation
+            && !self.shutdown_requested.load(Ordering::Acquire)
+        {
+            let _ = store_cached_thumbnail(&disk_entry, &image, self.should_prune_after_store());
+        }
         Ok((Arc::new(image), original_size))
     }
 
