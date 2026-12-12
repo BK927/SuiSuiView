@@ -27,6 +27,7 @@ pub(in crate::app) struct SlideshowClock {
     interval: Duration,
     due: Instant,
     shown: Option<ShownPage>,
+    was_held: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,20 +46,24 @@ impl SlideshowClock {
             interval,
             due: now + interval,
             shown: None,
+            was_held: false,
         }
     }
 
     /// `held` is true while a dialog is open or a turn is still in flight:
-    /// the page on screen then gets a fresh interval once it is free again.
+    /// the page on screen gets a fresh full interval from the moment it
+    /// becomes free again, regardless of how many frames painted while held.
     fn poll(&mut self, now: Instant, shown: Option<ShownPage>, held: bool) -> SlideshowTick {
-        if held || shown != self.shown {
+        if held {
+            self.shown = shown;
+            self.was_held = true;
+            return SlideshowTick::Hold;
+        }
+        if self.was_held || shown != self.shown {
+            self.was_held = false;
             self.shown = shown;
             self.due = now + self.interval;
-            return if held {
-                SlideshowTick::Hold
-            } else {
-                SlideshowTick::Wait(self.interval)
-            };
+            return SlideshowTick::Wait(self.interval);
         }
         if now >= self.due {
             self.due = now + self.interval;
@@ -229,13 +234,39 @@ mod tests {
             clock.poll(start + 20 * second, page(0), true),
             SlideshowTick::Hold
         );
-        // Free again at 20 s: the page gets a full five seconds from there.
+        // Free again at 21 s: the page gets a full five seconds from the resume instant.
         assert_eq!(
             clock.poll(start + 21 * second, page(0), false),
-            SlideshowTick::Wait(4 * second)
+            SlideshowTick::Wait(5 * second)
         );
         assert_eq!(
-            clock.poll(start + 25 * second, page(0), false),
+            clock.poll(start + 26 * second, page(0), false),
+            SlideshowTick::Advance
+        );
+    }
+
+    #[test]
+    fn resuming_after_an_idle_pause_without_repaints_gives_a_full_interval() {
+        let start = Instant::now();
+        let second = Duration::from_secs(1);
+        let interval = 5 * second;
+        let mut clock = SlideshowClock::new(interval, start);
+        assert_eq!(clock.poll(start, page(0), false), SlideshowTick::Wait(interval));
+        // Dialog opens at 3 s; app sleeps idle until dialog closes at 30 s.
+        assert_eq!(
+            clock.poll(start + 3 * second, page(0), true),
+            SlideshowTick::Hold
+        );
+        assert_eq!(
+            clock.poll(start + 30 * second, page(0), false),
+            SlideshowTick::Wait(interval)
+        );
+        assert_eq!(
+            clock.poll(start + 34 * second, page(0), false),
+            SlideshowTick::Wait(second)
+        );
+        assert_eq!(
+            clock.poll(start + 35 * second, page(0), false),
             SlideshowTick::Advance
         );
     }
