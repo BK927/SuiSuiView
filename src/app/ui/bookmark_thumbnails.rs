@@ -18,9 +18,10 @@ use std::time::{Duration, Instant};
 const THUMBNAIL_CACHE_LIMIT: usize = 64;
 const MAX_THUMBNAIL_UPLOADS_PER_FRAME: usize = 4;
 const MAX_THUMBNAIL_EVENTS_PER_FRAME: usize = 32;
-/// v3: a named bookmark whose page is gone no longer borrows the thumbnail
-/// of the page at its old index, so v2 files under such keys may be wrong.
-const THUMBNAIL_DISK_CACHE_VERSION: &str = "suisuiview:bookmark-thumbnail-v3";
+/// v4: cached PNGs store straight (unmultiplied) RGBA instead of egui's
+/// premultiplied Color32 channels, so translucent thumbnails stay accurate on
+/// reload.
+const THUMBNAIL_DISK_CACHE_VERSION: &str = "suisuiview:bookmark-thumbnail-v4";
 const FAILED_THUMBNAIL_RETRY_AFTER: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

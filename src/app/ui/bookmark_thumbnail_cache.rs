@@ -66,7 +66,8 @@ fn encode_thumbnail_png(image: &ColorImage) -> Result<Vec<u8>, String> {
     let [width, height] = image.size;
     let mut rgba = Vec::with_capacity(image.pixels.len() * 4);
     for pixel in &image.pixels {
-        rgba.extend_from_slice(&[pixel.r(), pixel.g(), pixel.b(), pixel.a()]);
+        // egui Color32 stores premultiplied alpha; PNG expects straight RGBA.
+        rgba.extend_from_slice(&pixel.to_srgba_unmultiplied());
     }
     let mut output = Vec::new();
     {
@@ -216,6 +217,24 @@ mod tests {
                 Color32::GREEN,
                 Color32::BLUE,
                 Color32::from_rgba_unmultiplied(1, 2, 3, 4),
+            ],
+        );
+
+        let bytes = encode_thumbnail_png(&source).unwrap();
+        let decoded = decode_thumbnail_png(&bytes).unwrap();
+
+        assert_eq!(decoded.size, source.size);
+        assert_eq!(decoded.pixels, source.pixels);
+    }
+
+    #[test]
+    fn thumbnail_png_preserves_translucent_and_transparent_pixels() {
+        let source = ColorImage::new(
+            [3, 1],
+            vec![
+                Color32::from_rgba_unmultiplied(255, 0, 0, 128),
+                Color32::from_rgba_unmultiplied(40, 180, 90, 255),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 0),
             ],
         );
 
