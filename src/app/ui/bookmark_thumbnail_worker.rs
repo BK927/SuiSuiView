@@ -1,7 +1,10 @@
 use super::bookmark_thumbnail_cache::{
-    clear_thumbnail_prune_pending, clear_thumbnail_prune_pending_in, has_pending_thumbnail_prune,
-    has_pending_thumbnail_prune_in, read_cached_thumbnail, retain_cached_thumbnails,
-    retain_cached_thumbnails_in, store_cached_thumbnail, BookmarkThumbnailDiskEntry,
+    clear_thumbnail_prune_pending, has_pending_thumbnail_prune, read_cached_thumbnail,
+    retain_cached_thumbnails, store_cached_thumbnail, BookmarkThumbnailDiskEntry,
+};
+#[cfg(test)]
+use super::bookmark_thumbnail_cache::{
+    clear_thumbnail_prune_pending_in, has_pending_thumbnail_prune_in, retain_cached_thumbnails_in,
 };
 use super::bookmark_thumbnails::{
     bookmark_entry_cache_keys, bookmark_thumbnail_cache_key, BookmarkThumbnailCommand,

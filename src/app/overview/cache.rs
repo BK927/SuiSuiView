@@ -23,7 +23,6 @@ impl<K: Hash + Eq, V> ByteBudgetCache<K, V> {
         self.entries.get(key).map(|(value, _)| value)
     }
 
-    #[cfg(test)]
     pub(super) fn contains(&self, key: &K) -> bool {
         self.entries.contains(key)
     }

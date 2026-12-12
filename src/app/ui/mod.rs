@@ -19,5 +19,7 @@ pub(in crate::app) use bookmark_missing::{
     page_missing_message, MissingBookmarkPages, SnapshotPageNames,
 };
 pub(in crate::app) use bookmark_rows::{BookmarkFilter, BookmarkRowsCache};
-pub(in crate::app) use bookmark_thumbnails::{BookmarkThumbnailState, BookmarkThumbnails};
+#[cfg(test)]
+pub(in crate::app) use bookmark_thumbnails::BookmarkThumbnailState;
+pub(in crate::app) use bookmark_thumbnails::BookmarkThumbnails;
 pub(in crate::app) use theme::apply_app_theme;
