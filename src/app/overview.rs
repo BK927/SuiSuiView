@@ -176,9 +176,11 @@ impl SuiSuiViewApp {
         self.session.edge_prompt = None;
         let current_page = self.session.current_page;
         let overview = &mut self.session.overview;
-        if overview.token == 0 {
-            overview.token = NEXT_OVERVIEW_TOKEN.fetch_add(1, Ordering::Relaxed);
-        }
+        // Issue a fresh request token on every open so the worker drops its
+        // recently-delivered set (evicted UI thumbnails can be re-requested)
+        // and any late reply from a prior open is ignored, while keeping UI
+        // textures still retained inside the closed cache budget.
+        overview.token = NEXT_OVERVIEW_TOKEN.fetch_add(1, Ordering::Relaxed);
         overview.open = true;
         overview.thumbs.set_budget(THUMB_CACHE_BUDGET_BYTES);
         overview.opened_pass = Some(self.egui_ctx.cumulative_pass_nr());
@@ -198,7 +200,11 @@ impl SuiSuiViewApp {
         overview.thumbs.set_budget(CLOSED_THUMB_CACHE_BUDGET_BYTES);
         overview.last_want.clear();
         overview.pending.clear();
-        // A decode already running still lands in the cache.
+        // `OverviewCommand::Release` cancels an in-flight folder listing on the
+        // worker, so reset `Loading` back to `NotRequested` (keep `Ready`).
+        if matches!(overview.books, BookList::Loading) {
+            overview.books = BookList::NotRequested;
+        }
         if let Some(worker) = self.overview_worker.as_ref() {
             worker.send(OverviewCommand::Release);
         }
@@ -606,6 +612,10 @@ impl SuiSuiViewApp {
         tab: OverviewTab,
         want: Vec<(ThumbKey, usize)>,
     ) {
+        let want: Vec<(ThumbKey, usize)> = want
+            .into_iter()
+            .filter(|(key, _)| !self.session.overview.thumbs.contains(key))
+            .collect();
         let keys: Vec<ThumbKey> = want.iter().map(|(key, _)| key.clone()).collect();
         if keys == self.session.overview.last_want {
             return;
@@ -751,5 +761,203 @@ fn paint_cell(
             Stroke::new(2.0_f32, theme::SELECT_STROKE),
             StrokeKind::Inside,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{runtime, OpenOrigin};
+    use crate::core::source::{BookSource, SharedSource, SourceError};
+    use crate::core::state::StateStore;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    struct SyntheticBook {
+        path: PathBuf,
+        bytes: Vec<u8>,
+        reads: Arc<AtomicUsize>,
+        gate: Option<(
+            crossbeam_channel::Sender<()>,
+            crossbeam_channel::Receiver<()>,
+        )>,
+    }
+
+    impl BookSource for SyntheticBook {
+        fn title(&self) -> &str {
+            "Overview test"
+        }
+        fn source_path(&self) -> &Path {
+            &self.path
+        }
+        fn book_id(&self) -> &str {
+            "overview-test"
+        }
+        fn page_count(&self) -> usize {
+            40
+        }
+        fn page_name(&self, _: usize) -> Option<&str> {
+            Some("generated.png")
+        }
+        fn read_page(&self, idx: usize) -> Result<Vec<u8>, SourceError> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            if let Some((tx, rx)) = &self.gate {
+                if idx == 0 {
+                    let _ = tx.send(());
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+            }
+            Ok(self.bytes.clone())
+        }
+    }
+
+    fn synthetic_320_png() -> Vec<u8> {
+        use image::ImageEncoder;
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(
+                &vec![128; 320 * 320 * 3],
+                320,
+                320,
+                image::ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+        bytes
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("suisuiview-overview-{name}-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn want(i: usize) -> (ThumbKey, usize) {
+        (ThumbKey::Page(PageId(i as u32)), i)
+    }
+
+    fn wait_for_thumb(app: &mut SuiSuiViewApp, ctx: &egui::Context, idx: usize) {
+        let until = Instant::now() + Duration::from_secs(12);
+        while !app.session.overview.thumbs.contains(&want(idx).0) {
+            app.drain_overview_events(ctx);
+            assert!(Instant::now() < until, "timed out waiting for thumb {idx}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn close_reopen_redecodes_evicted_thumbnails_and_reuses_kept_cache() {
+        let dir = temp_dir("reopen-evicted");
+        let ctx = egui::Context::default();
+        let store = StateStore::open_in(&dir);
+        let mut app = SuiSuiViewApp::new(
+            runtime::AppRuntime::new(ctx.clone(), runtime::StartupReveal::HostManaged),
+            store,
+            None,
+            None,
+            None,
+        );
+        let reads = Arc::new(AtomicUsize::new(0));
+        let path = dir.join("book.cbz");
+        let src: SharedSource = Arc::new(SyntheticBook {
+            path: path.clone(),
+            bytes: synthetic_320_png(),
+            reads: reads.clone(),
+            gate: None,
+        });
+        app.session.source = Some(src.clone());
+        app.session.book_id = Some("overview-test".to_owned());
+        app.session.opened_path = Some(path);
+        app.session.open_origin = Some(OpenOrigin::ZipCbz);
+
+        app.open_overview();
+        let first_token = app.session.overview.token;
+        app.request_overview_thumbs(&src, OverviewTab::Pages, (0..32).map(want).collect());
+        wait_for_thumb(&mut app, &ctx, 31);
+        assert_eq!(app.session.overview.thumbs.bytes(), 32 * 320 * 320 * 4);
+
+        app.close_overview();
+        let kept_count = (0..32)
+            .filter(|&i| app.session.overview.thumbs.contains(&want(i).0))
+            .count();
+        let missing: Vec<_> = (0..32)
+            .map(want)
+            .filter(|(k, _)| !app.session.overview.thumbs.contains(k))
+            .collect();
+        assert_eq!(kept_count, 20);
+        assert_eq!(missing.len(), 12);
+
+        reads.store(0, Ordering::Relaxed);
+        app.open_overview();
+        assert_ne!(app.session.overview.token, first_token);
+        // Kept 20 thumbnails are still in cache; request all 32 + marker 32.
+        app.request_overview_thumbs(&src, OverviewTab::Pages, (0..=32).map(want).collect());
+        wait_for_thumb(&mut app, &ctx, 32);
+
+        // Every evicted cell is back, and the 20 kept cells were reused without re-reading.
+        let absent = (0..32)
+            .filter(|&i| !app.session.overview.thumbs.contains(&want(i).0))
+            .count();
+        assert_eq!(absent, 0);
+        assert_eq!(reads.load(Ordering::Relaxed), 13);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_during_folder_list_resets_loading_and_reissues_on_reopen() {
+        let dir = temp_dir("reopen-books");
+        let ctx = egui::Context::default();
+        let store = StateStore::open_in(&dir);
+        let mut app = SuiSuiViewApp::new(
+            runtime::AppRuntime::new(ctx.clone(), runtime::StartupReveal::HostManaged),
+            store,
+            None,
+            None,
+            None,
+        );
+        let (started_tx, started_rx) = crossbeam_channel::bounded(1);
+        let (go_tx, go_rx) = crossbeam_channel::bounded(1);
+        let books_dir = dir.join("shelf");
+        std::fs::create_dir_all(&books_dir).unwrap();
+        let path = books_dir.join("synthetic.cbz");
+        std::fs::write(&path, b"fixture").unwrap();
+        let src: SharedSource = Arc::new(SyntheticBook {
+            path: path.clone(),
+            bytes: synthetic_320_png(),
+            reads: Arc::new(AtomicUsize::new(0)),
+            gate: Some((started_tx, go_rx)),
+        });
+        app.session.source = Some(src.clone());
+        app.session.book_id = Some("overview-test".to_owned());
+        app.session.opened_path = Some(path);
+        app.session.open_origin = Some(OpenOrigin::ZipCbz);
+
+        app.open_overview();
+        app.request_overview_thumbs(&src, OverviewTab::Pages, vec![want(0)]);
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        app.switch_overview_tab(OverviewTab::Books);
+        assert!(matches!(app.session.overview.books, BookList::Loading));
+
+        app.close_overview();
+        assert!(matches!(app.session.overview.books, BookList::NotRequested));
+
+        app.open_overview();
+        app.switch_overview_tab(OverviewTab::Books);
+        assert!(matches!(app.session.overview.books, BookList::Loading));
+        go_tx.send(()).unwrap();
+
+        let until = Instant::now() + Duration::from_secs(5);
+        while matches!(app.session.overview.books, BookList::Loading) {
+            app.drain_overview_events(&ctx);
+            assert!(Instant::now() < until, "folder tab remained stuck loading");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(matches!(app.session.overview.books, BookList::Ready { .. }));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

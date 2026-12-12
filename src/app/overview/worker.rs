@@ -146,6 +146,7 @@ fn run(commands: Receiver<OverviewCommand>, events: Sender<OverviewEvent>, ctx: 
                     // Drop the queue and the archive handle, so the book can
                     // be deleted, moved or renamed while the overview is shut.
                     queue.requests.clear();
+                    delivered.clear();
                     listing = None;
                     reader = IndependentReader::default();
                 }
