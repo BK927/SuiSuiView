@@ -2550,4 +2550,93 @@ mod tests {
         assert!(saved.is_none());
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn absolute_page_jump_preempts_inflight_turn_and_survives_key_release() {
+        let dir = temp_test_dir("abs-jump-preempt");
+        let (mut app, ctx, _) = strip_test_app(&dir, "jump-book", 100, false);
+        app.view_mode = ViewMode::Single;
+
+        // Start a relative turn to page 2 (index 1) that is still decoding.
+        app.next_page();
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(1));
+
+        // Tap and release End before page 2 finishes decoding.
+        for pressed in [true, false] {
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::Key {
+                key: egui::Key::End,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            });
+            let _ = ctx.run(input, |ctx| app.handle_keyboard(ctx));
+        }
+
+        // End immediately preempts the pending target to 99 and survives key release.
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(99));
+        assert!(app.session.queued_page_turns.is_none());
+
+        // Delivering page 2 must NOT commit page 2 now that page 100 is requested.
+        let key_page2 = app.page_key_at(1, app.session.target_long_edge).unwrap();
+        app.session
+            .decoded_pages
+            .put(key_page2, dummy_page(app.session.target_long_edge));
+        app.commit_pending_page_turn_if_ready();
+        app.drive_queued_page_turn_after_paint(&ctx);
+        assert_eq!(app.session.current_page, 0);
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(99));
+
+        // Delivering page 100 commits page 100 at final quality.
+        let key_page100 = app.page_key_at(99, app.session.target_long_edge).unwrap();
+        app.session
+            .decoded_pages
+            .put(key_page100, dummy_page(app.session.target_long_edge));
+        app.commit_pending_page_turn_if_ready();
+        assert_eq!(app.session.current_page, 99);
+        assert!(app.session.pending_page_turn.is_none());
+        assert!(app.session.page_turn_paint_hold);
+        // Simulate painting page 100 so paint hold releases.
+        app.drive_queued_page_turn_after_paint(&ctx);
+
+        // Home while another turn is in flight preempts cleanly, and jumping
+        // back to the current page cancels the in-flight turn.
+        app.previous_page();
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(98));
+        app.apply_command(&ctx, AppCommand::Home);
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(0));
+        app.jump_to_page(99, NavigationDirection::Forward);
+        assert_eq!(app.session.current_page, 99);
+        assert!(app.session.pending_page_turn.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relative_page_turn_still_queues_and_cancels_on_key_release() {
+        let dir = temp_test_dir("rel-turn-queue");
+        let (mut app, ctx, _) = strip_test_app(&dir, "rel-book", 10, false);
+        app.view_mode = ViewMode::Single;
+
+        app.next_page();
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(1));
+        app.next_page();
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(1));
+        assert_eq!(app.session.queued_page_turns.map(|q| q.remaining), Some(1));
+
+        let mut release = egui::RawInput::default();
+        release.events.push(egui::Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Default::default(),
+        });
+        let _ = ctx.run(release, |ctx| app.handle_keyboard(ctx));
+        assert!(app.session.queued_page_turns.is_none());
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(1));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -828,7 +828,7 @@ impl SuiSuiViewApp {
             } else {
                 super::super::NavigationDirection::Backward
             };
-            self.set_page(target, direction);
+            self.jump_to_page(target, direction);
         } else if let Some(path) = row.known_path {
             self.open_path_for_bookmark(
                 std::path::PathBuf::from(path),

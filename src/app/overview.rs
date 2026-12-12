@@ -641,14 +641,12 @@ impl SuiSuiViewApp {
             OverviewTab::Pages => {
                 let current = self.session.current_page;
                 self.close_overview();
-                if index != current {
-                    let direction = if index > current {
-                        NavigationDirection::Forward
-                    } else {
-                        NavigationDirection::Backward
-                    };
-                    self.set_page(index, direction);
-                }
+                let direction = if index >= current {
+                    NavigationDirection::Forward
+                } else {
+                    NavigationDirection::Backward
+                };
+                self.jump_to_page(index, direction);
             }
             OverviewTab::Books => {
                 let BookList::Ready { books, current } = &self.session.overview.books else {

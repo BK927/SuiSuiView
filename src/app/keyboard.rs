@@ -192,10 +192,10 @@ impl SuiSuiViewApp {
             AppCommand::PreviousPage => self.previous_page(),
             AppCommand::MovePages(delta) => self.move_pages(delta),
             AppCommand::ForceMovePages(delta) => self.force_move_pages(delta),
-            AppCommand::Home => self.set_page(0, NavigationDirection::Backward),
+            AppCommand::Home => self.jump_to_page(0, NavigationDirection::Backward),
             AppCommand::End => {
                 if let Some(source) = self.session.source.as_ref() {
-                    self.set_page(
+                    self.jump_to_page(
                         source.page_count().saturating_sub(1),
                         NavigationDirection::Forward,
                     );

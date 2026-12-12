@@ -246,7 +246,7 @@ impl SuiSuiViewApp {
             NavigationDirection::Forward => 0,
             NavigationDirection::Backward => source.page_count().saturating_sub(1),
         };
-        self.set_page(target, direction);
+        self.jump_to_page(target, direction);
     }
 
     pub(in crate::app) fn random_page(&mut self, direction: NavigationDirection) {
@@ -264,7 +264,34 @@ impl SuiSuiViewApp {
                 (self.session.current_page + page_count - offset) % page_count
             }
         };
-        self.set_page(target, direction);
+        self.jump_to_page(target, direction);
+    }
+
+    /// Explicit absolute page jump (`Home`, `End`, page number box, overview
+    /// tile, bookmark jump, wrap/random). Preempts any in-flight or queued
+    /// relative turn immediately so the chosen destination is never replaced
+    /// with a `+1` step or dropped on key release, while still waiting for
+    /// final-quality pixels before committing.
+    pub(in crate::app) fn jump_to_page(&mut self, target: usize, direction: NavigationDirection) {
+        if self.view_mode == ViewMode::VerticalStrip {
+            self.strip_jump_to_page(target);
+            return;
+        }
+        let Some(source) = self.session.source.as_ref() else {
+            return;
+        };
+        let target = target.min(source.page_count().saturating_sub(1));
+        self.session.queued_page_turns = None;
+        self.session.page_turn_paint_hold = false;
+        self.session.edge_prompt = None;
+        if target == self.session.current_page {
+            if self.session.pending_page_turn.take().is_some() {
+                self.refresh_worker_prefetch();
+            }
+            return;
+        }
+        self.session.pending_page_turn = None;
+        self.apply_page_turn_target(target, direction);
     }
 
     pub(in crate::app) fn set_page(&mut self, target: usize, direction: NavigationDirection) {
@@ -287,6 +314,10 @@ impl SuiSuiViewApp {
             return;
         }
         self.session.edge_prompt = None;
+        self.apply_page_turn_target(target, direction);
+    }
+
+    fn apply_page_turn_target(&mut self, target: usize, direction: NavigationDirection) {
 
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         let turn_started = Instant::now();

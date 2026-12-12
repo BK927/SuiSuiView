@@ -262,7 +262,7 @@ impl SuiSuiViewApp {
             } else {
                 super::super::NavigationDirection::Backward
             };
-            self.set_page(target, direction);
+            self.jump_to_page(target, direction);
         }
 
         let next = ui
