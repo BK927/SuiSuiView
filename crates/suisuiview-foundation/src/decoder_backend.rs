@@ -35,6 +35,7 @@ pub enum DecoderFormat {
     Jxl,
     Svg,
     Psd,
+    Clip,
     AiPdf,
     /// Decoded by a Windows codec (`format-wic`).
     Heif,
@@ -99,6 +100,9 @@ pub fn detect_format(bytes: &[u8]) -> Option<DecoderFormat> {
     }
     if bytes.starts_with(b"8BPS") {
         return Some(DecoderFormat::Psd);
+    }
+    if bytes.starts_with(b"CSFCHUNK") {
+        return Some(DecoderFormat::Clip);
     }
     if is_pdf_signature(bytes) {
         return Some(DecoderFormat::AiPdf);

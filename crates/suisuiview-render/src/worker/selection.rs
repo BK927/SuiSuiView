@@ -1,5 +1,5 @@
 use super::{
-    bmp, clamp_target_long_edge, display_dimensions_with_upscale, gif, jpeg, png,
+    bmp, clamp_target_long_edge, clip, display_dimensions_with_upscale, gif, jpeg, png,
     prepare_image_with_image_crate, prepared_page_from_rgba, reject_oversized_original,
     resize_rgba, DecodeBackend, DecodeOptions, FallbackFailure, PageError, PageNotice,
     PreparedPage,
@@ -31,6 +31,7 @@ pub(super) fn prepare_image_with_selected_decoder(
         DecoderFormat::Jxl => prepare_jxl(bytes, target_long_edge, options),
         DecoderFormat::Svg => prepare_svg(bytes, target_long_edge, options),
         DecoderFormat::Psd => prepare_psd_with_preference(bytes, target_long_edge, options),
+        DecoderFormat::Clip => clip::prepare_clip_preview(bytes, target_long_edge, options),
         DecoderFormat::AiPdf => prepare_ai_with_preference(bytes, target_long_edge, options),
         DecoderFormat::Heif => {
             prepare_system_codec(bytes, target_long_edge, options, SystemCodec::Heif)

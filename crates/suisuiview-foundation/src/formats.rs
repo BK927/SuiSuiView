@@ -271,20 +271,20 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
         note: "blocked because BPG is HEVC-based",
     },
     FormatDescriptor {
-        name: "CLIP",
+        name: "Clip Studio Paint CLIP",
         extensions: &["clip"],
-        policy: FormatPolicy::Blocked,
-        current_decode: false,
-        note: "blocked except for a future thumbnail-only preview path",
+        policy: FormatPolicy::BuiltIn,
+        current_decode: true,
+        note: "view-only flattened preview embedded in .clip files; layers and vector data are not rendered",
     },
 ];
 
 pub const OPENABLE_FILE_EXTENSIONS: &[&str] = &[
     "zip", "cbz", "7z", "cb7", "rar", "cbr", "jpg", "jpeg", "jpe", "jfif", "png", "apng", "webp",
     "bmp", "dib", "gif", "tif", "tiff", "tga", "pnm", "pbm", "pgm", "ppm", "ico", "qoi", "dds",
-    "exr", "hdr", "rgbe", "avif", "psd", "ai", "jxl", "svg", "svgz", "heic", "heif", "hif", "jxr",
-    "wdp", "hdp", "dng", "cr2", "cr3", "crw", "nef", "nrw", "orf", "rw2", "pef", "sr2", "arw",
-    "raf", "raw",
+    "exr", "hdr", "rgbe", "avif", "psd", "clip", "ai", "jxl", "svg", "svgz", "heic", "heif", "hif",
+    "jxr", "wdp", "hdp", "dng", "cr2", "cr3", "crw", "nef", "nrw", "orf", "rw2", "pef", "sr2",
+    "arw", "raf", "raw",
 ];
 
 /// Archive containers the core opens itself (`source.rs`). They are not in
@@ -508,6 +508,10 @@ mod tests {
             Some(FormatPolicy::BuiltIn)
         );
         assert_eq!(
+            descriptor_for_extension("clip").map(|format| format.policy),
+            Some(FormatPolicy::BuiltIn)
+        );
+        assert_eq!(
             descriptor_for_extension("ai").map(|format| format.policy),
             Some(FormatPolicy::ExperimentalBuiltIn)
         );
@@ -519,6 +523,7 @@ mod tests {
         assert!(is_image_page_name("texture.dds"));
         assert!(is_image_page_name("plate.exr"));
         assert!(is_image_page_name("preview.psd"));
+        assert!(is_image_page_name("illustration.clip"));
         assert_eq!(is_image_page_name("iphone.heic"), WIC_DECODE);
         assert_eq!(is_image_page_name("photo.nef"), WIC_DECODE);
         assert_eq!(is_image_page_name("scan.jxr"), WIC_DECODE);
@@ -605,7 +610,8 @@ mod tests {
         let mut avif = b"\0\0\0\x20ftypavif\0\0\0\0mif1".to_vec();
         avif.extend_from_slice(&[0; 12]);
         assert_eq!(unsupported_content_for_bytes(&avif), None);
-        assert!(unsupported_message_for_extension("clip")
+        assert_eq!(unsupported_message_for_extension("clip"), None);
+        assert!(unsupported_message_for_extension("bpg")
             .unwrap()
             .contains("blocked"));
         assert_eq!(

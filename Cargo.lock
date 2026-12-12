@@ -3992,6 +3992,7 @@ dependencies = [
  "png",
  "pollster",
  "resvg",
+ "rusqlite",
  "serde",
  "serde_json",
  "suisuiview-foundation",

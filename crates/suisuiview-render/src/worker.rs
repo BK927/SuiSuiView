@@ -13,6 +13,7 @@ mod animation;
 mod api;
 mod bmp;
 mod cache;
+mod clip;
 mod crop;
 mod decode_ahead;
 mod decode_policy;

@@ -124,6 +124,7 @@ pub enum DecodeBackend {
     Resvg,
     Wic,
     ZunePsd,
+    ClipPreview,
     PdfiumAi,
 }
 
@@ -161,6 +162,7 @@ impl DecodeBackend {
             Self::Resvg => "resvg",
             Self::Wic => "Windows Imaging Component",
             Self::ZunePsd => "zune PSD",
+            Self::ClipPreview => "CLIP preview",
             Self::PdfiumAi => "pdfium AI",
         }
     }
@@ -187,6 +189,7 @@ impl DecodeBackend {
             Self::Resvg => "resvg",
             Self::Wic => "wic",
             Self::ZunePsd => "zune-psd",
+            Self::ClipPreview => "clip-preview",
             Self::PdfiumAi => "pdfium-ai",
         }
     }

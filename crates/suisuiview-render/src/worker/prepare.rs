@@ -204,7 +204,13 @@ fn prepare_image_without_metadata(
 fn requires_specialized_decoder(format: Option<DecoderFormat>) -> bool {
     matches!(
         format,
-        Some(DecoderFormat::Jxl | DecoderFormat::Svg | DecoderFormat::Psd | DecoderFormat::AiPdf)
+        Some(
+            DecoderFormat::Jxl
+                | DecoderFormat::Svg
+                | DecoderFormat::Psd
+                | DecoderFormat::Clip
+                | DecoderFormat::AiPdf
+        )
     ) || decodes_through_wic(format)
 }
 
@@ -212,7 +218,13 @@ fn requires_specialized_decoder(format: Option<DecoderFormat>) -> bool {
 fn skips_image_metadata_probe(format: Option<DecoderFormat>) -> bool {
     matches!(
         format,
-        Some(DecoderFormat::Jxl | DecoderFormat::Svg | DecoderFormat::Psd | DecoderFormat::AiPdf)
+        Some(
+            DecoderFormat::Jxl
+                | DecoderFormat::Svg
+                | DecoderFormat::Psd
+                | DecoderFormat::Clip
+                | DecoderFormat::AiPdf
+        )
     ) || decodes_through_wic(format)
 }
 
