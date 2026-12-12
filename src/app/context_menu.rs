@@ -107,6 +107,14 @@ impl SuiSuiViewApp {
                     AppCommand::ToggleAnimationPlayback,
                 );
             }
+            self.context_toggle(
+                ui,
+                ctx,
+                &i18n.text("context.auto_crop"),
+                "",
+                self.settings.auto_crop_margins,
+                AppCommand::ToggleAutoCrop,
+            );
             ui.menu_button(i18n.text("context.image_move"), |ui| {
                 self.context_action(
                     ui,

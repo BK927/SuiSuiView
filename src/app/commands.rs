@@ -29,6 +29,7 @@ pub(super) enum AppCommand {
     PreviousBook,
     ToggleSlideshow,
     ToggleAnimationPlayback,
+    ToggleAutoCrop,
     SetFitMode(FitMode),
     SetDouble(ReadingDirection),
     ToggleDouble,

@@ -13,6 +13,7 @@ mod animation;
 mod api;
 mod bmp;
 mod cache;
+mod crop;
 mod decode_ahead;
 mod decode_policy;
 #[cfg(test)]
@@ -47,6 +48,7 @@ pub use animation::{
     MAX_ANIMATION_LONG_EDGE, MAX_ANIMATION_MEMORY_BYTES,
 };
 pub use api::*;
+pub use crop::{apply_auto_crop_to_page, detect_auto_crop_rect, CropRect};
 pub use delivery::PendingWorkerEvent;
 #[cfg(test)]
 pub use prepare::prepare_image;

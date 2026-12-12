@@ -319,6 +319,18 @@ impl SuiSuiViewApp {
             });
 
             ui.separator();
+            let mut auto_crop = self.settings.auto_crop_margins;
+            if ui
+                .checkbox(&mut auto_crop, i18n.text("context.auto_crop"))
+                .on_hover_text(i18n.text("settings.view.auto_crop.help"))
+                .changed()
+            {
+                let mut settings = self.settings.clone();
+                settings.auto_crop_margins = auto_crop;
+                self.apply_settings(ctx, settings);
+            }
+
+            ui.separator();
             ui.horizontal(|ui| {
                 ui.label(i18n.text("topbar.zoom"));
                 if ui.button("-").clicked() {

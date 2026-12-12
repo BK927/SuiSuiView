@@ -409,6 +409,7 @@ pub(in crate::app) fn decode_options_from_settings(
         allow_display_upscale,
         apply_exif_orientation: settings.apply_exif_orientation,
         apply_embedded_icc: settings.apply_embedded_icc,
+        auto_crop_margins: settings.auto_crop_margins,
     }
 }
 

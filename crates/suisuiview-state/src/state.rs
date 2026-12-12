@@ -452,6 +452,9 @@ pub struct AppSettings {
     pub apply_exif_orientation: bool,
     #[serde(default)]
     pub apply_embedded_icc: bool,
+    /// Display-only prepare-time auto-crop for uniform scan margins (default off).
+    #[serde(default)]
+    pub auto_crop_margins: bool,
 
     #[serde(default = "default_true")]
     pub auto_save_reading_position: bool,
@@ -626,6 +629,7 @@ impl Default for AppSettings {
             strip_panel_snap: default_true(),
             apply_exif_orientation: true,
             apply_embedded_icc: false,
+            auto_crop_margins: false,
             auto_save_reading_position: true,
             resume_by_file_identity: true,
             remember_archive_page_name: true,

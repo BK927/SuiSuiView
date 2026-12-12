@@ -175,6 +175,9 @@ pub fn prepare_image_with_options(
     }
 
     page.is_animated = super::detect_animated_format(bytes).is_some();
+    if options.auto_crop_margins && !page.is_animated {
+        page = super::apply_auto_crop_to_page(page);
+    }
 
     Ok(page)
 }

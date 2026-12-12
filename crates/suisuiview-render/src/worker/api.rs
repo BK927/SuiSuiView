@@ -417,6 +417,7 @@ pub struct DecodeOptions {
     pub allow_display_upscale: bool,
     pub apply_exif_orientation: bool,
     pub apply_embedded_icc: bool,
+    pub auto_crop_margins: bool,
 }
 
 impl Default for DecodeOptions {
@@ -431,6 +432,7 @@ impl Default for DecodeOptions {
             allow_display_upscale: false,
             apply_exif_orientation: false,
             apply_embedded_icc: false,
+            auto_crop_margins: false,
         }
     }
 }
@@ -438,7 +440,7 @@ impl Default for DecodeOptions {
 impl DecodeOptions {
     pub fn cache_token(self) -> String {
         format!(
-            "{}-{}-fastprep-{:02x}-down-{}-{}{}{}",
+            "{}-{}-fastprep-{:02x}-down-{}-{}{}{}{}",
             self.strategy.as_str(),
             self.decoder_preferences.cache_token(),
             self.fast_prepare_overrides
@@ -454,7 +456,8 @@ impl DecodeOptions {
             } else {
                 ""
             },
-            if self.apply_embedded_icc { "-icc" } else { "" }
+            if self.apply_embedded_icc { "-icc" } else { "" },
+            if self.auto_crop_margins { "-crop" } else { "" }
         )
     }
 

@@ -207,6 +207,18 @@ impl SuiSuiViewApp {
             AppCommand::PreviousBook => self.open_sibling_book(-1),
             AppCommand::ToggleSlideshow => self.toggle_slideshow(),
             AppCommand::ToggleAnimationPlayback => self.toggle_animation_playback(),
+            AppCommand::ToggleAutoCrop => {
+                let mut settings = self.settings.clone();
+                settings.auto_crop_margins = !settings.auto_crop_margins;
+                let enabled = settings.auto_crop_margins;
+                self.apply_settings(ctx, settings);
+                let i18n = self.i18n();
+                self.notify(i18n.text(if enabled {
+                    "status.auto_crop_on"
+                } else {
+                    "status.auto_crop_off"
+                }));
+            }
             AppCommand::SetFitMode(mode) => self.set_fit_mode(mode),
             AppCommand::SetDouble(direction) => self.set_double_mode(direction),
             AppCommand::ToggleDouble => self.toggle_double_mode(),
