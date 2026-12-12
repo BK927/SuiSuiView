@@ -54,13 +54,22 @@ pub(in crate::app) fn icon_text_styled(
     style: IconStyle,
     text: &str,
 ) -> egui::WidgetText {
+    icon_text_colored(code, style, text, theme::TEXT_PRIMARY)
+}
+
+pub(in crate::app) fn icon_text_colored(
+    code: char,
+    style: IconStyle,
+    text: &str,
+    color: Color32,
+) -> egui::WidgetText {
     let mut job = LayoutJob::default();
     job.append(
         &code.to_string(),
         0.0,
         TextFormat {
             font_id: icon_font(style, 18.0),
-            color: theme::TEXT_PRIMARY,
+            color,
             ..Default::default()
         },
     );
@@ -69,7 +78,7 @@ pub(in crate::app) fn icon_text_styled(
         0.0,
         TextFormat {
             font_id: FontId::proportional(14.0),
-            color: theme::TEXT_PRIMARY,
+            color,
             ..Default::default()
         },
     );
@@ -78,7 +87,7 @@ pub(in crate::app) fn icon_text_styled(
         0.0,
         TextFormat {
             font_id: FontId::proportional(14.0),
-            color: theme::TEXT_PRIMARY,
+            color,
             ..Default::default()
         },
     );

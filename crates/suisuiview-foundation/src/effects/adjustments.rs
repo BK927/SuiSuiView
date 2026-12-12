@@ -155,6 +155,81 @@ impl ViewEffects {
     }
 }
 
+/// One-click scan correction presets built strictly on top of existing
+/// [`ViewEffects`] controls. Applying a preset always preserves page
+/// orientation (`transform`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScanAdjustmentPreset {
+    /// Lift yellowed paper toward clean white, deepen faded ink blacks, and
+    /// add light RCAS edge crispness.
+    YellowedScan,
+    /// Lift shadow/midtone readability for dark or underexposed manga scans.
+    BrightenDarkManga,
+    /// Restore neutral tone/filter/gamma/invert settings without changing
+    /// rotation or flip.
+    Reset,
+}
+
+impl ScanAdjustmentPreset {
+    pub const ALL: [Self; 3] = [Self::YellowedScan, Self::BrightenDarkManga, Self::Reset];
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::YellowedScan => "adjust.preset.yellowed_scan",
+            Self::BrightenDarkManga => "adjust.preset.brighten_dark",
+            Self::Reset => "adjust.preset.reset",
+        }
+    }
+
+    pub fn help_key(self) -> &'static str {
+        match self {
+            Self::YellowedScan => "adjust.preset.yellowed_scan.help",
+            Self::BrightenDarkManga => "adjust.preset.brighten_dark.help",
+            Self::Reset => "adjust.preset.reset.help",
+        }
+    }
+
+    pub fn apply(self, current: ViewEffects) -> ViewEffects {
+        let transform = current.transform;
+        match self {
+            Self::YellowedScan => ViewEffects {
+                transform,
+                filter: ImageFilter::RcasSharpen,
+                gamma: false,
+                invert_colors: false,
+                tone: ToneControls {
+                    gamma_pct: 120,
+                    brightness_pct: 4,
+                    contrast_pct: 112,
+                    black: 14,
+                    white: 236,
+                    filter_pct: 60,
+                },
+            },
+            Self::BrightenDarkManga => ViewEffects {
+                transform,
+                filter: ImageFilter::None,
+                gamma: true,
+                invert_colors: false,
+                tone: ToneControls {
+                    gamma_pct: 135,
+                    brightness_pct: 8,
+                    contrast_pct: 105,
+                    black: 0,
+                    white: 248,
+                    filter_pct: 100,
+                },
+            },
+            Self::Reset => current.uncorrected(),
+        }
+    }
+
+    pub fn matches(self, current: ViewEffects) -> bool {
+        let target = self.apply(current).for_render();
+        current.for_render() == target
+    }
+}
+
 fn tolerant<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(
     d: D,
 ) -> Result<T, D::Error> {
@@ -239,5 +314,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn scan_presets_preserve_transform_and_round_trip_match() {
+        let transform = ViewTransform {
+            rotation_quadrants: 1,
+            flip_horizontal: true,
+            flip_vertical: false,
+        };
+        let base = ViewEffects {
+            transform,
+            ..Default::default()
+        };
+        assert!(ScanAdjustmentPreset::Reset.matches(base));
+
+        let yellowed = ScanAdjustmentPreset::YellowedScan.apply(base);
+        assert_eq!(yellowed.transform, transform);
+        assert!(ScanAdjustmentPreset::YellowedScan.matches(yellowed));
+        assert!(!ScanAdjustmentPreset::Reset.matches(yellowed));
+        // Yellowed paper (236) snaps to pure white (255), faded ink (14) to black (0).
+        assert_eq!(yellowed.tone.channel(236, yellowed.gamma, false), 255);
+        assert_eq!(yellowed.tone.channel(14, yellowed.gamma, false), 0);
+
+        let brightened = ScanAdjustmentPreset::BrightenDarkManga.apply(yellowed);
+        assert_eq!(brightened.transform, transform);
+        assert!(ScanAdjustmentPreset::BrightenDarkManga.matches(brightened));
+        assert!(!ScanAdjustmentPreset::YellowedScan.matches(brightened));
+        // Dark midtone (80) becomes visibly brighter.
+        assert!(brightened.tone.channel(80, brightened.gamma, false) > 100);
+
+        let reset = ScanAdjustmentPreset::Reset.apply(brightened);
+        assert_eq!(reset.transform, transform);
+        assert!(ScanAdjustmentPreset::Reset.matches(reset));
     }
 }

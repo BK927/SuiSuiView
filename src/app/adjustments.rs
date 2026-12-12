@@ -1,6 +1,6 @@
 use super::SuiSuiViewApp;
 use crate::core::deband::{CustomDeband, DebandStrength};
-use crate::core::effects::{ImageFilter, ViewEffects};
+use crate::core::effects::{ImageFilter, ScanAdjustmentPreset, ViewEffects};
 use crate::core::i18n::I18n;
 use crate::core::state::{
     AppSettings, CpuDownscaleChoice, ExpertDownscale, GpuDownscaleChoice, WgpuUpscaleMethod,
@@ -133,6 +133,8 @@ impl SuiSuiViewApp {
                 .vscroll(true)
                 .max_height((ctx.available_rect().height() - 24.0).max(160.0))
                 .show(ctx, |ui| {
+                    show_scan_presets(ui, &mut effects, i18n);
+                    ui.separator();
                     edit_effects(ui, &mut effects, i18n);
                     ui.horizontal(|ui| {
                         if ui.button(i18n.text("adjust.reset_all")).clicked() {
@@ -283,6 +285,22 @@ impl SuiSuiViewApp {
             ctx.request_repaint();
         }
     }
+}
+
+fn show_scan_presets(ui: &mut egui::Ui, effects: &mut ViewEffects, i18n: I18n) {
+    ui.label(i18n.text("adjust.presets"));
+    ui.horizontal_wrapped(|ui| {
+        for preset in ScanAdjustmentPreset::ALL {
+            let selected = preset.matches(*effects);
+            if ui
+                .selectable_label(selected, i18n.text(preset.label_key()))
+                .on_hover_text(i18n.text(preset.help_key()))
+                .clicked()
+            {
+                *effects = preset.apply(*effects);
+            }
+        }
+    });
 }
 
 pub(super) fn edit_effects(ui: &mut egui::Ui, effects: &mut ViewEffects, i18n: I18n) -> bool {

@@ -4,20 +4,109 @@ use super::super::viewer::{
 use super::super::{KernelChoice, SuiSuiViewApp};
 use super::{icons, theme};
 use crate::core::i18n::I18n;
-use crate::core::state::{AppSettings, CpuScaleFilter, RendererMode, WgpuUpscaleMethod};
-use egui::{self, RichText};
+use crate::core::state::{AppSettings, CpuScaleFilter, FitMode, RendererMode, WgpuUpscaleMethod};
+use egui::{self, Color32, RichText};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app::ui) enum UpscaleBadgeKind {
+    Active,
+    Bypass,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::app::ui) struct UpscaleStatusBadge {
+    pub(in crate::app::ui) kind: UpscaleBadgeKind,
+    pub(in crate::app::ui) chip_text: String,
+    pub(in crate::app::ui) status_line: String,
+}
+
+impl UpscaleStatusBadge {
+    pub(in crate::app::ui) fn color(&self) -> Color32 {
+        match self.kind {
+            UpscaleBadgeKind::Active => theme::ACCENT_HOVER,
+            UpscaleBadgeKind::Bypass => theme::TEXT_MUTED,
+            UpscaleBadgeKind::Unknown => theme::TEXT_PRIMARY,
+        }
+    }
+}
+
+pub(in crate::app::ui) fn resolve_upscale_status_badge(
+    current_view: Option<&CurrentViewState>,
+    settings: &AppSettings,
+    fit_mode: FitMode,
+    refine_pending: bool,
+    i18n: I18n,
+) -> UpscaleStatusBadge {
+    let Some(view) = current_view else {
+        return UpscaleStatusBadge {
+            kind: UpscaleBadgeKind::Unknown,
+            chip_text: i18n.text("topbar.scale"),
+            status_line: i18n.text("topbar.scale.current_unknown"),
+        };
+    };
+    let summary = if settings.background_refine && refine_pending {
+        "FSR1 EASU + RCAS".to_owned()
+    } else {
+        top_bar_scaler_summary(Some(view), i18n)
+    };
+    if !matches!(settings.renderer_mode, RendererMode::Wgpu) {
+        return UpscaleStatusBadge {
+            kind: UpscaleBadgeKind::Bypass,
+            chip_text: format!("{} · {summary}", i18n.text("topbar.scale.state_bypass")),
+            status_line: i18n.text("topbar.scale.status_bypass_wgpu_off"),
+        };
+    }
+    if (settings.background_refine && refine_pending)
+        || matches!(view.wgpu_scale, WgpuScaleState::Upscale { .. })
+    {
+        return UpscaleStatusBadge {
+            kind: UpscaleBadgeKind::Active,
+            chip_text: format!("{} · {summary}", i18n.text("topbar.scale.state_active")),
+            status_line: i18n.with_vars("topbar.scale.status_active", &[("method", summary)]),
+        };
+    }
+    let status_key = if matches!(fit_mode, FitMode::Manual | FitMode::Original) {
+        "topbar.scale.status_bypass_inspection"
+    } else {
+        match view.wgpu_scale {
+            WgpuScaleState::Downscale(_) => "topbar.scale.status_bypass_downscale",
+            WgpuScaleState::Native => "topbar.scale.status_bypass_native",
+            WgpuScaleState::Mixed | WgpuScaleState::Inactive => "topbar.scale.status_bypass_basic",
+            WgpuScaleState::Upscale { .. } => unreachable!(),
+        }
+    };
+    UpscaleStatusBadge {
+        kind: UpscaleBadgeKind::Bypass,
+        chip_text: format!("{} · {summary}", i18n.text("topbar.scale.state_bypass")),
+        status_line: i18n.text(status_key),
+    }
+}
 
 impl SuiSuiViewApp {
+    pub(in crate::app::ui) fn current_upscale_status_badge(
+        &self,
+        ctx: &egui::Context,
+    ) -> UpscaleStatusBadge {
+        let refine = crate::app::gpu_paint::refine::status(ctx);
+        resolve_upscale_status_badge(
+            self.session.current_view_state.as_ref(),
+            &self.settings,
+            self.fit_mode,
+            refine.pending > 0,
+            self.i18n(),
+        )
+    }
+
     pub(in crate::app::ui) fn show_scale_group(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let i18n = self.i18n();
         let current_view = self.session.current_view_state;
-        let refine = crate::app::gpu_paint::refine::status(ctx);
-        let summary = if self.settings.background_refine && refine.pending > 0 {
-            "FSR1 EASU + RCAS".to_owned()
-        } else {
-            top_bar_scaler_summary(current_view.as_ref(), i18n)
-        };
-        let mut tooltip = top_bar_scaler_tooltip(current_view.as_ref(), i18n);
+        let badge = self.current_upscale_status_badge(ctx);
+        let mut tooltip = format!(
+            "{}\n{}",
+            badge.status_line,
+            top_bar_scaler_tooltip(current_view.as_ref(), i18n)
+        );
         tooltip.push_str(&format!(
             "\n{}: GPU Pyramid {:?} · CPU {:?}",
             i18n.text("adjust.selected_downscale"),
@@ -26,18 +115,44 @@ impl SuiSuiViewApp {
         ));
         if self.zoom_settle_repaint_delay().is_some() {
             tooltip.push_str(&format!("\n{}", i18n.text("adjust.motion_downscale")));
-        } else if matches!(
-            self.fit_mode,
-            crate::core::state::FitMode::Manual | crate::core::state::FitMode::Original
-        ) {
+        } else if matches!(self.fit_mode, FitMode::Manual | FitMode::Original) {
             tooltip.push_str(&format!("\n{}", i18n.text("adjust.inspection_bypass")));
         }
         if self.settings.background_refine {
             tooltip.push_str(&format!("\n{}", self.refinement_status_text(ctx)));
         }
-        ui.menu_button(icons::icon_text(icons::RESIZE_SMALL, &summary), |ui| {
+        let chip_widget = icons::icon_text_colored(
+            icons::RESIZE_SMALL,
+            icons::IconStyle::Regular,
+            &badge.chip_text,
+            badge.color(),
+        );
+        ui.menu_button(chip_widget, |ui| {
             self.hold_top_bar_open_for_menu();
             ui.set_min_width(320.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(&badge.status_line)
+                        .size(12.5)
+                        .color(badge.color())
+                        .strong(),
+                );
+                if self.session.source.is_some()
+                    && matches!(self.settings.renderer_mode, RendererMode::Wgpu)
+                {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let compare_label = if self.debug_compare.enabled {
+                            i18n.text("topbar.scale.close_compare")
+                        } else {
+                            i18n.text("topbar.scale.open_compare")
+                        };
+                        if ui.small_button(compare_label).clicked() {
+                            self.set_debug_compare_enabled(!self.debug_compare.enabled);
+                        }
+                    });
+                }
+            });
+            ui.separator();
             self.show_cpu_filter_row(
                 ctx,
                 ui,
@@ -506,6 +621,88 @@ mod tests {
             wgpu_upscale_menu_current(&settings),
             WgpuUpscaleMethod::Auto
         );
+    }
+
+    #[test]
+    fn upscale_status_badge_distinguishes_active_and_bypass_reasons() {
+        use super::{resolve_upscale_status_badge, UpscaleBadgeKind};
+        use crate::core::state::FitMode;
+
+        let i18n = I18n::resolved(ResolvedLanguage::EnUs);
+        let mut settings = AppSettings {
+            renderer_mode: RendererMode::Wgpu,
+            ..AppSettings::default()
+        };
+
+        let unknown = resolve_upscale_status_badge(None, &settings, FitMode::FitPage, false, i18n);
+        assert_eq!(unknown.kind, UpscaleBadgeKind::Unknown);
+
+        let active_view = test_view_state(
+            PrepareScaleState::Native,
+            WgpuScaleState::Upscale {
+                method: WgpuUpscaleMethod::WgslAnime4kV32CnnX2M,
+                origin: UpscaleDecisionOrigin::ProbeAuto,
+                substituted_below: None,
+            },
+        );
+        let active = resolve_upscale_status_badge(
+            Some(&active_view),
+            &settings,
+            FitMode::FitPage,
+            false,
+            i18n,
+        );
+        assert_eq!(active.kind, UpscaleBadgeKind::Active);
+        assert!(active.chip_text.starts_with("GPU On · "));
+        assert!(active.status_line.contains("Active"));
+        assert!(active.status_line.contains("Anime4K M·probe"));
+
+        let downscale_view = test_view_state(
+            PrepareScaleState::Native,
+            WgpuScaleState::Downscale(WgpuDownscaleMethod::PyramidLanczos3),
+        );
+        let downscale = resolve_upscale_status_badge(
+            Some(&downscale_view),
+            &settings,
+            FitMode::FitPage,
+            false,
+            i18n,
+        );
+        assert_eq!(downscale.kind, UpscaleBadgeKind::Bypass);
+        assert!(downscale.chip_text.starts_with("Bypass · "));
+        assert!(downscale.status_line.contains("Downscaling"));
+
+        let native_view = test_view_state(PrepareScaleState::Native, WgpuScaleState::Native);
+        let native = resolve_upscale_status_badge(
+            Some(&native_view),
+            &settings,
+            FitMode::FitPage,
+            false,
+            i18n,
+        );
+        assert_eq!(native.kind, UpscaleBadgeKind::Bypass);
+        assert!(native.status_line.contains("1:1 native"));
+
+        let inspection = resolve_upscale_status_badge(
+            Some(&native_view),
+            &settings,
+            FitMode::Original,
+            false,
+            i18n,
+        );
+        assert_eq!(inspection.kind, UpscaleBadgeKind::Bypass);
+        assert!(inspection.status_line.contains("Original / Manual"));
+
+        settings.renderer_mode = RendererMode::LowMemoryGlow;
+        let wgpu_off = resolve_upscale_status_badge(
+            Some(&active_view),
+            &settings,
+            FitMode::FitPage,
+            false,
+            i18n,
+        );
+        assert_eq!(wgpu_off.kind, UpscaleBadgeKind::Bypass);
+        assert!(wgpu_off.status_line.contains("WGPU off"));
     }
 
     fn test_view_state(

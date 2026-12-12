@@ -2,7 +2,7 @@ use crate::i18n::I18n;
 use egui::{Color32, ColorImage, Vec2};
 use serde::{Deserialize, Serialize};
 mod adjustments;
-pub use adjustments::{SavedViewAdjustments, ToneControls};
+pub use adjustments::{SavedViewAdjustments, ScanAdjustmentPreset, ToneControls};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ViewTransform {

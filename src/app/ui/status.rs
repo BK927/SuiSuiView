@@ -43,6 +43,10 @@ impl SuiSuiViewApp {
                         ],
                     ));
                     ui.separator();
+                    let badge = self.current_upscale_status_badge(ctx);
+                    let badge_color = badge.color();
+                    ui.label(egui::RichText::new(badge.status_line).color(badge_color));
+                    ui.separator();
                     ui.label(i18n.text(if self.gpu_effects_available {
                         "status.bar.gpu_effects_available"
                     } else {
