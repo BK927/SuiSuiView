@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -151,8 +151,41 @@ pub struct PluginBookSource {
     book_id: String,
     pages: Vec<PluginPage>,
     instance_id: u64,
-    /// Highest page index already sent as a prefetch hint.
-    hinted_through: AtomicUsize,
+    /// Sliding forward prefetch window; resets on backward jumps and restarts.
+    prefetch: Mutex<PrefetchWindow>,
+    /// Cached once `source/readPrefix` answers `METHOD_NOT_FOUND`.
+    supports_read_prefix: AtomicBool,
+}
+
+#[derive(Default)]
+struct PrefetchWindow {
+    last_read: Option<usize>,
+    hinted_through: usize,
+}
+
+impl PrefetchWindow {
+    fn reset(&mut self) {
+        self.last_read = None;
+        self.hinted_through = 0;
+    }
+
+    fn next_hints(&mut self, index: usize, page_count: usize) -> Vec<usize> {
+        let max_index = page_count.saturating_sub(1);
+        let last = (index + PREFETCH_AHEAD).min(max_index);
+        let jumped_back = self.last_read.is_some_and(|prev| index < prev);
+        let jumped_past = self.last_read.is_some() && index > self.hinted_through;
+        let first = if self.last_read.is_none() || jumped_back || jumped_past {
+            index + 1
+        } else {
+            (index + 1).max(self.hinted_through + 1)
+        };
+        self.last_read = Some(index);
+        if first > last {
+            return Vec::new();
+        }
+        self.hinted_through = last;
+        (first..=last).collect()
+    }
 }
 
 /// The process and book key this book is read through. A book key belongs
@@ -224,7 +257,8 @@ impl PluginBookSource {
             title,
             pages: result.pages,
             instance_id: next_source_instance_id(),
-            hinted_through: AtomicUsize::new(0),
+            prefetch: Mutex::new(PrefetchWindow::default()),
+            supports_read_prefix: AtomicBool::new(true),
         })
     }
 
@@ -262,6 +296,8 @@ impl PluginBookSource {
                 book_key: reopened.book_key,
                 generation,
             };
+            lock(&self.prefetch).reset();
+            self.supports_read_prefix.store(true, Ordering::Relaxed);
         }
         Ok((host, session.book_key.clone(), session.generation))
     }
@@ -314,15 +350,9 @@ impl PluginBookSource {
     }
 
     /// Ask the plugin to warm the next pages. Forward reading is the common
-    /// case; the hint is cheap and the plugin may ignore it.
+    /// case; jumping backward or reopening resets the sliding window.
     fn hint_after(&self, index: usize) {
-        let last = (index + PREFETCH_AHEAD).min(self.pages.len().saturating_sub(1));
-        let previous = self.hinted_through.fetch_max(last, Ordering::Relaxed);
-        if last <= previous && previous != 0 {
-            return;
-        }
-        let first = (index + 1).max(previous + 1);
-        let indices: Vec<usize> = (first..=last).collect();
+        let indices = lock(&self.prefetch).next_hints(index, self.pages.len());
         if !indices.is_empty() {
             let session = lock(&self.session);
             session.host.notify(
@@ -398,28 +428,32 @@ impl BookSource for PluginBookSource {
 
     fn read_page_prefix(&self, index: usize, max_bytes: usize) -> Result<Vec<u8>, SourceError> {
         self.check_index(index)?;
-        let prefix = self.read(
-            method::SOURCE_READ_PREFIX,
-            |key| json!({ "bookKey": key, "index": index, "maxBytes": max_bytes }),
-            PREFIX_TIMEOUT,
-        );
-        let mut bytes = match prefix {
-            // `source/readPrefix` is optional.
-            Err(SourceError::Plugin(PluginError::Remote(error)))
-                if error.code == METHOD_NOT_FOUND =>
-            {
-                self.read_page(index)?
+        let mut bytes = if self.supports_read_prefix.load(Ordering::Relaxed) {
+            let prefix = self.read(
+                method::SOURCE_READ_PREFIX,
+                |key| json!({ "bookKey": key, "index": index, "maxBytes": max_bytes }),
+                PREFIX_TIMEOUT,
+            );
+            match prefix {
+                // `source/readPrefix` is optional; cache absence so later probes
+                // skip the extra RPC round-trip.
+                Err(SourceError::Plugin(PluginError::Remote(error)))
+                    if error.code == METHOD_NOT_FOUND =>
+                {
+                    self.supports_read_prefix.store(false, Ordering::Relaxed);
+                    self.read_page(index)?
+                }
+                other => other?,
             }
-            other => other?,
+        } else {
+            self.read_page(index)?
         };
         bytes.truncate(max_bytes);
         Ok(bytes)
     }
 
-    /// `source/readPrefix` exists for this; a plugin without it is read in
-    /// full, which the protocol cannot tell in advance.
     fn reads_page_prefix_cheaply(&self) -> bool {
-        true
+        self.supports_read_prefix.load(Ordering::Relaxed)
     }
 
     fn source_instance_id(&self) -> u64 {

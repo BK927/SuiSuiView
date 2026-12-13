@@ -225,6 +225,7 @@ impl CatalogPanel {
             .is_some_and(|view| entries.contains(&view.entry));
         if !still_listed {
             self.view = None;
+            self.thumbnails.invalidate_pending();
         }
         self.entries = entries;
         if self.view.is_none() {
@@ -279,12 +280,14 @@ impl CatalogPanel {
             });
         if !open || chosen.is_some() {
             self.open = false;
+            self.thumbnails.invalidate_pending();
         }
         chosen
     }
 }
 
 fn select_catalog(panel: &mut CatalogPanel, ctx: &egui::Context, entry: CatalogEntry) {
+    panel.thumbnails.invalidate_pending();
     let mut view = CatalogView::new(entry);
     view.start_describe(ctx);
     panel.view = Some(view);
@@ -324,6 +327,7 @@ fn show_header(ui: &mut egui::Ui, ctx: &egui::Context, panel: &mut CatalogPanel,
                 )
                 .clicked()
             {
+                panel.thumbnails.invalidate_pending();
                 panel.thumbnails.forget_failures();
                 // Filters can change too (a login shows member-only
                 // categories), so refresh re-describes, then lists.
@@ -340,6 +344,7 @@ fn show_header(ui: &mut egui::Ui, ctx: &egui::Context, panel: &mut CatalogPanel,
                         panel.revealed.insert(plugin_id);
                     } else {
                         panel.revealed.remove(&plugin_id);
+                        panel.thumbnails.invalidate_pending();
                     }
                 }
             }
@@ -382,6 +387,7 @@ fn show_header(ui: &mut egui::Ui, ctx: &egui::Context, panel: &mut CatalogPanel,
         }
     });
     if changed {
+        panel.thumbnails.invalidate_pending();
         view.start_list(ctx, false);
     }
 }
@@ -400,6 +406,7 @@ fn show_status(
                     .color(theme::TEXT_PRIMARY),
             );
             if ui.button(i18n.text("catalog.retry")).clicked() {
+                thumbnails.invalidate_pending();
                 thumbnails.forget_failures();
                 view.retry(ctx);
             }

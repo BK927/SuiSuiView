@@ -247,6 +247,8 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("settings.plugins.status.running", "실행 중"),
     ("settings.plugins.status.backoff", "오류 후 다시 시작하는 중"),
     ("settings.plugins.status.disabled", "오류가 반복되어 이번 실행 동안 꺼짐"),
+    ("settings.plugins.log.title", "최근 플러그인 출력"),
+    ("settings.plugins.log.copy", "출력 복사"),
     ("settings.plugins.problems.title", "불러오지 못한 플러그인"),
     ("settings.plugins.problems.desc", "아래 폴더를 고치거나 지운 뒤 다시 읽으세요."),
     ("settings.plugins.problem.unreadable", "plugin.json을 읽을 수 없습니다 ({detail})"),

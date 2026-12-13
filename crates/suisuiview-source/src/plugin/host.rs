@@ -242,9 +242,23 @@ impl PluginHost {
         lock(&self.state).generation
     }
 
+    /// Whether any non-whitespace stderr output is currently buffered in memory.
+    pub fn has_stderr(&self) -> bool {
+        lock(&self.stderr_tail).has_visible_text()
+    }
+
     /// Recent stderr output, kept across restarts and never written to disk.
     pub fn stderr_tail(&self) -> String {
         lock(&self.stderr_tail).text()
+    }
+
+    /// Fast, UI-safe check whether a live process has been idle for `idle_for`.
+    pub fn is_idle_for(&self, idle_for: Duration) -> bool {
+        let state = lock(&self.state);
+        state
+            .connection
+            .as_ref()
+            .is_some_and(|connection| connection.is_alive() && connection.is_idle_for(idle_for))
     }
 
     /// Stop the process if it has no calls in flight and has been quiet for
@@ -295,67 +309,94 @@ impl PluginHost {
         self.stop();
     }
 
+    fn wait_backoff(&self, deadline: Instant) -> Result<(), PluginError> {
+        let mut state = lock(&self.state);
+        loop {
+            if state.stopped {
+                return Err(PluginError::Stopped);
+            }
+            if state.disabled {
+                return Err(PluginError::Disabled);
+            }
+            let Some(retry_at) = state.retry_at else {
+                return Ok(());
+            };
+            let now = Instant::now();
+            if retry_at <= now {
+                return Ok(());
+            }
+            if retry_at >= deadline {
+                return Err(PluginError::Backoff {
+                    retry_in: retry_at - now,
+                });
+            }
+            let (guard, _) = self
+                .state_changed
+                .wait_timeout(state, retry_at - now)
+                .unwrap_or_else(PoisonError::into_inner);
+            state = guard;
+        }
+    }
+
     fn connection(&self, deadline: Instant) -> Result<Arc<Connection>, PluginError> {
-        if let Some(connection) = self.live_connection()? {
-            return Ok(connection);
-        }
-        let _start = lock(&self.start_lock);
-        if let Some(connection) = self.live_connection()? {
-            return Ok(connection);
-        }
-        let stop_generation = {
-            let mut state = lock(&self.state);
-            loop {
+        loop {
+            if let Some(connection) = self.live_connection()? {
+                return Ok(connection);
+            }
+            // Wait out any restart backoff without holding `start_lock`, so
+            // short-deadline callers fail fast with `Backoff` instead of
+            // blocking behind another caller's longer sleep.
+            self.wait_backoff(deadline)?;
+            let _start = lock(&self.start_lock);
+            if let Some(connection) = self.live_connection()? {
+                return Ok(connection);
+            }
+            let stop_generation = {
+                let state = lock(&self.state);
                 if state.stopped {
                     return Err(PluginError::Stopped);
                 }
                 if state.disabled {
                     return Err(PluginError::Disabled);
                 }
-                let Some(retry_at) = state.retry_at else {
-                    break state.stop_generation;
-                };
-                let now = Instant::now();
-                if retry_at <= now {
-                    break state.stop_generation;
+                if state
+                    .retry_at
+                    .is_some_and(|retry_at| retry_at > Instant::now())
+                {
+                    continue;
                 }
-                if retry_at >= deadline {
-                    return Err(PluginError::Backoff {
-                        retry_in: retry_at - now,
-                    });
-                }
-                let (guard, _) = self
-                    .state_changed
-                    .wait_timeout(state, retry_at - now)
-                    .unwrap_or_else(PoisonError::into_inner);
-                state = guard;
-            }
-        };
+                state.stop_generation
+            };
 
-        let launched = self.launch();
-        let mut state = lock(&self.state);
-        match launched {
-            Ok((connection, handshake)) => {
-                if state.stopped || state.stop_generation != stop_generation {
+            let launched = self.launch();
+            let mut state = lock(&self.state);
+            return match launched {
+                Ok((connection, handshake)) => {
+                    if state.stopped || state.stop_generation != stop_generation {
+                        drop(state);
+                        connection.terminate();
+                        return Err(PluginError::Stopped);
+                    }
+                    state.connection = Some(Arc::clone(&connection));
+                    state.generation += 1;
+                    state.handshake = Some(handshake);
+                    state.retry_at = None;
                     drop(state);
-                    connection.terminate();
-                    return Err(PluginError::Stopped);
+                    self.state_changed.notify_all();
+                    Ok(connection)
                 }
-                state.connection = Some(Arc::clone(&connection));
-                state.generation += 1;
-                state.handshake = Some(handshake);
-                state.retry_at = None;
-                Ok(connection)
-            }
-            Err(error) => {
-                if matches!(error, PluginError::Incompatible { .. }) {
-                    // Restarting cannot fix a version mismatch.
-                    state.disabled = true;
-                } else {
-                    self.record_failure(&mut state);
+                Err(error) => {
+                    if matches!(error, PluginError::Incompatible { .. }) {
+                        // Restarting cannot fix a version mismatch.
+                        state.disabled = true;
+                    } else {
+                        self.record_failure(&mut state);
+                    }
+                    drop(state);
+                    self.state_changed.notify_all();
+                    Err(error)
                 }
-                Err(error)
-            }
+            };
         }
     }
 

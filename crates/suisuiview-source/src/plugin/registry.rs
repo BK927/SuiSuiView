@@ -216,8 +216,14 @@ fn load_plugin(dir_name: &str, dir: &Path) -> Result<InstalledPlugin, ProblemRea
     if manifest.id != dir_name {
         return Err(ProblemReason::IdMismatch { id: manifest.id });
     }
-    if !manifest.command_path(dir).is_file() {
+    let command_path = manifest.command_path(dir);
+    if !command_path.is_file() {
         return Err(ProblemReason::MissingCommand);
+    }
+    if !command_stays_inside_dir(dir, &command_path) {
+        return Err(ProblemReason::Manifest(ManifestError::Invalid(
+            "\"command\" resolves outside the plugin directory".into(),
+        )));
     }
     let settings = super::settings::load(dir, &manifest.contributes.settings);
     Ok(InstalledPlugin {
@@ -225,6 +231,14 @@ fn load_plugin(dir_name: &str, dir: &Path) -> Result<InstalledPlugin, ProblemRea
         manifest,
         settings,
     })
+}
+
+fn command_stays_inside_dir(dir: &Path, command_path: &Path) -> bool {
+    let (Ok(canon_dir), Ok(canon_cmd)) = (fs::canonicalize(dir), fs::canonicalize(command_path))
+    else {
+        return false;
+    };
+    canon_cmd.starts_with(&canon_dir)
 }
 
 fn read_manifest(path: &Path) -> Result<Vec<u8>, ProblemReason> {

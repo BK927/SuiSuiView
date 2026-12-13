@@ -3,6 +3,8 @@ use super::wait_for;
 use crate::plugin::host::{HostConfig, PluginError, PluginHost, PluginStatus};
 use crate::plugin::protocol::{method, InitializeParams, RpcError};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const SHORT: Duration = Duration::from_millis(200);
@@ -416,8 +418,10 @@ fn stderr_keeps_a_bounded_tail_in_memory() {
             io.reply(&message["id"], Value::Null);
         })
     });
+    assert!(!host.has_stderr());
     host.request("test/log", Value::Null, LONG).unwrap();
     assert!(wait_for(LONG, || host.stderr_tail().ends_with("END")));
+    assert!(host.has_stderr());
     assert_eq!(host.stderr_tail().len(), 1024);
 }
 
@@ -475,4 +479,72 @@ fn dropping_the_host_kills_a_running_plugin() {
     host.request("test/echo", Value::Null, LONG).unwrap();
     drop(host);
     assert!(stats.kills() >= 1);
+}
+
+#[test]
+fn backoff_does_not_block_short_deadline_callers() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_for_fake = Arc::clone(&attempts);
+    let (host, stats) = host_with(
+        HostConfig {
+            restart_backoff: Duration::from_millis(600),
+            max_restart_backoff: Duration::from_millis(600),
+            max_failures: 3,
+            ..config()
+        },
+        move |io| {
+            if attempts_for_fake.fetch_add(1, Ordering::SeqCst) == 0 {
+                return;
+            }
+            echo(io);
+        },
+    );
+    let host = Arc::new(host);
+    assert!(host.request("test/echo", json!(1), SHORT).is_err());
+    assert_eq!(host.status(), PluginStatus::Backoff);
+
+    let host_for_waiter = Arc::clone(&host);
+    let waiter =
+        std::thread::spawn(move || host_for_waiter.request("test/echo", json!("waited"), LONG));
+    std::thread::sleep(Duration::from_millis(30));
+
+    let started = Instant::now();
+    let fast = host.request("test/echo", json!("fast"), Duration::from_millis(50));
+    assert!(
+        matches!(fast, Err(PluginError::Backoff { .. })),
+        "expected fast Backoff error, got {fast:?}"
+    );
+    assert!(started.elapsed() < Duration::from_millis(250));
+
+    let waited = waiter.join().unwrap().unwrap();
+    assert_eq!(waited.result, json!("waited"));
+    assert_eq!(stats.launches(), 2);
+}
+
+#[test]
+fn shutdown_sends_orderly_stop_even_when_all_request_slots_are_occupied() {
+    let (host, stats) = host_with(
+        HostConfig {
+            max_in_flight: 1,
+            shutdown_grace: Duration::from_secs(2),
+            ..config()
+        },
+        hang_or_echo,
+    );
+    let host = Arc::new(host);
+    host.request("test/echo", Value::Null, LONG).unwrap();
+
+    let host_for_hang = Arc::clone(&host);
+    let hung = std::thread::spawn(move || host_for_hang.request("test/hang", Value::Null, LONG));
+    assert!(wait_for(LONG, || !stats
+        .received_method("test/hang")
+        .is_empty()));
+
+    let started = Instant::now();
+    host.shutdown();
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(stats.received_method(method::SHUTDOWN).len(), 1);
+    assert!(wait_for(LONG, || stats.received_method(method::EXIT).len() == 1));
+    assert_eq!(stats.kills(), 0);
+    assert_eq!(hung.join().unwrap().unwrap_err(), PluginError::Stopped);
 }

@@ -62,6 +62,7 @@ impl SuiSuiViewApp {
         self.drain_overview_events(ctx);
         self.poll_external_open();
         self.poll_print_job();
+        crate::core::plugin::runtime::maybe_stop_idle_hosts(Duration::from_secs(300));
         if self.loader_pending {
             ctx.request_repaint_after(Duration::from_millis(25));
         }

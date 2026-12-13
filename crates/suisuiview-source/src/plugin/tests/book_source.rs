@@ -308,3 +308,30 @@ fn a_book_whose_pages_changed_in_the_new_process_asks_to_be_opened_again() {
         "{error:?}"
     );
 }
+
+#[test]
+fn missing_read_prefix_is_cached_without_repeating_rpc() {
+    let (host, stats) = fake_host(book_plugin(three_pages()));
+    let book = open(&host).unwrap();
+    assert!(book.reads_page_prefix_cheaply());
+    assert_eq!(book.read_page_prefix(0, 2).unwrap(), vec![0, 0]);
+    assert!(!book.reads_page_prefix_cheaply());
+    assert_eq!(book.read_page_prefix(1, 2).unwrap(), vec![1, 1]);
+    assert_eq!(stats.received_method(method::SOURCE_READ_PREFIX).len(), 1);
+}
+
+#[test]
+fn prefetch_window_resets_after_jumping_backward() {
+    let (host, stats) = fake_host(book_plugin(three_pages()));
+    let book = open(&host).unwrap();
+    book.read_page(2).unwrap();
+    book.read_page(0).unwrap();
+    assert!(wait_for(LONG, || !stats
+        .received_method(method::SOURCE_PREFETCH)
+        .is_empty()));
+    let prefetch = &stats.received_method(method::SOURCE_PREFETCH)[0];
+    assert_eq!(
+        prefetch["params"],
+        json!({ "bookKey": "k1", "indices": [1, 2] })
+    );
+}

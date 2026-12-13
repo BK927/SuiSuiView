@@ -1,6 +1,6 @@
-//! Catalog thumbnails: one background thread fetches them through
-//! `catalog/readThumbnail` and decodes them; the UI thread only uploads the
-//! decoded image and keeps a bounded texture cache.
+//! Catalog thumbnails: a small pool of background workers fetches them
+//! through `catalog/readThumbnail` and decodes them; the UI thread only
+//! uploads the decoded image and keeps a bounded texture cache.
 //!
 //! Thumbnails of a content-warning plugin are not even requested until the
 //! user shows them.
@@ -13,12 +13,18 @@ use egui::{ColorImage, TextureHandle, TextureOptions};
 use lru::LruCache;
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// Decode size; about twice the drawn box, for high-DPI displays.
 const THUMBNAIL_LONG_EDGE: u32 = 192;
 const TEXTURE_CACHE_LIMIT: usize = 200;
 /// Requests outstanding at once, so a fast scroll does not queue hundreds.
 const MAX_IN_FLIGHT: usize = 16;
+/// Concurrent thumbnail workers so one slow or stalled image does not block the
+/// rest of the visible rows, while leaving host request slots free for listing
+/// and opening books.
+const THUMBNAIL_WORKERS: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct ThumbnailKey {
@@ -33,12 +39,17 @@ pub(super) enum Thumbnail<'a> {
 }
 
 struct Request {
+    generation: u64,
     key: ThumbnailKey,
     decode: DecodeOptions,
     ctx: egui::Context,
 }
 
-type Outcome = (ThumbnailKey, Result<ColorImage, String>);
+struct Outcome {
+    generation: u64,
+    key: ThumbnailKey,
+    result: Result<ColorImage, String>,
+}
 
 enum Entry {
     Ready(TextureHandle),
@@ -48,6 +59,7 @@ enum Entry {
 pub(super) struct ThumbnailCache {
     entries: LruCache<ThumbnailKey, Entry>,
     in_flight: HashSet<ThumbnailKey>,
+    generation: Arc<AtomicU64>,
     requests: Option<Sender<Request>>,
     outcomes: Option<Receiver<Outcome>>,
 }
@@ -57,6 +69,7 @@ impl Default for ThumbnailCache {
         Self {
             entries: LruCache::new(NonZeroUsize::new(TEXTURE_CACHE_LIMIT).expect("nonzero")),
             in_flight: HashSet::new(),
+            generation: Arc::new(AtomicU64::new(0)),
             requests: None,
             outcomes: None,
         }
@@ -89,18 +102,33 @@ impl ThumbnailCache {
         let Some(outcomes) = self.outcomes.as_ref() else {
             return;
         };
+        let current_generation = self.generation.load(Ordering::Acquire);
         let arrived: Vec<Outcome> = outcomes.try_iter().collect();
-        for (key, result) in arrived {
-            self.in_flight.remove(&key);
-            let entry = match result {
+        for outcome in arrived {
+            if outcome.generation != current_generation {
+                continue;
+            }
+            self.in_flight.remove(&outcome.key);
+            let entry = match outcome.result {
                 Ok(image) => {
-                    let name = format!("catalog-thumbnail-{}-{}", key.plugin_id, key.thumbnail);
+                    let name = format!(
+                        "catalog-thumbnail-{}-{}",
+                        outcome.key.plugin_id, outcome.key.thumbnail
+                    );
                     Entry::Ready(ctx.load_texture(name, image, TextureOptions::LINEAR))
                 }
                 Err(_) => Entry::Failed,
             };
-            self.entries.put(key, entry);
+            self.entries.put(outcome.key, entry);
         }
+    }
+
+    /// Discard queued and in-flight requests (for example when closing the
+    /// catalog, switching catalogs/filters, or hiding thumbnails). Cached
+    /// textures stay available.
+    pub(super) fn invalidate_pending(&mut self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.in_flight.clear();
     }
 
     /// Forget failures so a retry fetches again; cached images stay.
@@ -117,11 +145,12 @@ impl ThumbnailCache {
     }
 
     fn request(&mut self, ctx: &egui::Context, key: ThumbnailKey, decode: DecodeOptions) {
-        if self.requests.is_none() && !self.start_worker() {
+        if self.requests.is_none() && !self.start_workers() {
             self.entries.put(key, Entry::Failed);
             return;
         }
         let request = Request {
+            generation: self.generation.load(Ordering::Acquire),
             key: key.clone(),
             decode,
             ctx: ctx.clone(),
@@ -137,20 +166,39 @@ impl ThumbnailCache {
         }
     }
 
-    fn start_worker(&mut self) -> bool {
+    fn start_workers(&mut self) -> bool {
         let (request_tx, request_rx) = unbounded::<Request>();
         let (outcome_tx, outcome_rx) = unbounded::<Outcome>();
-        let spawned = std::thread::Builder::new()
-            .name("suisuiview-catalog-thumbnails".to_owned())
-            .spawn(move || {
-                // Ends when the cache (and with it the sender) is dropped.
-                for request in request_rx {
-                    let result = load(&request.key, request.decode);
-                    let _ = outcome_tx.send((request.key, result));
-                    request.ctx.request_repaint();
-                }
-            });
-        if spawned.is_err() {
+        let mut started = 0;
+        for index in 0..THUMBNAIL_WORKERS {
+            let request_rx = request_rx.clone();
+            let outcome_tx = outcome_tx.clone();
+            let generation = Arc::clone(&self.generation);
+            let spawned = std::thread::Builder::new()
+                .name(format!("suisuiview-catalog-thumbnails-{index}"))
+                .spawn(move || {
+                    // Ends when the cache (and with it the sender) is dropped.
+                    for request in request_rx {
+                        if generation.load(Ordering::Acquire) != request.generation {
+                            continue;
+                        }
+                        let result = load(&request.key, request.decode);
+                        if generation.load(Ordering::Acquire) != request.generation {
+                            continue;
+                        }
+                        let _ = outcome_tx.send(Outcome {
+                            generation: request.generation,
+                            key: request.key,
+                            result,
+                        });
+                        request.ctx.request_repaint();
+                    }
+                });
+            if spawned.is_ok() {
+                started += 1;
+            }
+        }
+        if started == 0 {
             return false;
         }
         self.requests = Some(request_tx);

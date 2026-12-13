@@ -104,6 +104,27 @@ impl Connection {
         deadline: Instant,
     ) -> Result<PendingCall, PluginError> {
         let slot = Slots::acquire(&self.slots, deadline).ok_or(PluginError::Timeout)?;
+        self.send_request(method, params, deadline, Some(slot))
+    }
+
+    /// Control requests (`shutdown`) bypass normal in-flight slot limits so
+    /// hung regular calls cannot prevent orderly shutdown from being sent.
+    fn start_control_request(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+    ) -> Result<PendingCall, PluginError> {
+        self.send_request(method, params, deadline, None)
+    }
+
+    fn send_request(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+        slot: Option<SlotGuard>,
+    ) -> Result<PendingCall, PluginError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = bounded(1);
         {
@@ -167,7 +188,7 @@ impl Connection {
     pub(super) fn stop(self: &Arc<Self>, grace: Duration) {
         self.intentional_stop.store(true, Ordering::Release);
         let deadline = Instant::now() + grace;
-        if let Ok(call) = self.start_request(method::SHUTDOWN, Value::Null, deadline) {
+        if let Ok(call) = self.start_control_request(method::SHUTDOWN, Value::Null, deadline) {
             let _ = call.wait_unrecorded();
         }
         self.notify(method::EXIT, Value::Null);
@@ -277,7 +298,7 @@ pub(super) struct PendingCall {
     receiver: Receiver<CallResult>,
     deadline: Instant,
     finished: bool,
-    _slot: SlotGuard,
+    _slot: Option<SlotGuard>,
 }
 
 impl PendingCall {
@@ -461,6 +482,10 @@ impl StderrTail {
         let overflow = (self.bytes.len() + chunk.len()).saturating_sub(self.capacity);
         self.bytes.drain(..overflow);
         self.bytes.extend(chunk);
+    }
+
+    pub(super) fn has_visible_text(&self) -> bool {
+        self.bytes.iter().any(|byte| !byte.is_ascii_whitespace())
     }
 
     pub(super) fn text(&self) -> String {

@@ -7,7 +7,7 @@ use super::platform;
 use super::settings::setting_group;
 use super::ui::theme;
 use crate::core::i18n::{I18n, ResolvedLanguage};
-use crate::core::plugin::host::PluginStatus;
+use crate::core::plugin::host::{PluginHost, PluginStatus};
 use crate::core::plugin::manifest::{FilesystemAccess, ManifestError, PluginManifest, SettingKind};
 use crate::core::plugin::protocol::method;
 use crate::core::plugin::registry::{default_plugins_dir, InstalledPlugin, ProblemReason};
@@ -16,7 +16,7 @@ use crate::core::state::AppSettings;
 use egui::RichText;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 static SCAN_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
@@ -156,8 +156,9 @@ fn show_plugin(
         if manifest.content_warning {
             ui.label(muted(i18n.text("settings.plugins.content_warning")));
         }
-        if let Some(status) = runtime
-            .existing_host(id)
+        let existing_host = runtime.existing_host(id);
+        if let Some(status) = existing_host
+            .as_ref()
             .map(|host| host.status())
             .and_then(|status| status_text(status, i18n))
         {
@@ -165,6 +166,9 @@ fn show_plugin(
         }
         show_plugin_options(ui, plugin, locale, i18n);
         show_plugin_actions(ui, runtime.is_enabled(id), plugin, locale, i18n);
+        if let Some(host) = existing_host.as_ref().filter(|host| host.has_stderr()) {
+            show_plugin_log(ui, id, host, i18n);
+        }
     });
 }
 
@@ -258,9 +262,17 @@ fn run_action(ctx: &egui::Context, plugin_id: &str, action_id: &str) {
     }
 }
 
+#[derive(Clone)]
+struct PendingOptions {
+    revision: u64,
+    values: Map<String, Value>,
+    saving: bool,
+}
+
+static NEXT_OPTION_REVISION: AtomicU64 = AtomicU64::new(1);
 /// Edits in flight per plugin: shown instead of the scanned values until the
-/// save job's rescan installs them.
-static PENDING_OPTIONS: Mutex<BTreeMap<String, Map<String, Value>>> = Mutex::new(BTreeMap::new());
+/// save job for the same revision finishes and rescans.
+static PENDING_OPTIONS: Mutex<BTreeMap<String, PendingOptions>> = Mutex::new(BTreeMap::new());
 static OPTIONS_ERROR: Mutex<Option<(String, String)>> = Mutex::new(None);
 
 /// The plugin's own settings from its manifest schema. Enum and bool
@@ -273,10 +285,10 @@ fn show_plugin_options(ui: &mut egui::Ui, plugin: &InstalledPlugin, locale: &str
         return;
     }
     let id = plugin.id();
-    let mut values = lock(&PENDING_OPTIONS)
-        .get(id)
-        .cloned()
-        .unwrap_or_else(|| plugin.settings.clone());
+    let existing = lock(&PENDING_OPTIONS).get(id).cloned();
+    let mut values = existing
+        .as_ref()
+        .map_or_else(|| plugin.settings.clone(), |pending| pending.values.clone());
     let mut edited = false;
     let mut commit = false;
     ui.add_space(2.0);
@@ -359,12 +371,30 @@ fn show_plugin_options(ui: &mut egui::Ui, plugin: &InstalledPlugin, locale: &str
             }
         });
     if edited || commit {
-        lock(&PENDING_OPTIONS).insert(id.to_owned(), values.clone());
-    }
-    if commit && values != plugin.settings {
-        save_options(ui.ctx(), id, values);
-    } else if commit {
-        lock(&PENDING_OPTIONS).remove(id);
+        let had_save_in_flight = existing.as_ref().is_some_and(|pending| pending.saving);
+        let revision = NEXT_OPTION_REVISION.fetch_add(1, Ordering::AcqRel);
+        if commit && (values != plugin.settings || had_save_in_flight) {
+            lock(&PENDING_OPTIONS).insert(
+                id.to_owned(),
+                PendingOptions {
+                    revision,
+                    values: values.clone(),
+                    saving: true,
+                },
+            );
+            save_options(ui.ctx(), id, revision, values);
+        } else if commit {
+            lock(&PENDING_OPTIONS).remove(id);
+        } else {
+            lock(&PENDING_OPTIONS).insert(
+                id.to_owned(),
+                PendingOptions {
+                    revision,
+                    values,
+                    saving: had_save_in_flight,
+                },
+            );
+        }
     }
     ui.label(muted(i18n.text("settings.plugins.options_hint")));
     if let Some((plugin_id, error)) = lock(&OPTIONS_ERROR).clone() {
@@ -379,16 +409,48 @@ fn show_plugin_options(ui: &mut egui::Ui, plugin: &InstalledPlugin, locale: &str
     }
 }
 
-fn save_options(ctx: &egui::Context, plugin_id: &str, values: Map<String, Value>) {
+fn save_options(ctx: &egui::Context, plugin_id: &str, revision: u64, values: Map<String, Value>) {
     let ctx = ctx.clone();
     let id = plugin_id.to_owned();
     lock(&OPTIONS_ERROR).take();
     runtime::save_settings_in_background(id.clone(), values, move |result| {
-        lock(&PENDING_OPTIONS).remove(&id);
+        {
+            let mut pending = lock(&PENDING_OPTIONS);
+            if pending
+                .get(&id)
+                .is_some_and(|entry| entry.revision == revision)
+            {
+                pending.remove(&id);
+            }
+        }
         if let Err(error) = result {
             *lock(&OPTIONS_ERROR) = Some((id, error));
         }
         ctx.request_repaint();
+    });
+}
+
+fn show_plugin_log(ui: &mut egui::Ui, plugin_id: &str, host: &PluginHost, i18n: I18n) {
+    ui.add_space(2.0);
+    ui.push_id(("plugin_stderr_log", plugin_id), |ui| {
+        egui::CollapsingHeader::new(i18n.text("settings.plugins.log.title"))
+            .default_open(false)
+            .show(ui, |ui| {
+                let log = host.stderr_tail();
+                if ui.button(i18n.text("settings.plugins.log.copy")).clicked() {
+                    let _ = platform::copy_text_to_clipboard(&log);
+                }
+                ui.add_space(4.0);
+                egui::ScrollArea::both()
+                    .id_salt(("plugin_stderr_scroll", plugin_id))
+                    .max_height(160.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(log).monospace()).selectable(true),
+                        );
+                    });
+            });
     });
 }
 

@@ -247,6 +247,8 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("settings.plugins.status.running", "Running"),
     ("settings.plugins.status.backoff", "Restarting after a failure"),
     ("settings.plugins.status.disabled", "Turned off for this session after repeated failures"),
+    ("settings.plugins.log.title", "Recent plugin output"),
+    ("settings.plugins.log.copy", "Copy output"),
     ("settings.plugins.problems.title", "Plugins that did not load"),
     ("settings.plugins.problems.desc", "Fix or remove these folders, then reload."),
     ("settings.plugins.problem.unreadable", "plugin.json could not be read ({detail})"),

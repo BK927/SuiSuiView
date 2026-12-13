@@ -15,6 +15,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 use suisuiview_foundation::formats::{
     descriptor_for_extension, is_system_codec_extension, start_system_codec_probe,
 };
@@ -60,6 +61,10 @@ static SETTINGS_SAVE_LOCK: Mutex<()> = Mutex::new(());
 /// Set by `shutdown_current` so an in-flight background rescan cannot install a
 /// fresh runtime after app exit has already begun.
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+/// How often `maybe_stop_idle_hosts` checks running plugins from the UI loop.
+const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(30);
+static LAST_IDLE_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
+static IDLE_STOP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 /// The installed runtime, if any. Never blocks on I/O.
 pub fn current() -> Option<Arc<PluginRuntime>> {
@@ -194,9 +199,7 @@ fn rescan_now() {
         replace(Some(Arc::new(next)));
         retired
     };
-    for host in retired {
-        host.shutdown();
-    }
+    shutdown_hosts(retired);
 }
 
 fn shutdown_in_background(hosts: Vec<Arc<PluginHost>>) {
@@ -206,10 +209,100 @@ fn shutdown_in_background(hosts: Vec<Arc<PluginHost>>) {
     let _ = std::thread::Builder::new()
         .name("suisuiview-plugin-stop".to_owned())
         .spawn(move || {
-            for host in hosts {
-                host.shutdown();
-            }
+            shutdown_hosts(hosts);
         });
+}
+
+fn shutdown_hosts(hosts: Vec<Arc<PluginHost>>) {
+    if hosts.len() <= 1 {
+        for host in hosts {
+            host.shutdown();
+        }
+        return;
+    }
+    std::thread::scope(|scope| {
+        let mut fallback = Vec::new();
+        for host in hosts {
+            let worker_host = Arc::clone(&host);
+            let spawned = std::thread::Builder::new()
+                .name("suisuiview-plugin-stop".to_owned())
+                .spawn_scoped(scope, move || worker_host.shutdown());
+            if spawned.is_err() {
+                fallback.push(host);
+            }
+        }
+        for host in fallback {
+            host.shutdown();
+        }
+    });
+}
+
+/// Periodically stop plugin hosts that have been idle for `idle_for`.
+/// UI-safe: throttled to `IDLE_POLL_INTERVAL`, does no I/O on the calling
+/// thread, and stops idle hosts on a background thread.
+pub fn maybe_stop_idle_hosts(idle_for: Duration) {
+    if SHUTDOWN.load(Ordering::Acquire) || IDLE_STOP_IN_FLIGHT.load(Ordering::Acquire) {
+        return;
+    }
+    let now = Instant::now();
+    {
+        let mut last = lock(&LAST_IDLE_CHECK);
+        if last.is_some_and(|checked| now.saturating_duration_since(checked) < IDLE_POLL_INTERVAL) {
+            return;
+        }
+        *last = Some(now);
+    }
+    let Some(runtime) = current() else {
+        return;
+    };
+    let idle = runtime.idle_hosts(idle_for);
+    if idle.is_empty() {
+        return;
+    }
+    if IDLE_STOP_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("suisuiview-plugin-idle-stop".to_owned())
+        .spawn(move || {
+            struct ResetGuard;
+            impl Drop for ResetGuard {
+                fn drop(&mut self) {
+                    IDLE_STOP_IN_FLIGHT.store(false, Ordering::Release);
+                }
+            }
+            let _reset = ResetGuard;
+            stop_idle_hosts(idle, idle_for);
+        });
+    if spawned.is_err() {
+        IDLE_STOP_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
+fn stop_idle_hosts(hosts: Vec<Arc<PluginHost>>, idle_for: Duration) {
+    if hosts.len() <= 1 {
+        for host in hosts {
+            let _ = host.stop_if_idle(idle_for);
+        }
+        return;
+    }
+    std::thread::scope(|scope| {
+        let mut fallback = Vec::new();
+        for host in hosts {
+            let worker_host = Arc::clone(&host);
+            let spawned = std::thread::Builder::new()
+                .name("suisuiview-plugin-idle-stop".to_owned())
+                .spawn_scoped(scope, move || {
+                    let _ = worker_host.stop_if_idle(idle_for);
+                });
+            if spawned.is_err() {
+                fallback.push(host);
+            }
+        }
+        for host in fallback {
+            let _ = host.stop_if_idle(idle_for);
+        }
+    });
 }
 
 pub struct PluginRuntime {
@@ -394,6 +487,22 @@ impl PluginRuntime {
         lock(&self.hosts).get(plugin_id).cloned()
     }
 
+    /// Live hosts that have been quiet for at least `idle_for`. UI-safe: takes
+    /// only short locks and never blocks on I/O.
+    pub fn idle_hosts(&self, idle_for: Duration) -> Vec<Arc<PluginHost>> {
+        let candidates: Vec<Arc<PluginHost>> = {
+            let hosts = lock(&self.hosts);
+            if hosts.is_empty() {
+                return Vec::new();
+            }
+            hosts.values().cloned().collect()
+        };
+        candidates
+            .into_iter()
+            .filter(|host| host.is_idle_for(idle_for))
+            .collect()
+    }
+
     /// Test hook: serve `plugin_id` from a host built around a fake plugin.
     #[doc(hidden)]
     pub fn insert_host(&self, plugin_id: &str, host: Arc<PluginHost>) {
@@ -406,9 +515,7 @@ impl PluginRuntime {
             self.retired.store(true, Ordering::Release);
             hosts.drain().map(|(_, host)| host).collect()
         };
-        for host in hosts {
-            host.shutdown();
-        }
+        shutdown_hosts(hosts);
     }
 
     pub fn plugin(&self, plugin_id: &str) -> Option<&InstalledPlugin> {
