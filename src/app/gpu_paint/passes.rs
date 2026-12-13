@@ -138,8 +138,13 @@ impl GpuPaintResources {
             source_texture_content_key(source_key, source_size, output_size, effects, deband);
         if self.request_background_refine
             && crate::app::realtime_sr::background::BackgroundRefiner::supports(effective_upscaler)
+            && fits_texture_limit(
+                device,
+                RealtimeSrResources::output_size(effective_upscaler, source_size),
+            )
         {
             self.enqueue_background_refine(
+                device,
                 queue,
                 slot_id,
                 source_key,
@@ -408,7 +413,9 @@ impl GpuPaintResources {
         debanded: Option<&Arc<GpuIntermediateTexture>>,
         ctx: &egui::Context,
     ) -> Option<GpuDrawState> {
-        let stack_passes = upscaler.fixed_2x_stack_passes(output_size, display_rect.full_size);
+        let requested_passes = upscaler.fixed_2x_stack_passes(output_size, display_rect.full_size);
+        let stack_passes =
+            bounded_realtime_sr_stack_passes(device, upscaler, source_size, requested_passes);
         let mut current_size = source_size;
         let mut current_intermediate: Option<Arc<GpuIntermediateTexture>> = None;
         let mut best_ready: Option<Arc<GpuIntermediateTexture>> = None;
@@ -972,8 +979,11 @@ impl GpuPaintResources {
         source_size: [usize; 2],
         method: WgpuUpscaleMethod,
     ) -> Option<Arc<GpuIntermediateTexture>> {
-        if let Some(intermediate) = self.intermediate_textures.get(&key).cloned() {
-            return Some(intermediate);
+        if let Some(intermediate) = self.intermediate_textures.get(&key) {
+            intermediate
+                .last_used_pass
+                .store(self.current_pass, Ordering::Relaxed);
+            return Some(intermediate.clone());
         }
         let source = self.source_textures.peek(&source_key)?;
         let output =
@@ -991,8 +1001,11 @@ impl GpuPaintResources {
         source_size: [usize; 2],
         method: WgpuUpscaleMethod,
     ) -> Option<Arc<GpuIntermediateTexture>> {
-        if let Some(intermediate) = self.intermediate_textures.get(&key).cloned() {
-            return Some(intermediate);
+        if let Some(intermediate) = self.intermediate_textures.get(&key) {
+            intermediate
+                .last_used_pass
+                .store(self.current_pass, Ordering::Relaxed);
+            return Some(intermediate.clone());
         }
         let output =
             self.realtime_sr
@@ -1310,6 +1323,40 @@ fn create_effect_pipeline(
         multiview: None,
         cache: None,
     })
+}
+
+pub(super) fn bounded_realtime_sr_stack_passes(
+    device: &wgpu::Device,
+    upscaler: WgpuUpscaleMethod,
+    source_size: [usize; 2],
+    requested_passes: usize,
+) -> usize {
+    if !RealtimeSrResources::is_supported(upscaler) {
+        return 0;
+    }
+    bounded_stack_passes_for_limit(
+        device.limits().max_texture_dimension_2d as usize,
+        source_size,
+        requested_passes,
+    )
+}
+
+pub(super) fn bounded_stack_passes_for_limit(
+    max_side: usize,
+    source_size: [usize; 2],
+    requested_passes: usize,
+) -> usize {
+    let mut size = source_size;
+    let mut passes = 0;
+    for _ in 0..requested_passes {
+        let next = [size[0].saturating_mul(2), size[1].saturating_mul(2)];
+        if next[0] == 0 || next[1] == 0 || next[0] > max_side || next[1] > max_side {
+            break;
+        }
+        size = next;
+        passes += 1;
+    }
+    passes
 }
 
 pub(super) fn defer_initial_realtime_sr_frame(method: WgpuUpscaleMethod) -> bool {

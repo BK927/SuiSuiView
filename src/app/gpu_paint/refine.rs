@@ -94,6 +94,7 @@ impl GpuPaintResources {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn enqueue_background_refine(
         &mut self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         slot: u64,
         source_key: GpuPaintSourceKey,
@@ -109,7 +110,12 @@ impl GpuPaintResources {
         ctx: &egui::Context,
     ) {
         self.refine.begin_frame(self.current_pass, queue, ctx);
-        let stack_passes = method.fixed_2x_stack_passes(output_size, display.full_size);
+        let requested_passes = method.fixed_2x_stack_passes(output_size, display.full_size);
+        let stack_passes =
+            passes::bounded_realtime_sr_stack_passes(device, method, source_size, requested_passes);
+        if stack_passes == 0 {
+            return;
+        }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         "background-refine-result".hash(&mut hasher);
         source_key.hash(&mut hasher);

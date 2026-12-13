@@ -49,7 +49,7 @@ fn load_input1_packed(coord: vec2<i32>, dx: i32, dy: i32, subpixel: vec2<i32>) -
     return textureLoad(input1_tex, clamp_feature_coord(feature_coord), 0);
 }
 
-fn sample_source_rgb_for_output(out_coord: vec2<i32>) -> vec3<f32> {
+fn sample_source_rgba_for_output(out_coord: vec2<i32>) -> vec4<f32> {
     let source_scale = vec2<f32>(0.5, 0.5);
     let source_pos = (vec2<f32>(out_coord) + vec2<f32>(0.5)) * source_scale - vec2<f32>(0.5);
     let p0f = floor(source_pos);
@@ -57,11 +57,15 @@ fn sample_source_rgb_for_output(out_coord: vec2<i32>) -> vec3<f32> {
     let p0_base = vec2<i32>(i32(p0f.x), i32(p0f.y));
     let p0 = clamp_source_coord(p0_base);
     let p1 = clamp_source_coord(p0_base + vec2<i32>(1, 1));
-    let c00 = textureLoad(source_tex, p0, 0).rgb;
-    let c10 = textureLoad(source_tex, vec2<i32>(p1.x, p0.y), 0).rgb;
-    let c01 = textureLoad(source_tex, vec2<i32>(p0.x, p1.y), 0).rgb;
-    let c11 = textureLoad(source_tex, p1, 0).rgb;
+    let c00 = textureLoad(source_tex, p0, 0);
+    let c10 = textureLoad(source_tex, vec2<i32>(p1.x, p0.y), 0);
+    let c01 = textureLoad(source_tex, vec2<i32>(p0.x, p1.y), 0);
+    let c11 = textureLoad(source_tex, p1, 0);
     return mix(mix(c00, c10, t.x), mix(c01, c11, t.x), t.y);
+}
+
+fn sample_source_rgb_for_output(out_coord: vec2<i32>) -> vec3<f32> {
+    return sample_source_rgba_for_output(out_coord).rgb;
 }
 
 fn rgb_to_yuv(rgb: vec3<f32>) -> vec3<f32> {
@@ -81,10 +85,10 @@ fn yuv_to_rgb(yuv: vec3<f32>) -> vec3<f32> {
 }
 
 fn write_output_luma_value(out_coord: vec2<i32>, luma: f32) {
-    let rgb = sample_source_rgb_for_output(out_coord);
-    var yuv = rgb_to_yuv(rgb);
+    let rgba = sample_source_rgba_for_output(out_coord);
+    var yuv = rgb_to_yuv(rgba.rgb);
     yuv.x = clamp(luma, 0.0, 1.0);
-    textureStore(final_tex, out_coord, vec4<f32>(clamp(yuv_to_rgb(yuv), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
+    textureStore(final_tex, out_coord, vec4<f32>(clamp(yuv_to_rgb(yuv), vec3<f32>(0.0), vec3<f32>(1.0)), rgba.a));
 }
 
 @compute @workgroup_size(8, 8)

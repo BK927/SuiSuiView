@@ -78,7 +78,7 @@ fn catmull_rom_sample(coord: vec2<f32>) -> vec4<f32> {
 }
 
 fn local_contrast(coord: vec2<f32>) -> f32 {
-    let p = vec2<i32>(floor(coord));
+    let p = vec2<i32>(round(coord));
     let c = luma(pixel(p.x, p.y).rgb);
     let l = luma(pixel(p.x - 1, p.y).rgb);
     let r = luma(pixel(p.x + 1, p.y).rgb);
@@ -88,7 +88,7 @@ fn local_contrast(coord: vec2<f32>) -> f32 {
 }
 
 fn contrast_sharpen(color: vec4<f32>, coord: vec2<f32>, amount: f32) -> vec4<f32> {
-    let p = vec2<i32>(floor(coord));
+    let p = vec2<i32>(round(coord));
     let average = (
         pixel(p.x - 1, p.y).rgb +
         pixel(p.x + 1, p.y).rgb +
@@ -216,53 +216,67 @@ fn fsr_easu_sample(coord: vec2<f32>) -> vec4<f32> {
     var weight = 0.0;
 
     weight = fsr_easu_tap_weight(vec2<f32>(0.0, -1.0) - pp, dir, len2, lob, clp);
-    accum = accum + b.rgb * weight; weight_sum = weight_sum + weight;
+    accum = accum + b.rgb * (b.a * weight); weight_sum = weight_sum + b.a * weight;
     weight = fsr_easu_tap_weight(vec2<f32>(1.0, -1.0) - pp, dir, len2, lob, clp);
-    accum = accum + c.rgb * weight; weight_sum = weight_sum + weight;
+    accum = accum + c.rgb * (c.a * weight); weight_sum = weight_sum + c.a * weight;
     weight = fsr_easu_tap_weight(vec2<f32>(-1.0, 1.0) - pp, dir, len2, lob, clp);
-    accum = accum + i.rgb * weight; weight_sum = weight_sum + weight;
+    accum = accum + i.rgb * (i.a * weight); weight_sum = weight_sum + i.a * weight;
     weight = fsr_easu_tap_weight(vec2<f32>(0.0, 1.0) - pp, dir, len2, lob, clp);
-    accum = accum + j.rgb * weight; weight_sum = weight_sum + weight;
+    accum = accum + j.rgb * (j.a * weight); weight_sum = weight_sum + j.a * weight;
     weight = fsr_easu_tap_weight(vec2<f32>(0.0, 0.0) - pp, dir, len2, lob, clp);
-    accum = accum + f.rgb * weight; weight_sum = weight_sum + weight;
+    accum = accum + f.rgb * (f.a * weight); weight_sum = weight_sum + f.a * weight;
     weight = fsr_easu_tap_weight(vec2<f32>(-1.0, 0.0) - pp, dir, len2, lob, clp);
-    accum = accum + e.rgb * weight; weight_sum = weight_sum + weight;
+    accum = accum + e.rgb * (e.a * weight); weight_sum = weight_sum + e.a * weight;
     weight = fsr_easu_tap_weight(vec2<f32>(1.0, 1.0) - pp, dir, len2, lob, clp);
-    accum = accum + k.rgb * weight; weight_sum = weight_sum + weight;
+    accum = accum + k.rgb * (k.a * weight); weight_sum = weight_sum + k.a * weight;
     weight = fsr_easu_tap_weight(vec2<f32>(2.0, 1.0) - pp, dir, len2, lob, clp);
-    accum = accum + l.rgb * weight; weight_sum = weight_sum + weight;
+    accum = accum + l.rgb * (l.a * weight); weight_sum = weight_sum + l.a * weight;
     weight = fsr_easu_tap_weight(vec2<f32>(2.0, 0.0) - pp, dir, len2, lob, clp);
-    accum = accum + h.rgb * weight; weight_sum = weight_sum + weight;
+    accum = accum + h.rgb * (h.a * weight); weight_sum = weight_sum + h.a * weight;
     weight = fsr_easu_tap_weight(vec2<f32>(1.0, 0.0) - pp, dir, len2, lob, clp);
-    accum = accum + g.rgb * weight; weight_sum = weight_sum + weight;
+    accum = accum + g.rgb * (g.a * weight); weight_sum = weight_sum + g.a * weight;
     weight = fsr_easu_tap_weight(vec2<f32>(1.0, 2.0) - pp, dir, len2, lob, clp);
-    accum = accum + o.rgb * weight; weight_sum = weight_sum + weight;
+    accum = accum + o.rgb * (o.a * weight); weight_sum = weight_sum + o.a * weight;
     weight = fsr_easu_tap_weight(vec2<f32>(0.0, 2.0) - pp, dir, len2, lob, clp);
-    accum = accum + n.rgb * weight; weight_sum = weight_sum + weight;
+    accum = accum + n.rgb * (n.a * weight); weight_sum = weight_sum + n.a * weight;
 
-    let rgb = clamp(accum * safe_rcp(weight_sum), min4, max4);
-    return vec4<f32>(rgb, f.a);
+    let alpha = clamp(mix(mix(f.a, g.a, pp.x), mix(j.a, k.a, pp.x), pp.y), 0.0, 1.0);
+    if alpha <= 0.0001 {
+        return vec4<f32>(0.0);
+    }
+    var rgb = f.rgb;
+    if weight_sum > 0.0001 {
+        rgb = clamp(accum / weight_sum, min4, max4);
+    }
+    return vec4<f32>(rgb, alpha);
 }
 
 fn fsr_rcas_sample(coord: vec2<f32>) -> vec4<f32> {
-    let p = vec2<i32>(floor(coord));
+    let p = vec2<i32>(round(coord));
+    let e = pixel(p.x, p.y);
+    if e.a <= 0.0001 {
+        return vec4<f32>(0.0);
+    }
     let b = pixel(p.x, p.y - 1);
     let d = pixel(p.x - 1, p.y);
-    let e = pixel(p.x, p.y);
     let f = pixel(p.x + 1, p.y);
     let h = pixel(p.x, p.y + 1);
+    let b_rgb = select(b.rgb, e.rgb, b.a <= 0.0001);
+    let d_rgb = select(d.rgb, e.rgb, d.a <= 0.0001);
+    let f_rgb = select(f.rgb, e.rgb, f.a <= 0.0001);
+    let h_rgb = select(h.rgb, e.rgb, h.a <= 0.0001);
 
-    let b_l = fsr_luma(b.rgb);
-    let d_l = fsr_luma(d.rgb);
+    let b_l = fsr_luma(b_rgb);
+    let d_l = fsr_luma(d_rgb);
     let e_l = fsr_luma(e.rgb);
-    let f_l = fsr_luma(f.rgb);
-    let h_l = fsr_luma(h.rgb);
+    let f_l = fsr_luma(f_rgb);
+    let h_l = fsr_luma(h_rgb);
     let nz_range = max(max(max(max(b_l, d_l), e_l), f_l), h_l) - min(min(min(min(b_l, d_l), e_l), f_l), h_l);
     var nz = abs(0.25 * b_l + 0.25 * d_l + 0.25 * f_l + 0.25 * h_l - e_l) * safe_rcp(nz_range);
     nz = -0.5 * clamp(nz, 0.0, 1.0) + 1.0;
 
-    let mn4 = min(min(b.rgb, d.rgb), min(f.rgb, h.rgb));
-    let mx4 = max(max(b.rgb, d.rgb), max(f.rgb, h.rgb));
+    let mn4 = min(min(b_rgb, d_rgb), min(f_rgb, h_rgb));
+    let mx4 = max(max(b_rgb, d_rgb), max(f_rgb, h_rgb));
     let peak = vec2<f32>(1.0, -4.0);
     let hit_min = min(mn4, e.rgb) / max(vec3<f32>(0.000001), 4.0 * mx4);
     let hit_max = (peak.x - max(mx4, e.rgb)) / min(vec3<f32>(-0.000001), 4.0 * mn4 + vec3<f32>(peak.y));
@@ -272,7 +286,7 @@ fn fsr_rcas_sample(coord: vec2<f32>) -> vec4<f32> {
     var lobe = max(-fsr_rcas_limit, min(max(max(lobe_rgb.r, lobe_rgb.g), lobe_rgb.b), 0.0)) * sharpness;
     lobe = lobe * nz;
     let rcp_l = safe_rcp(4.0 * lobe + 1.0);
-    let rgb = (lobe * b.rgb + lobe * d.rgb + lobe * h.rgb + lobe * f.rgb + e.rgb) * rcp_l;
+    let rgb = (lobe * b_rgb + lobe * d_rgb + lobe * h_rgb + lobe * f_rgb + e.rgb) * rcp_l;
     return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), e.a);
 }
 

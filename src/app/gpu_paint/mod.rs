@@ -40,8 +40,8 @@ use request::{fit_mode_allows_display_upscale, wgpu_upscale_method_from_settings
 // pool/pass helpers through its `use super::*` glob after the split.
 #[cfg(test)]
 use passes::{
-    defer_initial_realtime_sr_frame, needs_multi_pass_downscale, next_pyramid_stage_size,
-    post_realtime_sr_downscale_method, realtime_sr_stage_texture_key,
+    bounded_stack_passes_for_limit, defer_initial_realtime_sr_frame, needs_multi_pass_downscale,
+    next_pyramid_stage_size, post_realtime_sr_downscale_method, realtime_sr_stage_texture_key,
 };
 #[cfg(test)]
 use pools::{

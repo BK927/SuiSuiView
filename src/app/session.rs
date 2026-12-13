@@ -127,6 +127,7 @@ pub(in crate::app) struct ReaderSession {
     // generation are app state; see `SuiSuiViewApp::replace_session`.
     pub(in crate::app) probe_page_results: Vec<PageProbeResult>,
     pub(in crate::app) probed_page_ids: HashSet<PageId>,
+    pub(in crate::app) upscale_probe_in_flight: usize,
     pub(in crate::app) upscale_probe_failures: usize,
     pub(in crate::app) book_upscale_decision: Option<WgpuUpscaleMethod>,
 
@@ -191,6 +192,7 @@ impl ReaderSession {
             strip_panel_gutters: HashMap::new(),
             probe_page_results: Vec::new(),
             probed_page_ids: HashSet::new(),
+            upscale_probe_in_flight: 0,
             upscale_probe_failures: 0,
             book_upscale_decision: None,
             transition: None,

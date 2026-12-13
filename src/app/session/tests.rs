@@ -128,6 +128,7 @@ fn read_for_a_while(session: &mut ReaderSession) {
         .strip_panel_gutters
         .insert(PageId(2), Arc::from(vec![(0.1, 0.2)]));
     session.probed_page_ids.insert(PageId(2));
+    session.upscale_probe_in_flight = 2;
     session.upscale_probe_failures = 1;
     session.book_upscale_decision = Some(WgpuUpscaleMethod::WgslFsr1EasuRcas);
     session.pending_page_turn = Some(PendingPageTurn {
@@ -171,6 +172,7 @@ fn assert_fresh(session: &ReaderSession) {
     assert!(session.strip_panel_gutters.is_empty());
     assert!(session.probe_page_results.is_empty());
     assert!(session.probed_page_ids.is_empty());
+    assert_eq!(session.upscale_probe_in_flight, 0);
     assert_eq!(session.upscale_probe_failures, 0);
     assert!(session.book_upscale_decision.is_none());
     assert!(session.transition.is_none());

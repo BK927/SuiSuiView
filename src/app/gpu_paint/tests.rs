@@ -501,6 +501,16 @@ fn pyramid_stage_size_halves_until_target_is_within_four_x() {
 }
 
 #[test]
+fn bounded_stack_passes_caps_second_stage_at_texture_limit() {
+    // 2500 -> 5000 fits 8192, but 5000 -> 10000 exceeds it: cap cleanly at 1 pass (2x).
+    assert_eq!(bounded_stack_passes_for_limit(8192, [2500, 2500], 2), 1);
+    // 2048 -> 4096 -> 8192 fits 8192: keep both stacked passes (4x).
+    assert_eq!(bounded_stack_passes_for_limit(8192, [2048, 2048], 2), 2);
+    // Even 2x exceeds limit: 0 passes (caller falls back to FSR1).
+    assert_eq!(bounded_stack_passes_for_limit(8192, [5000, 5000], 2), 0);
+}
+
+#[test]
 fn mip_helpers_match_expected_floor_chain() {
     assert_eq!(mip_level_count([4096, 1024]), 13);
     assert_eq!(mip_size([4096, 1024], 0), [4096, 1024]);

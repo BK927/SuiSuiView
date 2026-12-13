@@ -33,8 +33,11 @@ pub(in crate::app) const PROBE_PAGES: usize = 3;
 /// Calibrated on 8x8 local-SSIM + edge/ringing composite scores where comic/line-art books
 /// clear FSR by ~0.025 while noisy/uncertain tiles stay near tie.
 const PROBE_TIE_MARGIN: f64 = 0.005;
-/// Consecutive `None` results (typically a missing GPU bench) after which the book is abandoned.
+/// Consecutive GPU-bench unavailability results after which the book is abandoned.
 const PROBE_FAILURE_LIMIT: usize = 3;
+/// Cap total pages attempted (including blank/tiny pages with no usable tiles)
+/// so an all-blank book cannot keep probing forever.
+const PROBE_MAX_ATTEMPTED_PAGES: usize = PROBE_PAGES * 6;
 
 /// Neural SR candidate paired with FSR1 EASU+RCAS in the AUTO v2 round-trip probe.
 const PROBE_NEURAL_METHOD: WgpuUpscaleMethod = WgpuUpscaleMethod::Cunny4x12Soft;
@@ -57,10 +60,17 @@ struct UpscaleProbeRequest {
     page: Arc<PreparedPage>,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum UpscaleProbeOutcome {
+    Measured(PageProbeResult),
+    NoUsableTiles,
+    BenchUnavailable,
+}
+
 pub(in crate::app) struct UpscaleProbeEvent {
     generation: u64,
     page_id: PageId,
-    result: Option<PageProbeResult>,
+    outcome: UpscaleProbeOutcome,
 }
 
 pub(in crate::app) struct UpscaleProbeWorker {
@@ -112,9 +122,13 @@ impl UpscaleProbeWorker {
                             }
                         }
                     }
-                    let result = bench
-                        .as_ref()
-                        .and_then(|bench| probe_page(bench, &request.page));
+                    let outcome = match bench.as_ref() {
+                        Some(bench) => match probe_page(bench, &request.page) {
+                            Some(result) => UpscaleProbeOutcome::Measured(result),
+                            None => UpscaleProbeOutcome::NoUsableTiles,
+                        },
+                        None => UpscaleProbeOutcome::BenchUnavailable,
+                    };
                     if request.generation != worker_generation.load(Ordering::Acquire) {
                         continue;
                     }
@@ -122,7 +136,7 @@ impl UpscaleProbeWorker {
                         .send(UpscaleProbeEvent {
                             generation: request.generation,
                             page_id: request.page_id,
-                            result,
+                            outcome,
                         })
                         .is_ok()
                     {
@@ -302,6 +316,40 @@ fn method_for_probe_token(token: &str) -> Option<WgpuUpscaleMethod> {
     }
 }
 
+fn can_enqueue_more_probes(
+    results_len: usize,
+    in_flight: usize,
+    attempted_len: usize,
+    failures: usize,
+) -> bool {
+    failures < PROBE_FAILURE_LIMIT
+        && results_len.saturating_add(in_flight) < PROBE_PAGES
+        && attempted_len < PROBE_MAX_ATTEMPTED_PAGES
+}
+
+fn probe_decision_ready(
+    results_len: usize,
+    in_flight: usize,
+    attempted_len: usize,
+    page_count: usize,
+    skipped_cover: bool,
+) -> bool {
+    if results_len >= PROBE_PAGES {
+        return true;
+    }
+    if results_len == 0 || in_flight > 0 {
+        return false;
+    }
+    let eligible_pages = if skipped_cover {
+        page_count.saturating_sub(1)
+    } else {
+        page_count
+    };
+    page_count < PROBE_PAGES
+        || attempted_len >= eligible_pages
+        || attempted_len >= PROBE_MAX_ATTEMPTED_PAGES
+}
+
 fn route_book_upscale(
     fallback: WgpuUpscaleMethod,
     decision: Option<WgpuUpscaleMethod>,
@@ -377,8 +425,12 @@ impl SuiSuiViewApp {
         if self.settings.wgpu_upscale_method != WgpuUpscaleMethod::Auto
             || self.active_wgpu_upscale_method() != WgpuUpscaleMethod::Auto
             || self.session.book_upscale_decision.is_some()
-            || self.session.upscale_probe_failures >= PROBE_FAILURE_LIMIT
-            || self.session.probed_page_ids.len() >= PROBE_PAGES
+            || !can_enqueue_more_probes(
+                self.session.probe_page_results.len(),
+                self.session.upscale_probe_in_flight,
+                self.session.probed_page_ids.len(),
+                self.session.upscale_probe_failures,
+            )
             || self.session.probed_page_ids.contains(&key.page_id)
         {
             return;
@@ -398,10 +450,13 @@ impl SuiSuiViewApp {
         let page_id = key.page_id;
         self.session.probed_page_ids.insert(page_id);
         let generation = self.upscale_probe_generation;
-        if !self
+        if self
             .ensure_upscale_probe_worker()
             .enqueue(generation, page_id, page)
         {
+            self.session.upscale_probe_in_flight =
+                self.session.upscale_probe_in_flight.saturating_add(1);
+        } else {
             self.session.probed_page_ids.remove(&page_id);
         }
     }
@@ -419,8 +474,12 @@ impl SuiSuiViewApp {
         if self.settings.wgpu_upscale_method != WgpuUpscaleMethod::Auto
             || self.active_wgpu_upscale_method() != WgpuUpscaleMethod::Auto
             || self.session.book_upscale_decision.is_some()
-            || self.session.upscale_probe_failures >= PROBE_FAILURE_LIMIT
-            || self.session.probed_page_ids.len() >= PROBE_PAGES
+            || !can_enqueue_more_probes(
+                self.session.probe_page_results.len(),
+                self.session.upscale_probe_in_flight,
+                self.session.probed_page_ids.len(),
+                self.session.upscale_probe_failures,
+            )
         {
             return;
         }
@@ -434,9 +493,14 @@ impl SuiSuiViewApp {
         } else {
             index
         };
-        let end = (start + PROBE_PAGES + 1).min(page_count);
+        let end = start.saturating_add(PROBE_MAX_ATTEMPTED_PAGES).min(page_count);
         for candidate_index in start..end {
-            if self.session.probed_page_ids.len() >= PROBE_PAGES {
+            if !can_enqueue_more_probes(
+                self.session.probe_page_results.len(),
+                self.session.upscale_probe_in_flight,
+                self.session.probed_page_ids.len(),
+                self.session.upscale_probe_failures,
+            ) {
                 break;
             }
             let Some(candidate_key) = self.page_key_at(candidate_index, key.target_long_edge)
@@ -473,12 +537,18 @@ impl SuiSuiViewApp {
             }
             // page_id stays in `probed_page_ids` so the page is never re-probed.
             let _ = event.page_id;
-            match event.result {
-                Some(result) => {
+            self.session.upscale_probe_in_flight =
+                self.session.upscale_probe_in_flight.saturating_sub(1);
+            match event.outcome {
+                UpscaleProbeOutcome::Measured(result) => {
                     self.session.upscale_probe_failures = 0;
                     self.session.probe_page_results.push(result);
                 }
-                None => {
+                UpscaleProbeOutcome::NoUsableTiles => {
+                    // Blank/tiny pages are not GPU failures and do not consume
+                    // the 3-measured-page quota; subsequent pages fill the slot.
+                }
+                UpscaleProbeOutcome::BenchUnavailable => {
                     self.session.upscale_probe_failures =
                         self.session.upscale_probe_failures.saturating_add(1);
                 }
@@ -497,8 +567,14 @@ impl SuiSuiViewApp {
             .source
             .as_ref()
             .map_or(0, |source| source.page_count());
-        let ready = self.session.probe_page_results.len() >= PROBE_PAGES
-            || (!self.session.probe_page_results.is_empty() && page_count < PROBE_PAGES);
+        let skipped_cover = should_skip_cover_page(0, page_count, self.settings.prefetch_enabled);
+        let ready = probe_decision_ready(
+            self.session.probe_page_results.len(),
+            self.session.upscale_probe_in_flight,
+            self.session.probed_page_ids.len(),
+            page_count,
+            skipped_cover,
+        );
         if !ready {
             return;
         }
@@ -633,5 +709,30 @@ mod tests {
             route_book_upscale(WgpuUpscaleMethod::Auto, None),
             (WgpuUpscaleMethod::Auto, UpscaleDecisionOrigin::AutoDefault)
         );
+    }
+
+    #[test]
+    fn blank_early_pages_do_not_stall_probe_enqueue_or_finalization() {
+        // 3 pages attempted: 1 blank (NoUsableTiles), 2 measured, 0 in flight.
+        // Previously `probed_page_ids.len() == 3` permanently blocked page 4!
+        assert!(can_enqueue_more_probes(2, 0, 3, 0));
+        assert!(!probe_decision_ready(2, 0, 3, 20, true));
+
+        // While page 4 is in flight (2 + 1 == 3), pause extra enqueues.
+        assert!(!can_enqueue_more_probes(2, 1, 4, 0));
+        // Once page 4 returns a measurement (3 results), decision finalizes.
+        assert!(probe_decision_ready(3, 0, 4, 20, true));
+
+        // A short 4-page book with 2 blank pages and 2 measured pages finalizes
+        // once all 4 eligible pages have been attempted and nothing is in flight.
+        assert!(probe_decision_ready(2, 0, 4, 4, false));
+        // A 2-page book waits while page 2 is still in flight so both pages average.
+        assert!(!probe_decision_ready(1, 1, 2, 2, false));
+        assert!(probe_decision_ready(2, 0, 2, 2, false));
+
+        // GPU bench unavailability still abandons after PROBE_FAILURE_LIMIT.
+        assert!(!can_enqueue_more_probes(0, 0, 3, PROBE_FAILURE_LIMIT));
+        // All-blank books stop attempting once PROBE_MAX_ATTEMPTED_PAGES is reached.
+        assert!(!can_enqueue_more_probes(0, 0, PROBE_MAX_ATTEMPTED_PAGES, 0));
     }
 }
