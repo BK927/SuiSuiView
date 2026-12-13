@@ -5,12 +5,17 @@ use super::super::{KernelChoice, SuiSuiViewApp};
 use super::{icons, theme};
 use crate::core::i18n::I18n;
 use crate::core::state::{AppSettings, CpuScaleFilter, FitMode, RendererMode, WgpuUpscaleMethod};
-use egui::{self, Color32, RichText};
+use egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app::ui) enum UpscaleBadgeKind {
-    Active,
-    Bypass,
+    /// WGPU upscaling (or background SR refinement) is actively enlarging the page.
+    GpuUpscale,
+    /// WGPU quality downscaling (pyramid filter) is actively shrinking a larger page.
+    GpuDownscale,
+    /// 1:1 native size, inspection zoom, basic interpolation, or WGPU off.
+    Neutral,
+    /// No book / no painted frame yet.
     Unknown,
 }
 
@@ -22,11 +27,40 @@ pub(in crate::app::ui) struct UpscaleStatusBadge {
 }
 
 impl UpscaleStatusBadge {
-    pub(in crate::app::ui) fn color(&self) -> Color32 {
+    /// Color for status-line labels in the dropdown card and status bar.
+    pub(in crate::app::ui) fn status_color(&self) -> Color32 {
         match self.kind {
-            UpscaleBadgeKind::Active => theme::ACCENT_HOVER,
-            UpscaleBadgeKind::Bypass => theme::TEXT_MUTED,
-            UpscaleBadgeKind::Unknown => theme::TEXT_PRIMARY,
+            UpscaleBadgeKind::GpuUpscale => theme::SELECT_STROKE,
+            UpscaleBadgeKind::GpuDownscale => theme::TEXT_PRIMARY,
+            UpscaleBadgeKind::Neutral | UpscaleBadgeKind::Unknown => theme::TEXT_MUTED,
+        }
+    }
+
+    fn apply_pill_style(&self, ui: &mut egui::Ui) {
+        let widgets = &mut ui.visuals_mut().widgets;
+        match self.kind {
+            UpscaleBadgeKind::GpuUpscale => {
+                // Subtle cool-teal pill matching SuiSuiView's active selection palette.
+                widgets.inactive.weak_bg_fill = theme::ROW_FILL_SELECTED;
+                widgets.inactive.bg_fill = theme::ROW_FILL_SELECTED;
+                widgets.inactive.bg_stroke =
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(16, 151, 205, 165));
+                widgets.hovered.weak_bg_fill = Color32::from_rgb(40, 58, 68);
+                widgets.hovered.bg_fill = Color32::from_rgb(40, 58, 68);
+                widgets.hovered.bg_stroke = Stroke::new(1.0_f32, theme::SELECT_STROKE);
+                widgets.open.weak_bg_fill = theme::ROW_FILL_SELECTED;
+                widgets.open.bg_fill = theme::ROW_FILL_SELECTED;
+                widgets.open.bg_stroke = Stroke::new(1.0_f32, theme::SELECT_STROKE);
+            }
+            UpscaleBadgeKind::GpuDownscale => {
+                // Calm neutral rim so GPU quality downscale reads as active, not disabled.
+                widgets.inactive.weak_bg_fill = theme::CONTROL_FILL;
+                widgets.inactive.bg_fill = theme::CONTROL_FILL;
+                widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(86, 98, 110));
+                widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(112, 126, 140));
+                widgets.open.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(112, 126, 140));
+            }
+            UpscaleBadgeKind::Neutral | UpscaleBadgeKind::Unknown => {}
         }
     }
 }
@@ -52,33 +86,43 @@ pub(in crate::app::ui) fn resolve_upscale_status_badge(
     };
     if !matches!(settings.renderer_mode, RendererMode::Wgpu) {
         return UpscaleStatusBadge {
-            kind: UpscaleBadgeKind::Bypass,
-            chip_text: format!("{} · {summary}", i18n.text("topbar.scale.state_bypass")),
-            status_line: i18n.text("topbar.scale.status_bypass_wgpu_off"),
+            kind: UpscaleBadgeKind::Neutral,
+            chip_text: summary,
+            status_line: i18n.text("topbar.scale.status_wgpu_off"),
         };
     }
     if (settings.background_refine && refine_pending)
         || matches!(view.wgpu_scale, WgpuScaleState::Upscale { .. })
     {
         return UpscaleStatusBadge {
-            kind: UpscaleBadgeKind::Active,
-            chip_text: format!("{} · {summary}", i18n.text("topbar.scale.state_active")),
-            status_line: i18n.with_vars("topbar.scale.status_active", &[("method", summary)]),
+            kind: UpscaleBadgeKind::GpuUpscale,
+            chip_text: summary.clone(),
+            status_line: i18n.with_vars("topbar.scale.status_upscale", &[("method", summary)]),
+        };
+    }
+    if let WgpuScaleState::Downscale(method) = view.wgpu_scale {
+        let method_label = method.label().to_owned();
+        return UpscaleStatusBadge {
+            kind: UpscaleBadgeKind::GpuDownscale,
+            chip_text: summary,
+            status_line: i18n.with_vars(
+                "topbar.scale.status_downscale",
+                &[("method", method_label)],
+            ),
         };
     }
     let status_key = if matches!(fit_mode, FitMode::Manual | FitMode::Original) {
-        "topbar.scale.status_bypass_inspection"
+        "topbar.scale.status_inspection"
     } else {
         match view.wgpu_scale {
-            WgpuScaleState::Downscale(_) => "topbar.scale.status_bypass_downscale",
-            WgpuScaleState::Native => "topbar.scale.status_bypass_native",
-            WgpuScaleState::Mixed | WgpuScaleState::Inactive => "topbar.scale.status_bypass_basic",
-            WgpuScaleState::Upscale { .. } => unreachable!(),
+            WgpuScaleState::Native => "topbar.scale.status_native",
+            WgpuScaleState::Mixed | WgpuScaleState::Inactive => "topbar.scale.status_basic",
+            WgpuScaleState::Upscale { .. } | WgpuScaleState::Downscale(_) => unreachable!(),
         }
     };
     UpscaleStatusBadge {
-        kind: UpscaleBadgeKind::Bypass,
-        chip_text: format!("{} · {summary}", i18n.text("topbar.scale.state_bypass")),
+        kind: UpscaleBadgeKind::Neutral,
+        chip_text: summary,
         status_line: i18n.text(status_key),
     }
 }
@@ -121,64 +165,76 @@ impl SuiSuiViewApp {
         if self.settings.background_refine {
             tooltip.push_str(&format!("\n{}", self.refinement_status_text(ctx)));
         }
-        let chip_widget = icons::icon_text_colored(
-            icons::RESIZE_SMALL,
-            icons::IconStyle::Regular,
-            &badge.chip_text,
-            badge.color(),
-        );
-        ui.menu_button(chip_widget, |ui| {
-            self.hold_top_bar_open_for_menu();
-            ui.set_min_width(320.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(&badge.status_line)
-                        .size(12.5)
-                        .color(badge.color())
-                        .strong(),
-                );
-                if self.session.source.is_some()
-                    && matches!(self.settings.renderer_mode, RendererMode::Wgpu)
-                {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let compare_label = if self.debug_compare.enabled {
-                            i18n.text("topbar.scale.close_compare")
-                        } else {
-                            i18n.text("topbar.scale.open_compare")
-                        };
-                        if ui.small_button(compare_label).clicked() {
-                            self.set_debug_compare_enabled(!self.debug_compare.enabled);
-                        }
-                    });
-                }
-            });
-            ui.separator();
-            self.show_cpu_filter_row(
-                ctx,
-                ui,
-                i18n.text("topbar.scale.cpu_up"),
-                self.settings.cpu_upscale_filter,
-                |settings, filter| settings.cpu_upscale_filter = filter,
-            );
+        let chip_widget = icons::icon_text(icons::RESIZE_SMALL, &badge.chip_text);
+        let menu_response = ui
+            .scope(|ui| {
+                badge.apply_pill_style(ui);
+                ui.menu_button(chip_widget, |ui| {
+                    self.hold_top_bar_open_for_menu();
+                    ui.set_min_width(330.0);
+                    Frame::new()
+                        .fill(theme::ROW_FILL)
+                        .stroke(theme::subtle_stroke())
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&badge.status_line)
+                                        .size(12.5)
+                                        .color(badge.status_color())
+                                        .strong(),
+                                );
+                                if self.session.source.is_some()
+                                    && matches!(self.settings.renderer_mode, RendererMode::Wgpu)
+                                {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let compare_label = if self.debug_compare.enabled {
+                                                i18n.text("topbar.scale.close_compare")
+                                            } else {
+                                                i18n.text("topbar.scale.open_compare")
+                                            };
+                                            if ui.small_button(compare_label).clicked() {
+                                                self.set_debug_compare_enabled(
+                                                    !self.debug_compare.enabled,
+                                                );
+                                            }
+                                        },
+                                    );
+                                }
+                            });
+                        });
+                    ui.add_space(4.0);
+                    self.show_cpu_filter_row(
+                        ctx,
+                        ui,
+                        i18n.text("topbar.scale.cpu_up"),
+                        self.settings.cpu_upscale_filter,
+                        |settings, filter| settings.cpu_upscale_filter = filter,
+                    );
 
-            ui.separator();
-            let gpu_enabled = matches!(self.settings.renderer_mode, RendererMode::Wgpu);
-            if !gpu_enabled {
-                ui.label(
-                    RichText::new(i18n.text("topbar.scale.wgpu_disabled"))
-                        .size(12.0)
-                        .color(theme::TEXT_MUTED),
-                );
-                ui.add_space(4.0);
-            }
-            ui.add_enabled_ui(gpu_enabled, |ui| {
-                self.show_wgpu_upscale_row(ctx, ui, i18n);
+                    ui.separator();
+                    let gpu_enabled = matches!(self.settings.renderer_mode, RendererMode::Wgpu);
+                    if !gpu_enabled {
+                        ui.label(
+                            RichText::new(i18n.text("topbar.scale.wgpu_disabled"))
+                                .size(12.0)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add_space(4.0);
+                    }
+                    ui.add_enabled_ui(gpu_enabled, |ui| {
+                        self.show_wgpu_upscale_row(ctx, ui, i18n);
+                    })
+                    .response
+                    .on_disabled_hover_text(i18n.text("topbar.scale.wgpu_disabled"));
+                })
+                .response
             })
-            .response
-            .on_disabled_hover_text(i18n.text("topbar.scale.wgpu_disabled"));
-        })
-        .response
-        .on_hover_ui(|ui| {
+            .inner;
+        menu_response.on_hover_ui(|ui| {
             ui.label(tooltip);
             if matches!(self.settings.renderer_mode, RendererMode::Wgpu) {
                 crate::app::gpu_paint::display_status::request_capture(ctx);
@@ -624,7 +680,7 @@ mod tests {
     }
 
     #[test]
-    fn upscale_status_badge_distinguishes_active_and_bypass_reasons() {
+    fn upscale_status_badge_distinguishes_upscale_downscale_and_neutral_states() {
         use super::{resolve_upscale_status_badge, UpscaleBadgeKind};
         use crate::core::state::FitMode;
 
@@ -652,9 +708,10 @@ mod tests {
             false,
             i18n,
         );
-        assert_eq!(active.kind, UpscaleBadgeKind::Active);
-        assert!(active.chip_text.starts_with("GPU On · "));
-        assert!(active.status_line.contains("Active"));
+        assert_eq!(active.kind, UpscaleBadgeKind::GpuUpscale);
+        // Chip stays concise with no verbose prefix.
+        assert_eq!(active.chip_text, "Anime4K M·probe");
+        assert!(active.status_line.contains("GPU upscale active"));
         assert!(active.status_line.contains("Anime4K M·probe"));
 
         let downscale_view = test_view_state(
@@ -668,9 +725,10 @@ mod tests {
             false,
             i18n,
         );
-        assert_eq!(downscale.kind, UpscaleBadgeKind::Bypass);
-        assert!(downscale.chip_text.starts_with("Bypass · "));
-        assert!(downscale.status_line.contains("Downscaling"));
+        assert_eq!(downscale.kind, UpscaleBadgeKind::GpuDownscale);
+        assert_eq!(downscale.chip_text, "Downscale");
+        assert!(downscale.status_line.contains("GPU quality downscale active"));
+        assert!(downscale.status_line.contains("Lanczos3"));
 
         let native_view = test_view_state(PrepareScaleState::Native, WgpuScaleState::Native);
         let native = resolve_upscale_status_badge(
@@ -680,7 +738,8 @@ mod tests {
             false,
             i18n,
         );
-        assert_eq!(native.kind, UpscaleBadgeKind::Bypass);
+        assert_eq!(native.kind, UpscaleBadgeKind::Neutral);
+        assert_eq!(native.chip_text, "Native");
         assert!(native.status_line.contains("1:1 native"));
 
         let inspection = resolve_upscale_status_badge(
@@ -690,7 +749,7 @@ mod tests {
             false,
             i18n,
         );
-        assert_eq!(inspection.kind, UpscaleBadgeKind::Bypass);
+        assert_eq!(inspection.kind, UpscaleBadgeKind::Neutral);
         assert!(inspection.status_line.contains("Original / Manual"));
 
         settings.renderer_mode = RendererMode::LowMemoryGlow;
@@ -701,8 +760,8 @@ mod tests {
             false,
             i18n,
         );
-        assert_eq!(wgpu_off.kind, UpscaleBadgeKind::Bypass);
-        assert!(wgpu_off.status_line.contains("WGPU off"));
+        assert_eq!(wgpu_off.kind, UpscaleBadgeKind::Neutral);
+        assert!(wgpu_off.status_line.contains("GPU scaling off"));
     }
 
     fn test_view_state(
