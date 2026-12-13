@@ -479,16 +479,24 @@ fn post_realtime_sr_downscale_preserves_requested_filter() {
 }
 
 #[test]
-fn pyramid_stage_size_halves_until_target_is_within_two_x() {
-    assert!(needs_multi_pass_downscale([4096, 4096], [1024, 1024]));
+fn pyramid_stage_size_halves_until_target_is_within_four_x() {
+    assert!(needs_multi_pass_downscale([8192, 8192], [1024, 1024]));
     assert_eq!(
-        next_pyramid_stage_size([4096, 4096], [1024, 1024]),
-        [2048, 2048]
+        next_pyramid_stage_size([8192, 8192], [1024, 1024]),
+        [4096, 4096]
     );
+    // Ratios <=4x run directly through exact 2-pass separable downscaling.
+    assert!(!needs_multi_pass_downscale([4096, 4096], [1024, 1024]));
     assert!(!needs_multi_pass_downscale([2048, 2048], [1024, 1024]));
+    // Only axes strictly above 4x are pre-halved; non-oversized axes stay intact
+    // for the final quality pass.
     assert_eq!(
-        next_pyramid_stage_size([4096, 1000], [1024, 1200]),
-        [2048, 1000]
+        next_pyramid_stage_size([5000, 1000], [1000, 900]),
+        [2500, 1000]
+    );
+    assert_eq!(
+        next_pyramid_stage_size([5000, 1000], [1000, 1200]),
+        [2500, 1000]
     );
 }
 
@@ -1072,6 +1080,127 @@ fn wgpu_translucent_pixels_keep_their_color_through_intermediate_passes() {
                 && (i32::from(pixel[3]) - 128).abs() <= 4,
             "translucent white must not darken through intermediate passes: {pixel:?}"
         );
+    });
+}
+
+#[test]
+#[ignore = "requires a local WGPU adapter; verifies premultiplied-alpha GPU downscale"]
+fn wgpu_downscale_transparent_edge_avoids_dark_halo() {
+    pollster::block_on(async {
+        let Some((device, queue)) = smoke_device().await else {
+            eprintln!("Skipping transparent-edge downscale test: no adapter available");
+            return;
+        };
+        let source_size = [512usize, 64];
+        let target_size = [128u32, 16u32];
+        let mut rgba = vec![0u8; source_size[0] * source_size[1] * 4];
+        for y in 0..source_size[1] {
+            for x in 0..source_size[0] {
+                let offset = (y * source_size[0] + x) * 4;
+                if x < 254 {
+                    rgba[offset..offset + 4].copy_from_slice(&[255, 255, 255, 255]);
+                }
+            }
+        }
+        let mut fixture = DownscaleSmokeFixture::with_rgba(&device, &queue, source_size, rgba);
+        let pixels = capture_gpu_frame(
+            &device,
+            &queue,
+            &mut fixture,
+            source_size,
+            target_size,
+            WgpuUpscaleMethod::None,
+            WgpuDownscaleMethod::PyramidLanczos3,
+        );
+        // Over a transparent target, clean straight-alpha white [255,255,255,a]
+        // alpha-blends to [a, a, a, a]; straight-alpha dark-halo bleeds black in
+        // and lands near [a/2, a/2, a/2, a].
+        let mut checked = 0usize;
+        for pixel in pixels.as_chunks::<4>().0 {
+            let alpha = pixel[3];
+            if alpha > 24 && alpha < 230 {
+                checked += 1;
+                for &channel in &pixel[..3] {
+                    assert!(
+                        (i32::from(channel) - i32::from(alpha)).abs() <= 6,
+                        "transparent edge pixel darkened by black halo: {pixel:?}"
+                    );
+                }
+            }
+        }
+        assert!(checked > 0, "expected semi-transparent edge pixels");
+    });
+}
+
+#[test]
+#[ignore = "requires a local WGPU adapter; verifies clipped downscale matches full separable output"]
+fn wgpu_clipped_downscale_matches_unclipped_slice() {
+    pollster::block_on(async {
+        let Some((device, queue)) = smoke_device().await else {
+            eprintln!("Skipping clipped downscale test: no adapter available");
+            return;
+        };
+        let source_size = [1600usize, 1600];
+        let full_size = [400u32, 400u32];
+        let visible_size = [400u32, 160u32];
+        let sample_offset = [0u32, 120u32];
+        let mut fixture = DownscaleSmokeFixture::new(&device, &queue, source_size);
+        let unclipped = capture_gpu_frame(
+            &device,
+            &queue,
+            &mut fixture,
+            source_size,
+            full_size,
+            WgpuUpscaleMethod::None,
+            WgpuDownscaleMethod::PyramidLanczos3,
+        );
+        let resources = &mut fixture.resources;
+        let source_key = fixture.source_key;
+        let source_bind_group = resources
+            .source_textures
+            .peek(&source_key)
+            .expect("source uploaded")
+            .bind_group
+            .clone();
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("suisuiview-clipped-downscale-test"),
+        });
+        let draw_state = resources.prepare_draw_state(
+            &device,
+            &queue,
+            1,
+            &mut encoder,
+            source_key,
+            source_bind_group,
+            source_size,
+            source_size,
+            ViewEffects::default(),
+            WgpuUpscaleMethod::None,
+            WgpuDownscaleMethod::PyramidLanczos3,
+            1.10,
+            GpuDisplayRect {
+                origin: [0, 0],
+                visible_size,
+                sample_offset,
+                full_size,
+            },
+            1.0,
+            false,
+            ResolvedDeband::Off,
+            &egui::Context::default(),
+        );
+        let clipped = render_draw_state(&device, &queue, encoder, resources, &draw_state, visible_size);
+        let row_bytes = full_size[0] as usize * 4;
+        let start = sample_offset[1] as usize * row_bytes;
+        let end = start + visible_size[1] as usize * row_bytes;
+        // Output dither is keyed on fragment coordinates (`origin`-relative), so
+        // values match within <= 1 LSB across the clipped slice.
+        for (idx, (&a, &b)) in unclipped[start..end].iter().zip(&clipped).enumerate() {
+            assert!(
+                a.abs_diff(b) <= 1,
+                "clipped downscale diverged from unclipped at byte {idx}: {a} vs {b}"
+            );
+        }
     });
 }
 

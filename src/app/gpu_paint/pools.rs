@@ -212,6 +212,14 @@ impl GpuPaintResources {
         true
     }
 
+    pub(super) fn create_transient_intermediate_texture(
+        &self,
+        device: &wgpu::Device,
+        target_size: [u32; 2],
+    ) -> Arc<GpuIntermediateTexture> {
+        self.allocate_intermediate_texture(device, 0, target_size)
+    }
+
     pub(super) fn ensure_intermediate_texture(
         &mut self,
         device: &wgpu::Device,
@@ -224,6 +232,23 @@ impl GpuPaintResources {
                 .store(self.current_pass, Ordering::Relaxed);
             return;
         }
+        let intermediate = self.allocate_intermediate_texture(device, key, target_size);
+        let byte_size = intermediate.byte_size;
+        if let Some((_old_key, old_texture)) = self.intermediate_textures.push(key, intermediate) {
+            self.intermediate_texture_bytes = self
+                .intermediate_texture_bytes
+                .saturating_sub(old_texture.byte_size);
+        }
+        self.intermediate_texture_bytes = self.intermediate_texture_bytes.saturating_add(byte_size);
+        self.prune_intermediate_textures();
+    }
+
+    fn allocate_intermediate_texture(
+        &self,
+        device: &wgpu::Device,
+        key: u64,
+        target_size: [u32; 2],
+    ) -> Arc<GpuIntermediateTexture> {
         let byte_size = texture_byte_size(target_size, 1);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("suisuiview-gpu-upscale-intermediate"),
@@ -242,28 +267,19 @@ impl GpuPaintResources {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mip_views = vec![texture.create_view(&mip_view_descriptor(0))];
         let bind_group = Arc::new(self.texture_bind_group_for(device, &view));
-        if let Some((_old_key, old_texture)) = self.intermediate_textures.push(
-            key,
-            Arc::new(GpuIntermediateTexture {
-                _allocation: super::accounting::TextureAllocation::new(byte_size),
-                _texture: texture,
-                _view: view,
-                mip_views,
-                bind_group,
-                size: [target_size[0] as usize, target_size[1] as usize],
-                content_key: key,
-                byte_size,
-                rendered: AtomicBool::new(false),
-                rendered_signature: AtomicU64::new(0),
-                last_used_pass: AtomicU64::new(self.current_pass),
-            }),
-        ) {
-            self.intermediate_texture_bytes = self
-                .intermediate_texture_bytes
-                .saturating_sub(old_texture.byte_size);
-        }
-        self.intermediate_texture_bytes = self.intermediate_texture_bytes.saturating_add(byte_size);
-        self.prune_intermediate_textures();
+        Arc::new(GpuIntermediateTexture {
+            _allocation: super::accounting::TextureAllocation::new(byte_size),
+            _texture: texture,
+            _view: view,
+            mip_views,
+            bind_group,
+            size: [target_size[0] as usize, target_size[1] as usize],
+            content_key: key,
+            byte_size,
+            rendered: AtomicBool::new(false),
+            rendered_signature: AtomicU64::new(0),
+            last_used_pass: AtomicU64::new(self.current_pass),
+        })
     }
 
     pub(super) fn ensure_mipmapped_intermediate_texture(

@@ -10,7 +10,7 @@ use crate::core::effects::ViewEffects;
 use crate::core::gpu_effect::{
     output_size_for_effects, params_for_effects, params_for_effects_with_display,
     params_for_effects_with_shader_method_and_display, params_for_hardware_mipmap_sample,
-    params_for_hardware_mipmap_sample_with_display,
+    params_for_hardware_mipmap_sample_with_display, DownscaleAxis,
 };
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use crate::core::perf_trace::{self, PerfField};
@@ -324,11 +324,15 @@ impl GpuPaintResources {
                 opacity,
             );
         }
-        if effective_downscaler.is_pyramid()
-            && !display_rect.is_clipped()
-            && needs_multi_pass_downscale(output_size, display_rect.full_size)
+        if scale_plan.direction == WgpuScaleDirection::Downscale
+            && can_use_separable_downscale(
+                device,
+                effective_downscaler,
+                output_size,
+                display_rect.full_size,
+            )
         {
-            return self.prepare_pyramid_downscale_draw_state(
+            return self.prepare_separable_downscale_draw_state(
                 device,
                 queue,
                 slot_id,
@@ -339,10 +343,8 @@ impl GpuPaintResources {
                 output_size,
                 effects,
                 effective_downscaler,
-                display_rect.origin,
-                display_rect.visible_size,
+                display_rect,
                 opacity,
-                source_is_intermediate,
             );
         }
 
@@ -539,12 +541,14 @@ impl GpuPaintResources {
                 )
                 .with_intermediate_pin(intermediate);
         }
-        if post_downscaler.is_pyramid()
-            && !display_rect.is_clipped()
-            && needs_multi_pass_downscale(sr_output_size, display_rect.full_size)
-        {
+        if can_use_separable_downscale(
+            device,
+            post_downscaler,
+            sr_output_size,
+            display_rect.full_size,
+        ) {
             return self
-                .prepare_pyramid_downscale_draw_state(
+                .prepare_separable_downscale_draw_state(
                     device,
                     queue,
                     slot_id,
@@ -555,11 +559,8 @@ impl GpuPaintResources {
                     sr_output_size,
                     effects,
                     post_downscaler,
-                    display_rect.origin,
-                    display_rect.visible_size,
+                    display_rect,
                     opacity,
-                    // The SR output is a pooled intermediate.
-                    true,
                 )
                 .with_intermediate_pin(intermediate);
         }
@@ -589,7 +590,7 @@ impl GpuPaintResources {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn prepare_pyramid_downscale_draw_state(
+    fn prepare_separable_downscale_draw_state(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -601,187 +602,252 @@ impl GpuPaintResources {
         output_size: [usize; 2],
         effects: ViewEffects,
         downscaler: WgpuDownscaleMethod,
-        origin: [u32; 2],
-        target_size: [u32; 2],
+        display_rect: GpuDisplayRect,
         opacity: f32,
-        // Whether the incoming `source_bind_group` is itself a pooled intermediate
-        // (debanded source or realtime-SR output). Only consulted when no downscale
-        // stage runs and the source is presented directly; if any stage renders,
-        // the final composite samples an fp16 pyramid intermediate and always
-        // dithers.
-        source_is_intermediate: bool,
     ) -> GpuDrawState {
-        let mut pins = Vec::new();
-        let mut current_bind_group = source_bind_group.clone();
-        let mut current_size = output_size;
-        let mut first_stage = true;
-        let mut stage_index = 0u32;
-
-        while needs_multi_pass_downscale(current_size, target_size) {
-            let stage_size = next_pyramid_stage_size(current_size, target_size);
-            if stage_size == current_size.map(|dimension| dimension as u32) {
-                break;
-            }
-            let stage_filter = downscaler.pyramid_stage_filter();
-            let intermediate = self.render_downscale_stage(
-                device,
-                encoder,
-                content_key,
-                source_size,
-                output_size,
-                effects,
-                downscaler,
-                stage_filter,
-                &current_bind_group,
-                current_size,
-                stage_size,
-                stage_index,
-                first_stage,
-            );
-            current_bind_group = intermediate.bind_group.clone();
-            current_size = intermediate.size;
-            pins.push(intermediate);
-            first_stage = false;
-            stage_index = stage_index.saturating_add(1);
-        }
-
-        let final_size = target_size.map(|dimension| dimension.max(1) as usize);
-        if current_size != final_size {
-            let intermediate = self.render_downscale_stage(
-                device,
-                encoder,
-                content_key,
-                source_size,
-                output_size,
-                effects,
-                downscaler,
-                downscaler.base_filter(),
-                &current_bind_group,
-                current_size,
-                target_size.map(|dimension| dimension.max(1)),
-                stage_index,
-                first_stage,
-            );
-            current_bind_group = intermediate.bind_group.clone();
-            current_size = intermediate.size;
-            pins.push(intermediate);
-        }
-
-        if pins.is_empty() {
-            let params = params_for_effects(
-                source_size,
-                output_size,
-                effects,
-                WgpuUpscaleMethod::None,
-                downscaler.base_filter(),
-                origin,
-                target_size,
-                opacity,
-            );
-            // No stage ran: the composite samples the incoming source directly, so
-            // dither only if that source is already an fp16 intermediate.
-            let params = if source_is_intermediate {
-                self.final_composite_params(params)
-            } else {
-                params
-            };
-            let (params_buffer, params_bind_group) =
-                self.recycle_params_pair(device, queue, slot_id, params);
-            return GpuDrawState::new(
-                source_bind_group,
-                params_buffer,
-                params_bind_group,
-                Vec::new(),
-            );
-        }
-
-        let params = params_for_effects(
-            current_size,
-            current_size,
-            ViewEffects::default(),
-            WgpuUpscaleMethod::None,
-            WgpuDownscaleMethod::Bilinear,
-            origin,
-            target_size,
-            opacity,
-        );
-        // Final composite samples the last fp16 pyramid intermediate -> dither on.
-        let (params_buffer, params_bind_group) =
-            self.recycle_params_pair(device, queue, slot_id, self.final_composite_params(params));
-        GpuDrawState::new(current_bind_group, params_buffer, params_bind_group, pins)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_downscale_stage(
-        &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        content_key: u64,
-        source_size: [usize; 2],
-        output_size: [usize; 2],
-        effects: ViewEffects,
-        downscaler: WgpuDownscaleMethod,
-        stage_filter: WgpuDownscaleMethod,
-        current_bind_group: &wgpu::BindGroup,
-        current_size: [usize; 2],
-        stage_size: [u32; 2],
-        stage_index: u32,
-        first_stage: bool,
-    ) -> Arc<GpuIntermediateTexture> {
-        let stage_size = stage_size.map(|dimension| dimension.max(1));
-        let stage_key = downscale_intermediate_texture_key(
-            "pyramid",
+        let final_size = display_rect.full_size.map(|dimension| dimension.max(1));
+        let final_key = downscale_intermediate_texture_key(
+            "downscale_final",
             content_key,
             downscaler,
             effects,
             self.request_linear_downscale,
-            [stage_size[0], stage_size[1]],
-            current_size,
-            stage_index,
+            final_size,
+            output_size,
+            0,
         );
-        self.ensure_intermediate_texture(device, stage_key, stage_size);
-        let intermediate = self
-            .intermediate_textures
-            .peek(&stage_key)
-            .expect("pyramid stage texture should be cached before rendering")
-            .clone();
-        // Skip re-recording this pyramid stage when its key'd intermediate is already filled; the
-        // key covers content, downscaler, effects, and every stage size/index, so the cached pixels
-        // are exact.
-        if intermediate.rendered.load(Ordering::Relaxed) {
-            return intermediate;
+        // Warm cache hit: reuse the cached full-target fp16 downscale output
+        // directly (covering both unclipped redraws and clipped scroll/pan
+        // frames) without re-allocating or pinning transient axis/coarse buffers.
+        if let Some(cached) = self.intermediate_textures.get(&final_key) {
+            if cached.rendered.load(Ordering::Relaxed) {
+                cached
+                    .last_used_pass
+                    .store(self.current_pass, Ordering::Relaxed);
+                let final_intermediate = cached.clone();
+                return self.finish_cached_downscale_composite(
+                    device,
+                    queue,
+                    slot_id,
+                    final_intermediate,
+                    display_rect,
+                    opacity,
+                    Vec::new(),
+                );
+            }
         }
-        let params = if first_stage {
-            params_for_effects(
+
+        let mut transient_pins = Vec::new();
+        let mut current_bind_group = source_bind_group;
+        let mut current_size = output_size;
+        let mut first_stage = true;
+
+        // Pre-halve only ratios above 4x using a non-ringing stage filter
+        // (Hamming / Box) so the final separable pass stays within the exact
+        // 16px-radius 1D support without stacking negative-lobe ringing.
+        while downscaler.is_pyramid() && needs_multi_pass_downscale(current_size, final_size) {
+            let stage_size = next_pyramid_stage_size(current_size, final_size);
+            if stage_size == current_size.map(|dimension| dimension as u32) {
+                break;
+            }
+            let stage_filter = downscaler.pyramid_stage_filter();
+            let stage_intermediate = self.create_transient_intermediate_texture(device, stage_size);
+            if let Some(axis_pin) = self.render_separable_downscale_step(
+                device,
+                encoder,
                 source_size,
                 output_size,
                 effects,
-                WgpuUpscaleMethod::None,
                 stage_filter,
-                [0, 0],
-                stage_size,
-                1.0,
-            )
-        } else {
-            params_for_effects(
+                &current_bind_group,
                 current_size,
+                &stage_intermediate,
+                first_stage,
+            ) {
+                transient_pins.push(axis_pin);
+            }
+            current_bind_group = stage_intermediate.bind_group.clone();
+            current_size = stage_intermediate.size;
+            transient_pins.push(stage_intermediate);
+            first_stage = false;
+        }
+
+        self.ensure_intermediate_texture(device, final_key, final_size);
+        let final_intermediate = self
+            .intermediate_textures
+            .peek(&final_key)
+            .expect("downscale final intermediate texture should be cached before rendering")
+            .clone();
+        if !final_intermediate.rendered.load(Ordering::Relaxed) {
+            if let Some(axis_pin) = self.render_separable_downscale_step(
+                device,
+                encoder,
+                source_size,
+                output_size,
+                effects,
+                downscaler.base_filter(),
+                &current_bind_group,
                 current_size,
-                ViewEffects::default(),
-                WgpuUpscaleMethod::None,
-                stage_filter,
-                [0, 0],
-                stage_size,
-                1.0,
-            )
-        };
-        let params_bind_group = self.params_bind_group_for(device, params);
-        let stage_view = intermediate
+                &final_intermediate,
+                first_stage,
+            ) {
+                transient_pins.push(axis_pin);
+            }
+            final_intermediate.rendered.store(true, Ordering::Relaxed);
+        }
+
+        self.finish_cached_downscale_composite(
+            device,
+            queue,
+            slot_id,
+            final_intermediate,
+            display_rect,
+            opacity,
+            transient_pins,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_cached_downscale_composite(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        slot_id: u64,
+        final_intermediate: Arc<GpuIntermediateTexture>,
+        display_rect: GpuDisplayRect,
+        opacity: f32,
+        mut pins: Vec<Arc<GpuIntermediateTexture>>,
+    ) -> GpuDrawState {
+        let params = params_for_effects_with_display(
+            final_intermediate.size,
+            final_intermediate.size,
+            ViewEffects::default(),
+            WgpuUpscaleMethod::None,
+            WgpuDownscaleMethod::Bilinear,
+            display_rect.origin,
+            display_rect.visible_size,
+            display_rect.sample_offset,
+            display_rect.full_size,
+            opacity,
+        );
+        let bind_group = final_intermediate.bind_group.clone();
+        pins.push(final_intermediate);
+        // Final composite samples the fp16 downscale intermediate -> dither on.
+        let (params_buffer, params_bind_group) =
+            self.recycle_params_pair(device, queue, slot_id, self.final_composite_params(params));
+        GpuDrawState::new(bind_group, params_buffer, params_bind_group, pins)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_separable_downscale_step(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source_size: [usize; 2],
+        output_size: [usize; 2],
+        effects: ViewEffects,
+        stage_filter: WgpuDownscaleMethod,
+        current_bind_group: &wgpu::BindGroup,
+        current_size: [usize; 2],
+        target_intermediate: &GpuIntermediateTexture,
+        first_stage: bool,
+    ) -> Option<Arc<GpuIntermediateTexture>> {
+        let target_size = target_intermediate.size.map(|dimension| dimension as u32);
+        let target_view = target_intermediate
             .mip_views
             .first()
-            .expect("pyramid stage textures should expose a renderable mip 0 view");
-        self.render_fullscreen(encoder, stage_view, current_bind_group, &params_bind_group);
-        intermediate.rendered.store(true, Ordering::Relaxed);
-        intermediate
+            .expect("downscale intermediate textures should expose a renderable mip 0 view");
+        let shrink_x = target_intermediate.size[0] < current_size[0];
+        let shrink_y = target_intermediate.size[1] < current_size[1];
+        let (pass1_source, pass1_output, pass1_effects) = if first_stage {
+            (source_size, output_size, effects)
+        } else {
+            (current_size, current_size, ViewEffects::default())
+        };
+
+        if stage_filter.shader_method_id() >= 3 && shrink_x && shrink_y {
+            let h_first_pixels = (target_size[0] as u64).saturating_mul(current_size[1] as u64);
+            let v_first_pixels = (current_size[0] as u64).saturating_mul(target_size[1] as u64);
+            let (first_axis, second_axis, axis_size) = if h_first_pixels <= v_first_pixels {
+                (
+                    DownscaleAxis::Horizontal,
+                    DownscaleAxis::Vertical,
+                    [target_size[0], current_size[1].max(1) as u32],
+                )
+            } else {
+                (
+                    DownscaleAxis::Vertical,
+                    DownscaleAxis::Horizontal,
+                    [current_size[0].max(1) as u32, target_size[1]],
+                )
+            };
+            if super::pools::fits_u32_texture_limit(device, axis_size)
+                && super::pools::texture_byte_size(axis_size, 1) <= DOWNSCALE_AXIS_MAX_BYTES
+            {
+                let axis_intermediate =
+                    self.create_transient_intermediate_texture(device, axis_size);
+                let pass1_params = params_for_effects(
+                    pass1_source,
+                    pass1_output,
+                    pass1_effects,
+                    WgpuUpscaleMethod::None,
+                    stage_filter,
+                    [0, 0],
+                    axis_size,
+                    1.0,
+                )
+                .with_downscale_axis(first_axis);
+                let pass1_params_bg = self.params_bind_group_for(device, pass1_params);
+                self.render_fullscreen(
+                    encoder,
+                    &axis_intermediate.mip_views[0],
+                    current_bind_group,
+                    &pass1_params_bg,
+                );
+
+                let pass2_params = params_for_effects(
+                    axis_intermediate.size,
+                    axis_intermediate.size,
+                    ViewEffects::default(),
+                    WgpuUpscaleMethod::None,
+                    stage_filter,
+                    [0, 0],
+                    target_size,
+                    1.0,
+                )
+                .with_downscale_axis(second_axis);
+                let pass2_params_bg = self.params_bind_group_for(device, pass2_params);
+                self.render_fullscreen(
+                    encoder,
+                    target_view,
+                    &axis_intermediate.bind_group,
+                    &pass2_params_bg,
+                );
+                return Some(axis_intermediate);
+            }
+        }
+
+        let single_axis = if stage_filter.shader_method_id() >= 3 && shrink_x && !shrink_y {
+            DownscaleAxis::Horizontal
+        } else if stage_filter.shader_method_id() >= 3 && !shrink_x && shrink_y {
+            DownscaleAxis::Vertical
+        } else {
+            DownscaleAxis::Both
+        };
+        let params = params_for_effects(
+            pass1_source,
+            pass1_output,
+            pass1_effects,
+            WgpuUpscaleMethod::None,
+            stage_filter,
+            [0, 0],
+            target_size,
+            1.0,
+        )
+        .with_downscale_axis(single_axis);
+        let params_bind_group = self.params_bind_group_for(device, params);
+        self.render_fullscreen(encoder, target_view, current_bind_group, &params_bind_group);
+        None
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1095,8 +1161,38 @@ fn record_wgpu_upscale_method_render(
 ) {
 }
 
+/// Upper bound on fp16 intermediate bytes for caching a full-page quality
+/// downscale output (matches `EASU_FULL_CACHE_MAX_BYTES`: covers 4K+ displays
+/// and clipped webtoon strips while bounding VRAM).
+pub(super) const DOWNSCALE_FULL_CACHE_MAX_BYTES: usize = 96 * 1024 * 1024;
+/// Upper bound on the transient 1D separable axis scratch texture.
+const DOWNSCALE_AXIS_MAX_BYTES: usize = 96 * 1024 * 1024;
+/// Ratios above 4x run coarse non-ringing pre-halving so the final separable
+/// 1D pass stays strictly within the shader's 16px exact support cap (Lanczos3
+/// support 3.0 * 4.0 = 12.0 <= 16.0).
+const COARSE_PYRAMID_MAX_DIRECT_RATIO: f32 = 4.0;
+
+pub(super) fn can_use_separable_downscale(
+    device: &wgpu::Device,
+    downscaler: WgpuDownscaleMethod,
+    source_size: [usize; 2],
+    full_target_size: [u32; 2],
+) -> bool {
+    let target = full_target_size.map(|dimension| dimension.max(1));
+    let shrinks = (target[0] as usize) <= source_size[0]
+        && (target[1] as usize) <= source_size[1]
+        && ((target[0] as usize) < source_size[0] || (target[1] as usize) < source_size[1]);
+    let supported_method = downscaler.shader_method_id() >= 3
+        || (downscaler.is_pyramid() && needs_multi_pass_downscale(source_size, target));
+    shrinks
+        && supported_method
+        && !downscaler.is_hardware_mipmap()
+        && super::pools::fits_u32_texture_limit(device, target)
+        && super::pools::texture_byte_size(target, 1) <= DOWNSCALE_FULL_CACHE_MAX_BYTES
+}
+
 pub(super) fn needs_multi_pass_downscale(source_size: [usize; 2], target_size: [u32; 2]) -> bool {
-    downscale_ratio(source_size, target_size) > 2.0
+    downscale_ratio(source_size, target_size) > COARSE_PYRAMID_MAX_DIRECT_RATIO
 }
 
 fn downscale_ratio(source_size: [usize; 2], target_size: [u32; 2]) -> f32 {
@@ -1120,12 +1216,12 @@ pub(super) fn next_pyramid_stage_size(current_size: [usize; 2], target_size: [u3
 fn next_pyramid_stage_dimension(current: usize, target: u32) -> u32 {
     let current = current.max(1);
     let target = target.max(1) as usize;
-    if target >= current {
-        current as u32
-    } else if current > target.saturating_mul(2) {
+    // Only pre-halve axes that actually exceed the 4x separable direct limit,
+    // leaving non-oversized axes untouched for the final quality pass.
+    if current > target.saturating_mul(4) {
         current.div_ceil(2).max(target) as u32
     } else {
-        target as u32
+        current as u32
     }
 }
 

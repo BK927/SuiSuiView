@@ -84,9 +84,24 @@ fn resize_luma_via_rgba(
         rgba.extend_from_slice(&[gray, gray, gray, 255]);
     }
     let rgba = RgbaImage::from_raw(image.width(), image.height(), rgba)?;
-    let resized = resize_rgba_fast(&rgba, width, height, resize_filter)?;
-    let gray: Vec<u8> = resized.as_raw().as_chunks::<4>().0.iter().map(|px| px[0]).collect();
+    let resized = resize_rgba_fast_with_alpha(&rgba, width, height, resize_filter, false)?;
+    let gray: Vec<u8> = resized
+        .as_raw()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|px| px[0])
+        .collect();
     GrayImage::from_raw(width, height, gray)
+}
+
+fn rgba_has_transparency(image: &RgbaImage) -> bool {
+    image
+        .as_raw()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[3] != 255)
 }
 
 fn resize_rgba_fast(
@@ -94,6 +109,22 @@ fn resize_rgba_fast(
     width: u32,
     height: u32,
     resize_filter: CpuScaleFilter,
+) -> Option<RgbaImage> {
+    resize_rgba_fast_with_alpha(
+        image,
+        width,
+        height,
+        resize_filter,
+        rgba_has_transparency(image),
+    )
+}
+
+fn resize_rgba_fast_with_alpha(
+    image: &RgbaImage,
+    width: u32,
+    height: u32,
+    resize_filter: CpuScaleFilter,
+    use_alpha: bool,
 ) -> Option<RgbaImage> {
     let source = FastImageRef::new(
         image.width(),
@@ -105,8 +136,10 @@ fn resize_rgba_fast(
     let mut destination = FastImage::new(width, height, FastPixelType::U8x4);
     let options = FastResizeOptions::new()
         .resize_alg(fast_resize_alg(resize_filter))
-        // Match image::imageops behavior by resizing RGBA channels directly.
-        .use_alpha(false);
+        // Premultiply RGB by alpha only when transparent pixels exist so
+        // transparent PNG/WebP/GIF edges avoid dark halos while opaque pages
+        // stay zero-overhead and bit-identical.
+        .use_alpha(use_alpha);
 
     FastResizer::new()
         .resize(&source, &mut destination, Some(&options))
@@ -290,6 +323,42 @@ mod tests {
                     luma_resized.as_raw(),
                     expected_red.as_slice(),
                     "filter {filter:?} to {dst_w}x{dst_h}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn transparent_edge_downscale_avoids_dark_halo() {
+        // Left half opaque white, right half transparent black: straight-alpha
+        // convolution darkens semi-transparent boundary pixels toward gray,
+        // whereas alpha-weighted premultiplied downscaling keeps white RGB.
+        let mut image = RgbaImage::new(64, 16);
+        for (x, _y, pixel) in image.enumerate_pixels_mut() {
+            *pixel = if x < 31 {
+                Rgba([255, 255, 255, 255])
+            } else {
+                Rgba([0, 0, 0, 0])
+            };
+        }
+        for filter in [
+            CpuScaleFilter::CatmullRom,
+            CpuScaleFilter::Mitchell,
+            CpuScaleFilter::Lanczos3,
+        ] {
+            let resized = resize_rgba_fast(&image, 32, 8, filter).unwrap();
+            let boundary_pixels: Vec<_> = resized
+                .pixels()
+                .filter(|px| px[3] > 16 && px[3] < 240)
+                .collect();
+            assert!(
+                !boundary_pixels.is_empty(),
+                "{filter:?} should produce a semi-transparent boundary pixel"
+            );
+            for px in boundary_pixels {
+                assert!(
+                    px[0] >= 245 && px[1] >= 245 && px[2] >= 245,
+                    "{filter:?} bled transparent black into edge pixel: {px:?}"
                 );
             }
         }

@@ -74,6 +74,15 @@ pub fn set_linear_downscale_test_override(value: Option<bool>) {
     LINEAR_DOWNSCALE_TEST_OVERRIDE.store(encoded, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Restricts a WGSL downscale draw to one separable axis (`EffectParams.upscale[3]`
+/// bits 2 and 3). `Both` runs the 2D fallback used by direct single-pass callers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownscaleAxis {
+    Both,
+    Horizontal,
+    Vertical,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct EffectParams {
@@ -81,8 +90,8 @@ pub struct EffectParams {
     transform_filter: [u32; 4],
     color_origin: [u32; 4],
     // `upscale`: x = shader upscale method, y = downscale method, z = hardware-mipmap
-    // flag, w = output-dither flag (V12; see `with_dither`). `w` was a free pad slot,
-    // so enabling dither adds no uniform-layout churn.
+    // flag, w = bitfield (bit 0: V12 output dither, bit 1: V13 linear-light downscale,
+    // bit 2: separable 1D horizontal downscale, bit 3: separable 1D vertical downscale).
     upscale: [u32; 4],
     opacity: [f32; 4],
     display: [f32; 4],
@@ -143,10 +152,21 @@ impl EffectParams {
 
     /// Turn on the V13 linear-light downscale flag (`gpu_effect.wgsl` reads
     /// `params.upscale.w` bit 1). Set only on params whose draw actually runs a
-    /// downscale weighted-sum leg. Packs alongside `with_dither` (bit 0); the two
-    /// never coincide in practice, but both OR in so neither clobbers the other.
+    /// downscale weighted-sum leg. Packs alongside `with_dither` (bit 0) and
+    /// `with_downscale_axis` (bits 2-3); all OR/mask independently.
     pub fn with_linear_downscale(mut self) -> Self {
         self.upscale[3] |= 2;
+        self
+    }
+
+    /// Select a separable 1D downscale axis (bits 2 and 3 of `params.upscale.w`).
+    pub fn with_downscale_axis(mut self, axis: DownscaleAxis) -> Self {
+        self.upscale[3] &= !(4 | 8);
+        match axis {
+            DownscaleAxis::Both => {}
+            DownscaleAxis::Horizontal => self.upscale[3] |= 4,
+            DownscaleAxis::Vertical => self.upscale[3] |= 8,
+        }
         self
     }
 }
@@ -884,5 +904,30 @@ mod tests {
         // Endpoints are exact fixed points.
         assert_eq!(srgb_to_linear(0.0), 0.0);
         assert!((linear_to_srgb(1.0) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn downscale_axis_flags_pack_without_clobbering_dither_or_linear_bits() {
+        let base = super::params_for_effects(
+            [200, 200],
+            [200, 200],
+            ViewEffects::default(),
+            suisuiview_state::state::WgpuUpscaleMethod::None,
+            suisuiview_state::state::WgpuDownscaleMethod::Lanczos3,
+            [0, 0],
+            [100, 200],
+            1.0,
+        )
+        .with_dither()
+        .with_request_linear(true);
+        let horiz = base.with_downscale_axis(super::DownscaleAxis::Horizontal);
+        assert_eq!(horiz.upscale[3], 1 | 2 | 4);
+        let vert = horiz.with_downscale_axis(super::DownscaleAxis::Vertical);
+        assert_eq!(vert.upscale[3], 1 | 2 | 8);
+        let both = vert.with_downscale_axis(super::DownscaleAxis::Both);
+        assert_eq!(both.upscale[3], 1 | 2);
+        // Updating linear flag must preserve separable axis bits.
+        let horiz_gamma = horiz.with_request_linear(false);
+        assert_eq!(horiz_gamma.upscale[3], 1 | 4);
     }
 }

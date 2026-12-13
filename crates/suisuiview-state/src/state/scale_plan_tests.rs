@@ -74,11 +74,10 @@ fn wgpu_scale_plan_uses_bilinear_for_mixed_axis_resize() {
 
 #[test]
 fn wgpu_scale_plan_treats_near_one_residual_shrink_as_native() {
-    // ~0.95 residual (e.g. 256px-quantized 1536 source drawn to a 1460 rect) stays
-    // on the egui sampler instead of taking the WGSL downscale pass.
+    // Tiny <=1.5% residual (e.g. 1000 -> 990) stays on the lightweight sampler.
     let near_native = WgpuScalePlan::resolve(
-        [1536, 1536],
-        [1460, 1460],
+        [1000, 1000],
+        [990, 990],
         WgpuUpscaleMethod::None,
         WgpuDownscaleMethod::PyramidLanczos3,
         DEFAULT_MIN_SCALE,
@@ -89,24 +88,10 @@ fn wgpu_scale_plan_treats_near_one_residual_shrink_as_native() {
         WgpuDownscaleMethod::Bilinear
     );
 
-    // A real ~0.85 shrink still earns the requested WGSL downscaler.
-    let true_downscale = WgpuScalePlan::resolve(
-        [1536, 1536],
-        [1306, 1306],
-        WgpuUpscaleMethod::None,
-        WgpuDownscaleMethod::PyramidLanczos3,
-        DEFAULT_MIN_SCALE,
-    );
-    assert_eq!(true_downscale.direction, WgpuScaleDirection::Downscale);
-    assert_eq!(
-        true_downscale.effective_downscale_method,
-        WgpuDownscaleMethod::PyramidLanczos3
-    );
-
-    // The 0.90 boundary is inclusive (>= threshold => Native).
+    // The 0.985 boundary is inclusive (>= threshold => Native).
     let boundary = WgpuScalePlan::resolve(
         [1000, 1000],
-        [900, 900],
+        [985, 985],
         WgpuUpscaleMethod::None,
         WgpuDownscaleMethod::PyramidLanczos3,
         DEFAULT_MIN_SCALE,
@@ -116,6 +101,24 @@ fn wgpu_scale_plan_treats_near_one_residual_shrink_as_native() {
         boundary.effective_downscale_method,
         WgpuDownscaleMethod::Bilinear
     );
+
+    // A ~0.95 shrink (e.g. 256px-quantized 1536 source drawn to a 1460 rect) and
+    // a 0.90 shrink both earn the requested WGSL quality downscaler instead of
+    // silently softening through bilinear.
+    for (src, dst) in [([1536, 1536], [1460, 1460]), ([1000, 1000], [900, 900])] {
+        let downscale = WgpuScalePlan::resolve(
+            src,
+            dst,
+            WgpuUpscaleMethod::None,
+            WgpuDownscaleMethod::PyramidLanczos3,
+            DEFAULT_MIN_SCALE,
+        );
+        assert_eq!(downscale.direction, WgpuScaleDirection::Downscale);
+        assert_eq!(
+            downscale.effective_downscale_method,
+            WgpuDownscaleMethod::PyramidLanczos3
+        );
+    }
 
     // Upscale / mixed directions are untouched by the near-native downscale gate.
     assert_eq!(
@@ -203,6 +206,14 @@ fn wgpu_downscale_method_resolves_only_when_page_is_shrunk() {
     assert_eq!(
         WgpuDownscaleMethod::PyramidBoxTent.pyramid_stage_filter(),
         WgpuDownscaleMethod::Box
+    );
+    assert_eq!(
+        WgpuDownscaleMethod::PyramidLanczos3.pyramid_stage_filter(),
+        WgpuDownscaleMethod::Hamming
+    );
+    assert_eq!(
+        WgpuDownscaleMethod::PyramidMitchell.pyramid_stage_filter(),
+        WgpuDownscaleMethod::Hamming
     );
     assert!(WgpuDownscaleMethod::HardwareMipmapLinear.is_hardware_mipmap());
 }

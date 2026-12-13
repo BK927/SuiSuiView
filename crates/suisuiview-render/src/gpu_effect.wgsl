@@ -85,6 +85,10 @@ fn linear_downscale_active() -> bool {
     return (params.upscale.w & 2u) != 0u;
 }
 
+fn downscale_axis_flags() -> u32 {
+    return params.upscale.w & 12u;
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOut {
     var positions = array<vec2<f32>, 3>(
@@ -567,58 +571,201 @@ fn downscale_filter_weight(method: u32, x: f32) -> f32 {
     return max(1.0 - ax, 0.0);
 }
 
+fn finalize_downscale_accum(
+    color_rgb: vec3<f32>,
+    color_a: f32,
+    total: f32,
+    linear: bool,
+) -> vec4<f32> {
+    let inv_total = 1.0 / total;
+    let alpha = clamp(color_a * inv_total, 0.0, 1.0);
+    if alpha <= 0.0001 {
+        return vec4<f32>(0.0);
+    }
+    var rgb = clamp((color_rgb * inv_total) / alpha, vec3<f32>(0.0), vec3<f32>(1.0));
+    if linear {
+        rgb = linear_to_srgb(rgb);
+    }
+    return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
+}
+
+fn downscale_bilinear_sample(coord: vec2<f32>) -> vec4<f32> {
+    let max_x = params.source_output.z - 1u;
+    let max_y = params.source_output.w - 1u;
+    let x = clamp(coord.x, 0.0, f32(max_x));
+    let y = clamp(coord.y, 0.0, f32(max_y));
+    let x0 = u32(floor(x));
+    let y0 = u32(floor(y));
+    let x1 = min(x0 + 1u, max_x);
+    let y1 = min(y0 + 1u, max_y);
+    let tx = x - f32(x0);
+    let ty = y - f32(y0);
+    let linear = linear_downscale_active();
+
+    let w00 = (1.0 - tx) * (1.0 - ty);
+    let w10 = tx * (1.0 - ty);
+    let w01 = (1.0 - tx) * ty;
+    let w11 = tx * ty;
+
+    var p00 = effect_pixel(x0, y0);
+    var p10 = effect_pixel(x1, y0);
+    var p01 = effect_pixel(x0, y1);
+    var p11 = effect_pixel(x1, y1);
+    if linear {
+        p00 = vec4<f32>(srgb_to_linear(p00.rgb), p00.a);
+        p10 = vec4<f32>(srgb_to_linear(p10.rgb), p10.a);
+        p01 = vec4<f32>(srgb_to_linear(p01.rgb), p01.a);
+        p11 = vec4<f32>(srgb_to_linear(p11.rgb), p11.a);
+    }
+    let rgb_premul =
+        p00.rgb * (p00.a * w00) +
+        p10.rgb * (p10.a * w10) +
+        p01.rgb * (p01.a * w01) +
+        p11.rgb * (p11.a * w11);
+    let alpha = p00.a * w00 + p10.a * w10 + p01.a * w01 + p11.a * w11;
+    return finalize_downscale_accum(rgb_premul, alpha, 1.0, linear);
+}
+
+fn downscale_effect_sample_1d_x(coord: vec2<f32>, method: u32) -> vec4<f32> {
+    let scale_x = max(f32(params.source_output.z) / max(params.display.z, 1.0), 1.0);
+    let support = downscale_filter_support(method);
+    // Keep full filter support up to 16 source px per side (33 taps max), which
+    // covers Lanczos3 exactly through 5.33x, Mitchell through 8x, Hamming through 16x.
+    let radius_x = min(support * scale_x, 16.0);
+    let weight_scale_x = radius_x / max(support, 0.5);
+    let start_x = i32(ceil(coord.x - radius_x));
+    let end_x = i32(floor(coord.x + radius_x));
+    let row_y = i32(round(coord.y));
+    let linear = linear_downscale_active();
+
+    var color_rgb = vec3<f32>(0.0);
+    var color_a = 0.0;
+    var total = 0.0;
+    for (var xx = start_x; xx <= end_x; xx = xx + 1) {
+        let dx = f32(xx) - coord.x;
+        let weight = downscale_filter_weight(method, dx / weight_scale_x);
+        if weight != 0.0 {
+            let tap = effect_pixel_clamped(xx, row_y);
+            var rgb = tap.rgb;
+            if linear {
+                rgb = srgb_to_linear(rgb);
+            }
+            // Premultiply RGB by alpha so transparent pixels do not bleed dark halos.
+            color_rgb = color_rgb + rgb * (tap.a * weight);
+            color_a = color_a + tap.a * weight;
+            total = total + weight;
+        }
+    }
+    if total <= 0.0001 {
+        return clamp(
+            effect_pixel_clamped(i32(round(coord.x)), row_y),
+            vec4<f32>(0.0),
+            vec4<f32>(1.0),
+        );
+    }
+    return finalize_downscale_accum(color_rgb, color_a, total, linear);
+}
+
+fn downscale_effect_sample_1d_y(coord: vec2<f32>, method: u32) -> vec4<f32> {
+    let scale_y = max(f32(params.source_output.w) / max(params.display.w, 1.0), 1.0);
+    let support = downscale_filter_support(method);
+    let radius_y = min(support * scale_y, 16.0);
+    let weight_scale_y = radius_y / max(support, 0.5);
+    let start_y = i32(ceil(coord.y - radius_y));
+    let end_y = i32(floor(coord.y + radius_y));
+    let col_x = i32(round(coord.x));
+    let linear = linear_downscale_active();
+
+    var color_rgb = vec3<f32>(0.0);
+    var color_a = 0.0;
+    var total = 0.0;
+    for (var yy = start_y; yy <= end_y; yy = yy + 1) {
+        let dy = f32(yy) - coord.y;
+        let weight = downscale_filter_weight(method, dy / weight_scale_y);
+        if weight != 0.0 {
+            let tap = effect_pixel_clamped(col_x, yy);
+            var rgb = tap.rgb;
+            if linear {
+                rgb = srgb_to_linear(rgb);
+            }
+            color_rgb = color_rgb + rgb * (tap.a * weight);
+            color_a = color_a + tap.a * weight;
+            total = total + weight;
+        }
+    }
+    if total <= 0.0001 {
+        return clamp(
+            effect_pixel_clamped(col_x, i32(round(coord.y))),
+            vec4<f32>(0.0),
+            vec4<f32>(1.0),
+        );
+    }
+    return finalize_downscale_accum(color_rgb, color_a, total, linear);
+}
+
 fn downscale_effect_sample(coord: vec2<f32>, method: u32) -> vec4<f32> {
     if method == 1u {
         return effect_pixel_clamped(i32(round(coord.x)), i32(round(coord.y)));
     }
     if method == 2u {
-        return sample_effect(coord.x, coord.y);
+        return downscale_bilinear_sample(coord);
+    }
+    let axis = downscale_axis_flags();
+    if axis == 4u {
+        return downscale_effect_sample_1d_x(coord, method);
+    }
+    if axis == 8u {
+        return downscale_effect_sample_1d_y(coord, method);
     }
 
-    // Derive the kernel scale from the FULL target the draw maps onto, not the
-    // clipped visible slice in `opacity.yz`. A page hanging off the window edge
-    // otherwise reports a larger shrink than it performs, widens the kernel
-    // radius, and comes out softer along the clipped axis than the same page
-    // fully on screen. `display.zw` is the full target size for every caller, so
-    // unclipped and pyramid-stage draws are unchanged.
+    // 2D fallback (used only by direct single-pass callers or oversized intermediates):
+    // derive kernel scale from the FULL target `display.zw`, keep symmetric ceil/floor
+    // tap bounds, preserve full filter lobe shape when capped, and premultiply alpha.
     let scale_x = max(f32(params.source_output.z) / max(params.display.z, 1.0), 1.0);
     let scale_y = max(f32(params.source_output.w) / max(params.display.w, 1.0), 1.0);
     let support = downscale_filter_support(method);
-    let radius_x = min(support * scale_x, 3.0);
-    let radius_y = min(support * scale_y, 3.0);
-    let weight_scale_x = min(scale_x, 3.0);
-    let weight_scale_y = min(scale_y, 3.0);
-    let base = vec2<i32>(floor(coord));
+    let radius_x = min(support * scale_x, 4.0);
+    let radius_y = min(support * scale_y, 4.0);
+    let weight_scale_x = radius_x / max(support, 0.5);
+    let weight_scale_y = radius_y / max(support, 0.5);
+    let start_x = i32(ceil(coord.x - radius_x));
+    let end_x = i32(floor(coord.x + radius_x));
+    let start_y = i32(ceil(coord.y - radius_y));
+    let end_y = i32(floor(coord.y + radius_y));
     let linear = linear_downscale_active();
 
-    var color = vec4<f32>(0.0);
+    var color_rgb = vec3<f32>(0.0);
+    var color_a = 0.0;
     var total = 0.0;
-    for (var yy = -3; yy <= 3; yy = yy + 1) {
-        let dy = f32(base.y + yy) - coord.y;
-        if abs(dy) <= radius_y {
-            let wy = downscale_filter_weight(method, dy / weight_scale_y);
-            for (var xx = -3; xx <= 3; xx = xx + 1) {
-                let dx = f32(base.x + xx) - coord.x;
-                if abs(dx) <= radius_x {
-                    let wx = downscale_filter_weight(method, dx / weight_scale_x);
-                    let weight = wx * wy;
-                    // Per-tap sRGB->linear so the weighted sum is physically
-                    // correct; alpha stays in its native (linear) encoding.
-                    var tap = effect_pixel_clamped(base.x + xx, base.y + yy);
+    for (var yy = start_y; yy <= end_y; yy = yy + 1) {
+        let dy = f32(yy) - coord.y;
+        let wy = downscale_filter_weight(method, dy / weight_scale_y);
+        if wy != 0.0 {
+            for (var xx = start_x; xx <= end_x; xx = xx + 1) {
+                let dx = f32(xx) - coord.x;
+                let wx = downscale_filter_weight(method, dx / weight_scale_x);
+                let weight = wx * wy;
+                if weight != 0.0 {
+                    let tap = effect_pixel_clamped(xx, yy);
+                    var rgb = tap.rgb;
                     if linear {
-                        tap = vec4<f32>(srgb_to_linear(tap.rgb), tap.a);
+                        rgb = srgb_to_linear(rgb);
                     }
-                    color = color + tap * weight;
+                    color_rgb = color_rgb + rgb * (tap.a * weight);
+                    color_a = color_a + tap.a * weight;
                     total = total + weight;
                 }
             }
         }
     }
-    var result = color / max(total, 0.0001);
-    if linear {
-        result = vec4<f32>(linear_to_srgb(result.rgb), result.a);
+    if total <= 0.0001 {
+        return clamp(
+            effect_pixel_clamped(i32(round(coord.x)), i32(round(coord.y))),
+            vec4<f32>(0.0),
+            vec4<f32>(1.0),
+        );
     }
-    return clamp(result, vec4<f32>(0.0), vec4<f32>(1.0));
+    return finalize_downscale_accum(color_rgb, color_a, total, linear);
 }
 
 fn hardware_mipmap_sample(coord: vec2<f32>, lod: f32) -> vec4<f32> {

@@ -233,9 +233,11 @@ fn actual_filter(
     size: [usize; 2],
     display: GpuDisplayRect,
 ) -> WgpuDownscaleMethod {
+    let full = display.full_size.map(|dimension| dimension.max(1));
+    let full_cached = super::pools::texture_byte_size(full, 1)
+        <= super::passes::DOWNSCALE_FULL_CACHE_MAX_BYTES;
     if method.is_pyramid()
-        && (display.is_clipped()
-            || !super::passes::needs_multi_pass_downscale(size, display.full_size))
+        && (!full_cached || !super::passes::needs_multi_pass_downscale(size, display.full_size))
     {
         method.base_filter()
     } else {
@@ -297,14 +299,21 @@ mod tests {
             resolve([1000, 1000], display([1000, 1000])).reason,
             DisplayScaleReason::Native
         );
+        // Ratios >4x run coarse pyramid pre-halving + separable base filter on
+        // BOTH unclipped and clipped pages (within the full-page cache budget).
         assert_eq!(
-            resolve([1000, 1000], display([250, 250])).downscale,
+            resolve([1000, 1000], display([200, 200])).downscale,
             Some(WgpuDownscaleMethod::PyramidLanczos3)
         );
-        let mut clipped = display([250, 250]);
+        let mut clipped = display([200, 200]);
         clipped.visible_size = [100, 100];
         assert_eq!(
             resolve([1000, 1000], clipped).downscale,
+            Some(WgpuDownscaleMethod::PyramidLanczos3)
+        );
+        // Ratios <=4x run exact direct separable Lanczos3 without coarse halving.
+        assert_eq!(
+            resolve([1000, 1000], display([250, 250])).downscale,
             Some(WgpuDownscaleMethod::Lanczos3)
         );
         assert_eq!(

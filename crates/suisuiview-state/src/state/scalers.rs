@@ -5,7 +5,10 @@ use super::display::WgpuUpscaleMethod;
 pub const FIXED_2X_SR_SMALL_SCALE_MIN: f32 = 1.10;
 pub const FIXED_2X_SR_STACK_SCALE_MIN: f32 = 2.25;
 pub const FIXED_2X_SR_MAX_STACK_PASSES: usize = 2;
-pub const NEAR_NATIVE_DOWNSCALE_MIN_SCALE: f32 = 0.90;
+/// Residual shrink ratios within 1.5% of native size (e.g. minor layout rounding)
+/// stay on the lightweight sampler; anything smaller uses the quality downscaler
+/// so 256px-quantized textures (~90-98%) are not silently softened by bilinear.
+pub const NEAR_NATIVE_DOWNSCALE_MIN_SCALE: f32 = 0.985;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ResizeFilter {
@@ -265,7 +268,14 @@ impl WgpuDownscaleMethod {
     pub fn pyramid_stage_filter(self) -> Self {
         match self {
             Self::PyramidBoxTent => Self::Box,
-            _ => self.base_filter(),
+            // Coarse >4x pre-halving stages use non-ringing Hamming so negative
+            // lobes (Lanczos / Mitchell) never stack before the final separable
+            // pass applies `base_filter()`.
+            Self::PyramidHamming
+            | Self::PyramidMitchell
+            | Self::PyramidLanczos2
+            | Self::PyramidLanczos3 => Self::Hamming,
+            filter => filter,
         }
     }
 
@@ -385,9 +395,9 @@ impl WgpuScalePlan {
             };
         }
         if target_is_smaller(output_size, target_size) {
-            // A near-1 residual shrink (e.g. 256px-quantized source drawn to fit) is
-            // handled well enough by the egui sampler; routing it through the WGSL
-            // downscale pipeline would waste a pass with no visible benefit.
+            // Tiny layout-rounding shrinks (within 1.5% of native) stay on the
+            // lightweight sampler; larger shrinks (including 256px-quantized
+            // textures around 90-98%) route through the quality downscaler.
             if wgpu_target_min_scale(output_size, target_size) >= NEAR_NATIVE_DOWNSCALE_MIN_SCALE {
                 return Self {
                     direction: WgpuScaleDirection::Native,

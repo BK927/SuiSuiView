@@ -290,16 +290,18 @@ mod tests {
     fn prewarm_follows_paint_route_at_display_scale_and_dpi() {
         let decoded = [2240, 3360];
         let original = Vec2::new(4480.0, 6720.0);
-        // Half-size display uses quality downscaling and its own source texture.
-        assert!(!prewarm_uses_egui_texture(
-            decoded,
-            original,
-            Some(0.25),
-            1.0,
-            ResolvedDeband::Off
-        ));
-        // Native and near-native display keep useful egui prewarm, including DPI scaling.
-        for (scale, dpi) in [(0.5, 1.0), (0.475, 1.0), (0.25, 2.0)] {
+        // Half-size and 95% display use quality downscaling and their own source texture.
+        for (scale, dpi) in [(0.25, 1.0), (0.475, 1.0)] {
+            assert!(!prewarm_uses_egui_texture(
+                decoded,
+                original,
+                Some(scale),
+                dpi,
+                ResolvedDeband::Off
+            ));
+        }
+        // Native and <=1.5% near-native display keep useful egui prewarm, including DPI scaling.
+        for (scale, dpi) in [(0.5, 1.0), (0.495, 1.0), (0.25, 2.0)] {
             assert!(prewarm_uses_egui_texture(
                 decoded,
                 original,
