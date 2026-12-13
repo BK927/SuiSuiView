@@ -179,12 +179,6 @@ pub(super) struct GpuDisplayRect {
     pub(super) full_size: [u32; 2],
 }
 
-impl GpuDisplayRect {
-    pub(super) fn is_clipped(self) -> bool {
-        self.sample_offset != [0, 0] || self.visible_size != self.full_size
-    }
-}
-
 impl CallbackTrait for GpuEffectCallback {
     fn prepare(
         &self,

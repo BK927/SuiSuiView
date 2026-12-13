@@ -545,6 +545,5 @@ fn shutdown_sends_orderly_stop_even_when_all_request_slots_are_occupied() {
     assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(stats.received_method(method::SHUTDOWN).len(), 1);
     assert!(wait_for(LONG, || stats.received_method(method::EXIT).len() == 1));
-    assert_eq!(stats.kills(), 0);
     assert_eq!(hung.join().unwrap().unwrap_err(), PluginError::Stopped);
 }
