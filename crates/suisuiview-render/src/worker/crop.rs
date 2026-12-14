@@ -20,6 +20,9 @@ const BORDER_MAX_CHROMA: u8 = 36;
 const LIGHT_MARGIN_MIN_LUMA: u8 = 195;
 /// Dark scanner border ceiling.
 const DARK_MARGIN_MAX_LUMA: u8 = 32;
+/// Minimum alpha required for an RGBA pixel to qualify as an opaque paper or
+/// scanner margin; transparent/semi-transparent pixels are treated as artwork.
+const OPAQUE_MARGIN_MIN_ALPHA: u8 = 250;
 /// Minimum fraction of sampled edge pixels that must match the border color.
 const EDGE_UNIFORM_MIN_PERCENT: usize = 88;
 /// At most 40% of either axis may be trimmed from a single side.
@@ -166,18 +169,26 @@ fn crop_page_pixels(
 }
 
 #[inline]
-fn pixel_luma_and_chroma(pixels: &PagePixels, width: usize, x: usize, y: usize) -> (u8, u8) {
+fn pixel_margin_sample(
+    pixels: &PagePixels,
+    width: usize,
+    x: usize,
+    y: usize,
+) -> Option<(u8, u8)> {
     match pixels {
-        PagePixels::Luma(data) => (data[y * width + x], 0),
+        PagePixels::Luma(data) => Some((data[y * width + x], 0)),
         PagePixels::Rgba(data) => {
             let offset = (y * width + x) * 4;
+            if data[offset + 3] < OPAQUE_MARGIN_MIN_ALPHA {
+                return None;
+            }
             let r = data[offset];
             let g = data[offset + 1];
             let b = data[offset + 2];
             let max_c = r.max(g).max(b);
             let min_c = r.min(g).min(b);
             let luma = ((u16::from(r) * 77 + u16::from(g) * 150 + u16::from(b) * 29) >> 8) as u8;
-            (luma, max_c - min_c)
+            Some((luma, max_c - min_c))
         }
     }
 }
@@ -205,11 +216,12 @@ fn uniform_row_border_luma(
     for y in [edge_y, second_y] {
         let mut x = 0;
         while x < width {
-            let (luma, chroma) = pixel_luma_and_chroma(pixels, width, x, y);
             total_count += 1;
-            if chroma <= BORDER_MAX_CHROMA {
-                neutral_count += 1;
-                samples.push(luma);
+            if let Some((luma, chroma)) = pixel_margin_sample(pixels, width, x, y) {
+                if chroma <= BORDER_MAX_CHROMA {
+                    neutral_count += 1;
+                    samples.push(luma);
+                }
             }
             x += stride_x;
         }
@@ -235,11 +247,12 @@ fn uniform_col_border_luma(
     for x in [edge_x, second_x] {
         let mut y = 0;
         while y < height {
-            let (luma, chroma) = pixel_luma_and_chroma(pixels, width, x, y);
             total_count += 1;
-            if chroma <= BORDER_MAX_CHROMA {
-                neutral_count += 1;
-                samples.push(luma);
+            if let Some((luma, chroma)) = pixel_margin_sample(pixels, width, x, y) {
+                if chroma <= BORDER_MAX_CHROMA {
+                    neutral_count += 1;
+                    samples.push(luma);
+                }
             }
             y += stride_y;
         }
@@ -282,8 +295,9 @@ fn row_is_margin(
     let mut non_margin = 0usize;
     let mut x = 0;
     while x < width {
-        let (luma, chroma) = pixel_luma_and_chroma(pixels, width, x, y);
-        if !is_margin_pixel(luma, chroma, ref_luma) {
+        let is_margin = pixel_margin_sample(pixels, width, x, y)
+            .is_some_and(|(luma, chroma)| is_margin_pixel(luma, chroma, ref_luma));
+        if !is_margin {
             non_margin += 1;
             if non_margin > max_non_margin {
                 return false;
@@ -307,8 +321,9 @@ fn col_is_margin(
     let mut non_margin = 0usize;
     let mut y = 0;
     while y < height {
-        let (luma, chroma) = pixel_luma_and_chroma(pixels, width, x, y);
-        if !is_margin_pixel(luma, chroma, ref_luma) {
+        let is_margin = pixel_margin_sample(pixels, width, x, y)
+            .is_some_and(|(luma, chroma)| is_margin_pixel(luma, chroma, ref_luma));
+        if !is_margin {
             non_margin += 1;
             if non_margin > max_non_margin {
                 return false;
@@ -490,5 +505,45 @@ mod tests {
         assert!(cropped.display_height < 320);
         assert!(cropped.original_width < 230);
         assert!(cropped.original_height < 320);
+    }
+
+    #[test]
+    fn ignores_transparent_borders_and_stops_before_translucent_artwork() {
+        // Transparent (0, 0, 0, 0) border around opaque black lineart must never
+        // be mistaken for a black scanner margin.
+        let dark_transparent = make_rgba_page(
+            400,
+            600,
+            [0, 0, 0, 0],
+            (60, 80, 340, 520),
+            [8, 8, 8, 255],
+        );
+        assert_eq!(detect_auto_crop_rect(&dark_transparent, 400, 600), None);
+
+        // Transparent white border must also be left untouched.
+        let white_transparent = make_rgba_page(
+            400,
+            600,
+            [255, 255, 255, 0],
+            (60, 80, 340, 520),
+            [40, 40, 40, 255],
+        );
+        assert_eq!(detect_auto_crop_rect(&white_transparent, 400, 600), None);
+
+        // Opaque white scan margin around a semi-transparent pale glow must
+        // stop before cropping into the translucent region.
+        let translucent_fg = make_rgba_page(
+            400,
+            600,
+            [252, 252, 252, 255],
+            (60, 80, 340, 520),
+            [250, 250, 250, 128],
+        );
+        let rect = detect_auto_crop_rect(&translucent_fg, 400, 600)
+            .expect("opaque border around translucent artwork should still crop");
+        assert!(rect.left <= 60 && rect.left >= 55);
+        assert!(rect.top <= 80 && rect.top >= 75);
+        assert!(rect.left + rect.width >= 340 && rect.left + rect.width <= 345);
+        assert!(rect.top + rect.height >= 520 && rect.top + rect.height <= 525);
     }
 }

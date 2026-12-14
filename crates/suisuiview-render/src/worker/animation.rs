@@ -5,13 +5,20 @@
 //! decoding for the currently visible page(s).
 
 use super::{
-    display_dimensions, prepare::decode_limits, reject_oversized_original, resize_rgba, PageError,
-    PagePixels,
+    display_dimensions,
+    metadata::{
+        apply_exif_orientation_to_rgba, build_embedded_icc_transform, orientation_swaps_dimensions,
+        read_image_metadata,
+    },
+    prepare::decode_limits,
+    reject_oversized_original, resize_rgba, DecodeOptions, PageError, PagePixels,
 };
 use image::{
     codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder},
+    metadata::Orientation,
     AnimationDecoder, ImageDecoder, RgbaImage,
 };
+use lcms2::Transform;
 use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
@@ -73,23 +80,70 @@ pub fn detect_animated_format(bytes: &[u8]) -> Option<AnimatedFormat> {
 }
 
 /// Decode all frames (up to [`MAX_ANIMATION_MEMORY_BYTES`] and
-/// [`MAX_ANIMATION_FRAMES`]) of an animated GIF, Animated WebP, or APNG.
-///
-/// Returns `Ok(None)` if the image is not animated or contains fewer than 2
-/// decoded frames.
+/// [`MAX_ANIMATION_FRAMES`]) of an animated GIF, Animated WebP, or APNG using
+/// default decode options.
 pub fn decode_animation_frames(
     bytes: &[u8],
     target_long_edge: u32,
+) -> Result<Option<DecodedAnimation>, PageError> {
+    decode_animation_frames_with_options(bytes, target_long_edge, DecodeOptions::default())
+}
+
+/// Decode all frames (up to [`MAX_ANIMATION_MEMORY_BYTES`] and
+/// [`MAX_ANIMATION_FRAMES`]) of an animated GIF, Animated WebP, or APNG,
+/// honoring embedded ICC profile and EXIF orientation settings from `options`.
+///
+/// Returns `Ok(None)` if the image is not animated or contains fewer than 2
+/// decoded frames.
+pub fn decode_animation_frames_with_options(
+    bytes: &[u8],
+    target_long_edge: u32,
+    options: DecodeOptions,
 ) -> Result<Option<DecodedAnimation>, PageError> {
     let Some(format) = detect_animated_format(bytes) else {
         return Ok(None);
     };
     let capped_target = target_long_edge.clamp(256, MAX_ANIMATION_LONG_EDGE);
+    let metadata = if format == AnimatedFormat::Gif {
+        Default::default()
+    } else {
+        read_image_metadata(
+            bytes,
+            options.apply_embedded_icc,
+            options.apply_exif_orientation,
+        )
+    };
+    let icc_transform = if options.apply_embedded_icc {
+        metadata
+            .icc_profile
+            .ok()
+            .flatten()
+            .and_then(|profile| build_embedded_icc_transform(&profile).ok())
+    } else {
+        None
+    };
+    let orientation = if options.apply_exif_orientation {
+        metadata.orientation
+    } else {
+        None
+    };
+    let frame_post = FramePostProcess {
+        downscale_filter: options.cpu_downscale_filter,
+        icc_transform: icc_transform.as_ref(),
+        orientation,
+    };
     match format {
-        AnimatedFormat::Gif => decode_gif_animation(bytes, capped_target),
-        AnimatedFormat::Webp => decode_webp_animation(bytes, capped_target),
-        AnimatedFormat::Apng => decode_apng_animation(bytes, capped_target),
+        AnimatedFormat::Gif => decode_gif_animation(bytes, capped_target, frame_post),
+        AnimatedFormat::Webp => decode_webp_animation(bytes, capped_target, frame_post),
+        AnimatedFormat::Apng => decode_apng_animation(bytes, capped_target, frame_post),
     }
+}
+
+#[derive(Clone, Copy)]
+struct FramePostProcess<'a> {
+    downscale_filter: CpuScaleFilter,
+    icc_transform: Option<&'a Transform<u8, u8>>,
+    orientation: Option<Orientation>,
 }
 
 /// Normalize frame delay following browser/viewer conventions:
@@ -123,6 +177,7 @@ pub fn normalize_frame_delay(numer_ms: u32, denom_ms: u32, format: AnimatedForma
 fn decode_gif_animation(
     bytes: &[u8],
     target_long_edge: u32,
+    post: FramePostProcess<'_>,
 ) -> Result<Option<DecodedAnimation>, PageError> {
     let mut decoder = GifDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
     decoder
@@ -137,6 +192,7 @@ fn decode_gif_animation(
         orig_h,
         target_long_edge,
         loop_count,
+        post,
         decoder.into_frames(),
     )
 }
@@ -144,6 +200,7 @@ fn decode_gif_animation(
 fn decode_webp_animation(
     bytes: &[u8],
     target_long_edge: u32,
+    post: FramePostProcess<'_>,
 ) -> Result<Option<DecodedAnimation>, PageError> {
     let mut decoder = WebPDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
     decoder
@@ -161,6 +218,7 @@ fn decode_webp_animation(
         orig_h,
         target_long_edge,
         loop_count,
+        post,
         decoder.into_frames(),
     )
 }
@@ -168,6 +226,7 @@ fn decode_webp_animation(
 fn decode_apng_animation(
     bytes: &[u8],
     target_long_edge: u32,
+    post: FramePostProcess<'_>,
 ) -> Result<Option<DecodedAnimation>, PageError> {
     let decoder =
         PngDecoder::with_limits(Cursor::new(bytes), decode_limits()).map_err(|e| e.to_string())?;
@@ -184,6 +243,7 @@ fn decode_apng_animation(
         orig_h,
         target_long_edge,
         loop_count,
+        post,
         apng.into_frames(),
     )
 }
@@ -194,6 +254,7 @@ fn collect_frames<'a>(
     orig_h: u32,
     target_long_edge: u32,
     loop_count: AnimationLoopCount,
+    post: FramePostProcess<'_>,
     iter: image::Frames<'a>,
 ) -> Result<Option<DecodedAnimation>, PageError> {
     let (display_w, display_h) = display_dimensions(orig_w, orig_h, target_long_edge)?;
@@ -211,11 +272,20 @@ fn collect_frames<'a>(
         let delay = normalize_frame_delay(numer_ms, denom_ms, format);
         let rgba: RgbaImage = frame.into_buffer();
         let scaled = if rgba.width() != display_w || rgba.height() != display_h {
-            resize_rgba(&rgba, display_w, display_h, CpuScaleFilter::CatmullRom)
+            resize_rgba(&rgba, display_w, display_h, post.downscale_filter)
         } else {
             rgba
         };
-        let raw = scaled.into_raw();
+        let mut raw = scaled.into_raw();
+        if let Some(transform) = post.icc_transform {
+            transform.transform_in_place(&mut raw);
+        }
+        let (frame_w, frame_h, raw) = match post.orientation {
+            Some(orientation) => {
+                apply_exif_orientation_to_rgba(display_w as usize, display_h as usize, raw, orientation)
+            }
+            None => (display_w as usize, display_h as usize, raw),
+        };
         let frame_bytes = raw.len();
         if !frames.is_empty() && total_bytes.saturating_add(frame_bytes) > MAX_ANIMATION_MEMORY_BYTES
         {
@@ -225,8 +295,8 @@ fn collect_frames<'a>(
         total_bytes = total_bytes.saturating_add(frame_bytes);
         frames.push(AnimatedFrame {
             pixels: PagePixels::Rgba(Arc::from(raw)),
-            width: display_w as usize,
-            height: display_h as usize,
+            width: frame_w,
+            height: frame_h,
             delay,
         });
     }
@@ -235,10 +305,17 @@ fn collect_frames<'a>(
         return Ok(None);
     }
 
+    let (original_width, original_height) =
+        if post.orientation.is_some_and(orientation_swaps_dimensions) {
+            (orig_h as usize, orig_w as usize)
+        } else {
+            (orig_w as usize, orig_h as usize)
+        };
+
     Ok(Some(DecodedAnimation {
         format,
-        original_width: orig_w as usize,
-        original_height: orig_h as usize,
+        original_width,
+        original_height,
         frames,
         loop_count,
         total_bytes,
@@ -373,8 +450,9 @@ fn gif_loop_count(bytes: &[u8]) -> AnimationLoopCount {
     };
     match reader.repeat() {
         gif::Repeat::Infinite => AnimationLoopCount::Infinite,
-        gif::Repeat::Finite(0) => AnimationLoopCount::Finite(1),
-        gif::Repeat::Finite(n) => AnimationLoopCount::Finite(u32::from(n)),
+        // Per GIF89a NETSCAPE2.0 semantics, `Finite(0)` (no extension) plays
+        // once, and `Finite(n)` repeats `n` additional times (`n + 1` plays).
+        gif::Repeat::Finite(n) => AnimationLoopCount::Finite(u32::from(n).saturating_add(1)),
     }
 }
 
@@ -552,12 +630,19 @@ mod tests {
             .expect("should be animated");
         assert_eq!(anim.format, AnimatedFormat::Gif);
         assert_eq!(anim.frames.len(), 3);
-        assert_eq!(anim.loop_count, AnimationLoopCount::Finite(2));
+        // NETSCAPE2.0 repeat=2 means 2 additional repeats (3 total plays).
+        assert_eq!(anim.loop_count, AnimationLoopCount::Finite(3));
         assert_eq!(anim.frames[0].delay, Duration::from_millis(80));
         assert_ne!(
             anim.frames[0].pixels.as_slice(),
             anim.frames[1].pixels.as_slice()
         );
+
+        let single_play = synthetic_gif(2, 8, gif::Repeat::Finite(0));
+        let single_anim = decode_animation_frames(&single_play, 1024)
+            .expect("decode single-play gif")
+            .expect("should be animated");
+        assert_eq!(single_anim.loop_count, AnimationLoopCount::Finite(1));
     }
 
     #[test]

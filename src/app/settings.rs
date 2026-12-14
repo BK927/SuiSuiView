@@ -475,6 +475,8 @@ impl SuiSuiViewApp {
             if decode_changed {
                 self.session.page_metrics.clear();
                 self.note_strip_dims_changed();
+                self.bump_animation_generation();
+                self.session.animations.clear_entries();
             }
             self.session.textures.clear();
             textures_invalidated = true;

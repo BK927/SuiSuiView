@@ -160,7 +160,10 @@ impl SuiSuiViewApp {
                     .collect::<Vec<_>>()
                     .join("-")
             );
-            let decode = self.decode_options();
+            let mut decode = self.decode_options();
+            // Auto-crop is display-only; printing renders the uncropped page,
+            // matching rotation, flips and effects above.
+            decode.auto_crop_margins = false;
             let ctx = self.egui_ctx.clone();
             let (sender, outcome) = bounded(1);
             let spawned = std::thread::Builder::new()

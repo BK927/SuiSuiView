@@ -139,6 +139,10 @@ impl SuiSuiViewApp {
         if self.delete_in_progress() {
             return;
         }
+        if self.print_dialog_open() {
+            self.notify(self.i18n().text("status.delete_busy"));
+            return;
+        }
         if !can_begin_delete(self.loader_pending) {
             self.notify(self.i18n().text("status.delete_opening"));
             return;
@@ -257,6 +261,10 @@ impl SuiSuiViewApp {
     ) {
         self.cancel_strip_dim_scan_blocking();
         self.cancel_animation_worker_blocking();
+        if let Some(worker) = self.debug_compare_worker.as_ref() {
+            worker.release_blocking();
+        }
+        self.session.debug_compare_inflight.clear();
         self.close_overview();
         if let Some(worker) = self.overview_worker.as_ref() {
             worker.release_blocking();

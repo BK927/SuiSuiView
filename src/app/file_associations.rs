@@ -712,6 +712,14 @@ fn extend_optional_targets(targets: &mut Vec<FileAssociationTarget>) {
         category: FileAssociationCategory::Images,
         default_selected: true,
     });
+    #[cfg(all(windows, feature = "format-wic", not(feature = "native-avif")))]
+    targets.push(FileAssociationTarget {
+        id: "avif",
+        label: "AVIF",
+        extensions: &[".avif"],
+        category: FileAssociationCategory::Images,
+        default_selected: false,
+    });
     #[cfg(feature = "native-ai")]
     targets.push(FileAssociationTarget {
         id: "ai",
@@ -803,11 +811,20 @@ fn extend_optional_targets(targets: &mut Vec<FileAssociationTarget>) {
             default_selected: false,
         },
     ]);
+    #[cfg(feature = "format-pdf")]
+    targets.push(FileAssociationTarget {
+        id: "pdf",
+        label: "PDF",
+        extensions: &[".pdf"],
+        category: FileAssociationCategory::GenericArchives,
+        default_selected: false,
+    });
 }
 
 /// Formats decoded by the user's Windows codecs (`format-wic`).
 fn needs_system_codec(target: FileAssociationTarget) -> bool {
     matches!(target.id, "heic" | "jxr" | "camera-raw")
+        || (!cfg!(feature = "native-avif") && target.id == "avif")
 }
 
 fn system_codec_installed(target: FileAssociationTarget, installed: &[String]) -> bool {
@@ -955,6 +972,13 @@ const BASE_TARGETS: &[FileAssociationTarget] = &[
         default_selected: true,
     },
     FileAssociationTarget {
+        id: "clip",
+        label: "Clip Studio Paint CLIP preview",
+        extensions: &[".clip"],
+        category: FileAssociationCategory::Images,
+        default_selected: true,
+    },
+    FileAssociationTarget {
         id: "cbz",
         label: "Comic book ZIP",
         extensions: &[".cbz"],
@@ -1021,28 +1045,39 @@ mod tests {
         let extensions = selection.selected_extensions(&targets);
 
         assert!(extensions.contains(&".jpg"));
+        assert!(extensions.contains(&".clip"));
         assert!(extensions.contains(&".cbz"));
         assert!(!extensions.contains(&".zip"));
         assert_eq!(extensions.contains(&".cb7"), cfg!(feature = "format-7z"));
         assert!(!extensions.contains(&".7z"));
         assert_eq!(extensions.contains(&".cbr"), cfg!(feature = "format-rar"));
         assert!(!extensions.contains(&".rar"));
+        assert!(!extensions.contains(&".pdf"));
         assert_eq!(extensions.contains(&".jxl"), cfg!(feature = "format-jxl"));
         assert_eq!(extensions.contains(&".svg"), cfg!(feature = "format-svg"));
         // Windows-codec formats wait for the codec probe.
         assert!(!extensions.contains(&".heic"));
         assert!(!extensions.contains(&".nef"));
+        if cfg!(all(windows, feature = "format-wic", not(feature = "native-avif"))) {
+            assert!(!extensions.contains(&".avif"));
+        }
     }
 
     #[cfg(all(windows, feature = "format-wic"))]
     #[test]
     fn windows_codec_formats_join_the_defaults_only_where_installed() {
         let targets = available_targets();
-        let installed = [".heic".to_owned(), ".heif".to_owned(), ".png".to_owned()];
+        let installed = [
+            ".heic".to_owned(),
+            ".heif".to_owned(),
+            ".avif".to_owned(),
+            ".png".to_owned(),
+        ];
         let mut selection = FileAssociationSelection::default();
         selection.apply_system_codec_defaults(&targets, &installed);
         let extensions = selection.selected_extensions(&targets);
         assert!(extensions.contains(&".heic"));
+        assert!(extensions.contains(&".avif"));
         assert!(!extensions.contains(&".jxr"));
         assert!(!extensions.contains(&".nef"));
 

@@ -184,7 +184,8 @@ impl SuiSuiViewApp {
             },
         );
         self.prune_texture_cache();
-        let dropped_original = self.drop_original_after_texture_upload_if_enabled(best_key);
+        let dropped_original = !page.is_animated
+            && self.drop_original_after_texture_upload_if_enabled(best_key);
         #[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
         let _ = dropped_original;
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -219,6 +220,7 @@ impl SuiSuiViewApp {
         requested: PageCacheKey,
     ) -> Option<PageVisual> {
         if self.debug_compare.enabled
+            || self.session.animations.is_tracked(requested.page_id)
             || !perf::original_texture_only_enabled()
             || !self
                 .current_prepared_target_intent()

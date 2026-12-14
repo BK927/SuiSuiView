@@ -182,22 +182,43 @@ fn jpeg_exif_payload(bytes: &[u8]) -> Option<&[u8]> {
     }
 }
 
-pub(super) fn apply_embedded_icc_to_rgba(raw: &mut [u8], profile: &[u8]) -> Result<(), String> {
-    if raw.is_empty() {
-        return Ok(());
-    }
+pub(super) fn build_embedded_icc_transform(
+    profile: &[u8],
+) -> Result<Transform<u8, u8>, String> {
     let source = Profile::new_icc(profile).map_err(|error| error.to_string())?;
     let srgb = Profile::new_srgb();
-    let transform = Transform::<u8, u8>::new(
+    Transform::<u8, u8>::new(
         &source,
         LcmsPixelFormat::RGBA_8,
         &srgb,
         LcmsPixelFormat::RGBA_8,
         Intent::Perceptual,
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| error.to_string())
+}
+
+pub(super) fn apply_embedded_icc_to_rgba(raw: &mut [u8], profile: &[u8]) -> Result<(), String> {
+    if raw.is_empty() {
+        return Ok(());
+    }
+    let transform = build_embedded_icc_transform(profile)?;
     transform.transform_in_place(raw);
     Ok(())
+}
+
+pub(super) fn apply_exif_orientation_to_rgba(
+    width: usize,
+    height: usize,
+    bytes: Vec<u8>,
+    orientation: Orientation,
+) -> (usize, usize, Vec<u8>) {
+    if orientation == Orientation::NoTransforms {
+        return (width, height, bytes);
+    }
+    match transform_pixels([width, height], &bytes, 4, orientation_transform(orientation)) {
+        Some(([out_w, out_h], out_bytes)) => (out_w, out_h, out_bytes),
+        None => (width, height, bytes),
+    }
 }
 
 pub(super) fn apply_exif_orientation_to_page(
@@ -567,7 +588,7 @@ fn copy_pixel(
     dst[dst_offset..dst_offset + bpp].copy_from_slice(&src[src_offset..src_offset + bpp]);
 }
 
-fn orientation_swaps_dimensions(orientation: Orientation) -> bool {
+pub(super) fn orientation_swaps_dimensions(orientation: Orientation) -> bool {
     matches!(
         orientation,
         Orientation::Rotate90

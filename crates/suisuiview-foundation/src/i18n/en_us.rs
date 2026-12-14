@@ -25,6 +25,7 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("status.copy_display_done", "Copied visible spread image."),
     ("status.copy_display_failed", "Could not copy spread: {error}"),
     ("dialog.images_and_comics", "Images and comics"),
+    ("dialog.all_files", "All files"),
     ("compare.side_by_side", "Side by side"),
     ("compare.current", "Current view"),
     ("compare.options", "Comparison controls"),

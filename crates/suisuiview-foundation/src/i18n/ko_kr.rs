@@ -25,6 +25,7 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("status.copy_display_done", "현재 표시 이미지를 복사했습니다."),
     ("status.copy_display_failed", "현재 표시를 복사하지 못했습니다: {error}"),
     ("dialog.images_and_comics", "이미지 및 만화"),
+    ("dialog.all_files", "모든 파일"),
     ("compare.side_by_side", "좌우 보기"),
     ("compare.current", "현재 보기"),
     ("compare.options", "비교 조정"),

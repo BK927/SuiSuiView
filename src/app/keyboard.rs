@@ -271,11 +271,21 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn open_file_dialog(&mut self) {
+        let i18n = self.i18n();
+        let mut extensions: Vec<String> = OPENABLE_FILE_EXTENSIONS
+            .iter()
+            .map(|ext| (*ext).to_owned())
+            .collect();
+        if let Some(runtime) = crate::core::plugin::runtime::current() {
+            for ext in runtime.enabled_file_extensions() {
+                if !extensions.iter().any(|existing| existing.eq_ignore_ascii_case(&ext)) {
+                    extensions.push(ext);
+                }
+            }
+        }
         if let Some(path) = FileDialog::new()
-            .add_filter(
-                self.i18n().text("dialog.images_and_comics"),
-                OPENABLE_FILE_EXTENSIONS,
-            )
+            .add_filter(i18n.text("dialog.images_and_comics"), &extensions)
+            .add_filter(i18n.text("dialog.all_files"), &["*"])
             .pick_file()
         {
             self.open_path(path);

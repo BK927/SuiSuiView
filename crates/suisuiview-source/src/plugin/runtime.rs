@@ -400,6 +400,28 @@ impl PluginRuntime {
             .then_some((plugin, source))
     }
 
+    /// File extensions claimed by enabled file-backed plugins (lowercase,
+    /// without leading dot), for open-file dialogs.
+    pub fn enabled_file_extensions(&self) -> Vec<String> {
+        let Some(registry) = self.registry.as_ref() else {
+            return Vec::new();
+        };
+        let mut extensions = BTreeSet::new();
+        for plugin in registry.plugins() {
+            if !self.is_enabled(plugin.id()) {
+                continue;
+            }
+            for source in &plugin.manifest.contributes.sources {
+                if source.kind() == SourceKind::FileBacked {
+                    for ext in &source.extensions {
+                        extensions.insert(ext.clone());
+                    }
+                }
+            }
+        }
+        extensions.into_iter().collect()
+    }
+
     /// Whether an enabled plugin claims an extension that the Windows codecs
     /// also decode (HEIC/HEIF, JPEG XR, camera RAW). Such a file opens
     /// through the plugin only on a PC without the codec.

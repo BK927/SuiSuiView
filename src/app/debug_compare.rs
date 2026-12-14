@@ -4,7 +4,7 @@ use crate::core::source::SharedSource;
 use crate::core::worker::{prepare_image_with_options, DecodeOptions, PageError, PreparedPage};
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 use std::thread::{self, JoinHandle};
@@ -17,6 +17,7 @@ pub(in crate::app) use state::{DebugCompareState, DebugCompareTarget};
 pub(in crate::app) struct DebugCompareWorker {
     command_tx: Sender<DebugCompareCommand>,
     event_rx: Receiver<DebugCompareEvent>,
+    generation: Arc<AtomicU64>,
     shutdown_requested: Arc<AtomicBool>,
     stopped_rx: Receiver<()>,
     join: Option<JoinHandle<()>>,
@@ -27,12 +28,20 @@ impl DebugCompareWorker {
         let (command_tx, command_rx) = unbounded();
         let (event_tx, event_rx) = unbounded();
         let (stopped_tx, stopped_rx) = bounded(1);
+        let generation = Arc::new(AtomicU64::new(0));
+        let worker_generation = generation.clone();
         let shutdown_requested = Arc::new(AtomicBool::new(false));
         let worker_shutdown_requested = shutdown_requested.clone();
         let join = thread::Builder::new()
             .name("suisuiview-debug-compare-worker".to_owned())
             .spawn(move || {
-                run_debug_compare_worker(command_rx, event_tx, ctx, worker_shutdown_requested);
+                run_debug_compare_worker(
+                    command_rx,
+                    event_tx,
+                    ctx,
+                    worker_generation,
+                    worker_shutdown_requested,
+                );
                 let _ = stopped_tx.send(());
             })
             .expect("debug compare worker thread should start");
@@ -40,14 +49,26 @@ impl DebugCompareWorker {
         Self {
             command_tx,
             event_rx,
+            generation,
             shutdown_requested,
             stopped_rx,
             join: Some(join),
         }
     }
 
-    fn prepare(&self, request: DebugCompareRequest) {
+    fn prepare(&self, mut request: DebugCompareRequest) {
+        request.generation = self.generation.load(Ordering::Acquire);
         let _ = self.command_tx.send(DebugCompareCommand::Prepare(request));
+    }
+
+    /// Cancel queued compare decodes and wait briefly for the current one to
+    /// drop its `SharedSource` handle (e.g. before deleting an open archive).
+    pub(in crate::app) fn release_blocking(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        let (done_tx, done_rx) = bounded(1);
+        if self.command_tx.send(DebugCompareCommand::Sync(done_tx)).is_ok() {
+            let _ = done_rx.recv_timeout(Duration::from_millis(200));
+        }
     }
 
     pub(in crate::app) fn try_recv(&self) -> Option<DebugCompareEvent> {
@@ -75,6 +96,7 @@ impl Drop for DebugCompareWorker {
 }
 
 struct DebugCompareRequest {
+    generation: u64,
     book_id: String,
     source: SharedSource,
     page_index: usize,
@@ -92,6 +114,7 @@ pub(in crate::app) struct DebugCompareEvent {
 
 enum DebugCompareCommand {
     Prepare(DebugCompareRequest),
+    Sync(Sender<()>),
     Shutdown,
 }
 
@@ -175,6 +198,7 @@ impl SuiSuiViewApp {
         };
         self.session.debug_compare_inflight.insert(key);
         let request = DebugCompareRequest {
+            generation: 0,
             book_id,
             source,
             page_index,
@@ -204,6 +228,7 @@ fn run_debug_compare_worker(
     command_rx: Receiver<DebugCompareCommand>,
     event_tx: Sender<DebugCompareEvent>,
     ctx: egui::Context,
+    generation: Arc<AtomicU64>,
     shutdown_requested: Arc<AtomicBool>,
 ) {
     while !shutdown_requested.load(Ordering::Acquire) {
@@ -212,8 +237,15 @@ fn run_debug_compare_worker(
         };
         let request = match command {
             DebugCompareCommand::Prepare(request) => request,
+            DebugCompareCommand::Sync(done) => {
+                let _ = done.send(());
+                continue;
+            }
             DebugCompareCommand::Shutdown => break,
         };
+        if request.generation != generation.load(Ordering::Acquire) {
+            continue;
+        }
         let result = request
             .source
             .read_page(request.page_index)
@@ -222,6 +254,9 @@ fn run_debug_compare_worker(
                 prepare_image_with_options(&bytes, request.target_long_edge, request.decode)
             })
             .map(Arc::new);
+        if request.generation != generation.load(Ordering::Acquire) {
+            continue;
+        }
         let _ = event_tx.send(DebugCompareEvent {
             book_id: request.book_id,
             page_index: request.page_index,

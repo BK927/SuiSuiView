@@ -2,39 +2,32 @@
 //!
 //! A `.clip` file is a `CSFCHUNK` container carrying an embedded SQLite 3
 //! database in its `CHNKSQLi` chunk. The `CanvasPreview` table stores a
-//! flattened PNG preview in `ImageData`. We extract that preview read-only via
-//! the already-bundled `rusqlite` SQLite library and decode the PNG through
-//! the existing PNG path; layers, vector data, and 3D assets are never rendered.
+//! flattened PNG preview in `ImageData`. We deserialize that SQLite chunk
+//! read-only in memory via the already-bundled `rusqlite` SQLite library (no
+//! `%TEMP%` staging files) and decode the PNG with ICC/EXIF support; layers,
+//! vector data, and 3D assets are never rendered.
 
+use super::image_crate::prepare_image_with_image_crate_and_icc;
+use super::metadata::{apply_exif_orientation_to_page, read_image_metadata};
 use super::selection::prepare_decoded_rgba;
 use super::{
-    prepare_image_with_image_crate, DecodeBackend, DecodeOptions, PageError, PreparedPage,
+    prepare_image_with_image_crate, DecodeBackend, DecodeOptions, PageError, PageNotice,
+    PreparedPage,
 };
-use rusqlite::{Connection, OpenFlags};
-use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use rusqlite::{Connection, MAIN_DB};
+use std::borrow::Cow;
+use std::io::Cursor;
 use suisuiview_foundation::decoder_backend;
 
 const CLIP_SIGNATURE: &[u8; 8] = b"CSFCHUNK";
 const CLIP_HEADER_LEN: usize = 24;
 const CLIP_SQLITE_TAG: &[u8; 8] = b"CHNKSQLi";
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
-/// Cap the embedded SQLite chunk size to avoid unbounded temporary writes on
+/// Cap the embedded SQLite chunk size to avoid unbounded memory usage on
 /// malformed or hostile files.
 const MAX_CLIP_SQLITE_BYTES: usize = 128 * 1024 * 1024;
 /// Cap the extracted preview image blob size.
 const MAX_CLIP_PREVIEW_BYTES: usize = 64 * 1024 * 1024;
-
-static NEXT_CLIP_TEMP_ID: AtomicU64 = AtomicU64::new(1);
-
-struct TempSqliteGuard(PathBuf);
-
-impl Drop for TempSqliteGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
 
 pub(super) fn prepare_clip_preview(
     bytes: &[u8],
@@ -42,24 +35,53 @@ pub(super) fn prepare_clip_preview(
     options: DecodeOptions,
 ) -> Result<PreparedPage, PageError> {
     let preview_bytes = extract_clip_preview_bytes(bytes).map_err(PageError::Detail)?;
-    if preview_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+    let metadata = if options.apply_embedded_icc || options.apply_exif_orientation {
+        read_image_metadata(
+            &preview_bytes,
+            options.apply_embedded_icc,
+            options.apply_exif_orientation,
+        )
+    } else {
+        Default::default()
+    };
+    let icc_profile = metadata.icc_profile.as_ref().ok().cloned().flatten();
+
+    let mut page = if options.apply_embedded_icc && icc_profile.is_some() {
+        prepare_image_with_image_crate_and_icc(
+            &preview_bytes,
+            target_long_edge,
+            options,
+            options.allow_display_upscale,
+            icc_profile.as_deref(),
+        )?
+    } else if preview_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         if let Ok(decoded) = decoder_backend::decode_zune_png(&preview_bytes) {
-            return prepare_decoded_rgba(
+            prepare_decoded_rgba(
                 decoded,
                 target_long_edge,
                 options,
                 DecodeBackend::ClipPreview,
                 bytes.len(),
-            );
+            )?
+        } else {
+            prepare_image_with_image_crate(&preview_bytes, target_long_edge, options)?
         }
-    }
-    let mut page = prepare_image_with_image_crate(&preview_bytes, target_long_edge, options)?;
+    } else {
+        prepare_image_with_image_crate(&preview_bytes, target_long_edge, options)?
+    };
     page.decode_backend = DecodeBackend::ClipPreview;
+    if let Err(error) = metadata.icc_profile {
+        page.notice = Some(PageNotice::IccProfileUnreadable { error });
+    }
+    if let Some(orientation) = metadata.orientation {
+        page = apply_exif_orientation_to_page(page, orientation);
+    }
     Ok(page)
 }
 
 /// Locate the embedded `CHNKSQLi` SQLite database inside a `CSFCHUNK` `.clip`
-/// container and read the flattened `CanvasPreview.ImageData` blob.
+/// container and read the flattened `CanvasPreview.ImageData` blob entirely in
+/// memory without touching the filesystem.
 pub fn extract_clip_preview_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let sqlite_slice = find_clip_sqlite_chunk(bytes)?;
     if sqlite_slice.len() > MAX_CLIP_SQLITE_BYTES {
@@ -72,20 +94,28 @@ pub fn extract_clip_preview_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
         return Err("CLIP CHNKSQLi chunk does not start with a valid SQLite header".to_owned());
     }
 
-    let seq = NEXT_CLIP_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-    let temp_path = std::env::temp_dir().join(format!(
-        "suisuiview-clip-preview-{}-{seq}.sqlite",
-        std::process::id()
-    ));
-    let guard = TempSqliteGuard(temp_path);
-    fs::write(&guard.0, sqlite_slice)
-        .map_err(|error| format!("failed to stage CLIP preview database: {error}"))?;
+    // SQLite's `memdb` VFS used by `sqlite3_deserialize` does not support WAL
+    // format version bytes (2, 2). Normalize those two header bytes to rollback
+    // mode (1, 1) on an owned copy only when needed.
+    let sqlite_bytes: Cow<'_, [u8]> =
+        if sqlite_slice.len() >= 20 && (sqlite_slice[18] == 2 || sqlite_slice[19] == 2) {
+            let mut copy = sqlite_slice.to_vec();
+            copy[18] = 1;
+            copy[19] = 1;
+            Cow::Owned(copy)
+        } else {
+            Cow::Borrowed(sqlite_slice)
+        };
 
-    let conn = Connection::open_with_flags(
-        &guard.0,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    let mut conn = Connection::open_in_memory()
+        .map_err(|error| format!("failed to open in-memory CLIP database: {error}"))?;
+    conn.deserialize_read_exact(
+        MAIN_DB,
+        Cursor::new(sqlite_bytes.as_ref()),
+        sqlite_bytes.len(),
+        true,
     )
-    .map_err(|error| format!("failed to open CLIP embedded database: {error}"))?;
+    .map_err(|error| format!("failed to deserialize CLIP embedded database: {error}"))?;
     let _ = conn.execute_batch("PRAGMA query_only = ON;");
 
     let mut stmt = conn
@@ -148,25 +178,24 @@ mod tests {
     use super::*;
     use crate::worker::{prepare_image_with_options, DecodeOptions};
 
-    fn build_synthetic_clip(preview_png: Option<&[u8]>) -> Vec<u8> {
-        let seq = NEXT_CLIP_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let db_path = std::env::temp_dir().join(format!(
-            "suisuiview-clip-test-src-{}-{seq}.sqlite",
-            std::process::id()
-        ));
-        {
-            let conn = Connection::open(&db_path).expect("create test sqlite");
-            conn.execute_batch(
-                "CREATE TABLE CanvasPreview (MainId INTEGER PRIMARY KEY, ImageData BLOB);",
-            )
-            .unwrap();
-            if let Some(png) = preview_png {
-                conn.execute("INSERT INTO CanvasPreview (ImageData) VALUES (?1)", [png])
-                    .unwrap();
-            }
+    fn build_synthetic_clip_with_header(preview_png: Option<&[u8]>, wal_flagged: bool) -> Vec<u8> {
+        let mut conn = Connection::open_in_memory().expect("create test sqlite");
+        conn.execute_batch(
+            "CREATE TABLE CanvasPreview (MainId INTEGER PRIMARY KEY, ImageData BLOB);",
+        )
+        .unwrap();
+        if let Some(png) = preview_png {
+            conn.execute("INSERT INTO CanvasPreview (ImageData) VALUES (?1)", [png])
+                .unwrap();
         }
-        let sqlite_bytes = fs::read(&db_path).expect("read test sqlite");
-        let _ = fs::remove_file(&db_path);
+        let mut sqlite_bytes = conn
+            .serialize(MAIN_DB)
+            .expect("serialize test sqlite")
+            .to_vec();
+        if wal_flagged && sqlite_bytes.len() >= 20 {
+            sqlite_bytes[18] = 2;
+            sqlite_bytes[19] = 2;
+        }
 
         let mut body = Vec::new();
         // CHNKHead (empty synthetic header chunk)
@@ -188,6 +217,10 @@ mod tests {
         out.extend_from_slice(&0u64.to_be_bytes());
         out.extend_from_slice(&body);
         out
+    }
+
+    fn build_synthetic_clip(preview_png: Option<&[u8]>) -> Vec<u8> {
+        build_synthetic_clip_with_header(preview_png, false)
     }
 
     #[test]
@@ -225,5 +258,12 @@ mod tests {
         bad.extend_from_slice(&9999u64.to_be_bytes());
         let err = extract_clip_preview_bytes(&bad).unwrap_err();
         assert!(err.contains("end of file"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn wal_flagged_clip_sqlite_deserializes_in_memory() {
+        let clip_bytes = build_synthetic_clip_with_header(Some(b"\x89PNG\r\n\x1a\nTEST"), true);
+        let extracted = extract_clip_preview_bytes(&clip_bytes).expect("extract from WAL header");
+        assert_eq!(extracted, b"\x89PNG\r\n\x1a\nTEST");
     }
 }

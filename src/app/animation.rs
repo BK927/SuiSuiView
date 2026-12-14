@@ -11,12 +11,13 @@ use super::viewer::{PageRenderInfo, PageVisual};
 use super::{PageCacheKey, SuiSuiViewApp};
 use crate::core::effects::{apply_effects_to_image, transformed_page_size, ViewEffects};
 use crate::core::source::{PageId, SharedSource};
+use crate::core::state::CpuScaleFilter;
 use crate::core::worker::{
-    color_image_within_texture_limit, decode_animation_frames, AnimationLoopCount,
-    DecodedAnimation, PreparedPage,
+    color_image_within_texture_limit, decode_animation_frames_with_options, AnimationLoopCount,
+    DecodeOptions, DecodedAnimation, PagePixels, PreparedPage, MAX_ANIMATION_LONG_EDGE,
 };
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
-use egui::{self, TextureHandle, TextureOptions};
+use egui::{self, ColorImage, TextureHandle, TextureOptions};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -25,10 +26,14 @@ use std::time::{Duration, Instant};
 
 const MAX_ACTIVE_ANIMATIONS: usize = 4;
 const MAX_BOOK_ANIMATION_BYTES: usize = 96 * 1024 * 1024;
+/// Minimum target-edge increase (px) before re-decoding an already-ready
+/// animation at higher resolution, avoiding churn during window resize drags.
+const RELOAD_LONG_EDGE_HYSTERESIS: u32 = 128;
 
 pub(in crate::app) struct BookAnimationState {
     pub(in crate::app) playing: bool,
     was_ticking: bool,
+    last_render_effects: Option<(ViewEffects, usize)>,
     entries: HashMap<PageId, PageAnimationEntry>,
 }
 
@@ -37,43 +42,118 @@ impl Default for BookAnimationState {
         Self {
             playing: true,
             was_ticking: false,
+            last_render_effects: None,
             entries: HashMap::new(),
         }
     }
 }
 
+impl BookAnimationState {
+    pub(in crate::app) fn clear_entries(&mut self) {
+        self.entries.clear();
+        self.was_ticking = false;
+        self.last_render_effects = None;
+    }
+
+    /// True while a page has an animation loading or ready, so static
+    /// original-inspection texture shortcuts never freeze playback on frame 0.
+    pub(in crate::app) fn is_tracked(&self, page_id: PageId) -> bool {
+        matches!(
+            self.entries.get(&page_id),
+            Some(PageAnimationEntry::Loading(_) | PageAnimationEntry::Ready(_))
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AnimationDecodeKey {
+    target_long_edge: u32,
+    apply_exif_orientation: bool,
+    apply_embedded_icc: bool,
+}
+
+impl AnimationDecodeKey {
+    fn for_page(requested_long_edge: u32, page: &PreparedPage, options: DecodeOptions) -> Self {
+        let natural_long_edge = page.original_width.max(page.original_height).max(1) as u32;
+        Self {
+            target_long_edge: requested_long_edge
+                .min(natural_long_edge)
+                .clamp(256, MAX_ANIMATION_LONG_EDGE),
+            apply_exif_orientation: options.apply_exif_orientation,
+            apply_embedded_icc: options.apply_embedded_icc,
+        }
+    }
+
+    fn needs_reload(self, needed: Self) -> bool {
+        self.apply_exif_orientation != needed.apply_exif_orientation
+            || self.apply_embedded_icc != needed.apply_embedded_icc
+            || needed.target_long_edge
+                > self
+                    .target_long_edge
+                    .saturating_add(RELOAD_LONG_EDGE_HYSTERESIS)
+    }
+}
+
 enum PageAnimationEntry {
-    Loading,
+    Loading(AnimationDecodeKey),
     NotAnimated,
     Ready(ActiveAnimation),
 }
 
 struct ActiveAnimation {
     data: Arc<DecodedAnimation>,
+    decode_key: AnimationDecodeKey,
+    pending_reload: Option<AnimationDecodeKey>,
     frame_index: usize,
     completed_loops: u32,
     finished: bool,
     next_frame_at: Instant,
     texture: Option<TextureHandle>,
     uploaded_state: Option<(usize, ViewEffects, usize)>,
+    pending_render: Option<(usize, ViewEffects, usize)>,
     last_used_pass: u64,
 }
 
 impl ActiveAnimation {
-    fn new(data: Arc<DecodedAnimation>, now: Instant, pass: u64) -> Self {
+    fn new(
+        data: Arc<DecodedAnimation>,
+        decode_key: AnimationDecodeKey,
+        now: Instant,
+        pass: u64,
+    ) -> Self {
         let delay = data
             .frames
             .first()
             .map_or(Duration::from_millis(100), |frame| frame.delay);
         Self {
             data,
+            decode_key,
+            pending_reload: None,
             frame_index: 0,
             completed_loops: 0,
             finished: false,
             next_frame_at: now + delay,
             texture: None,
             uploaded_state: None,
+            pending_render: None,
             last_used_pass: pass,
+        }
+    }
+
+    fn upgraded(self, data: Arc<DecodedAnimation>, decode_key: AnimationDecodeKey) -> Self {
+        let frame_index = self.frame_index.min(data.frames.len().saturating_sub(1));
+        Self {
+            data,
+            decode_key,
+            pending_reload: None,
+            frame_index,
+            completed_loops: self.completed_loops,
+            finished: self.finished,
+            next_frame_at: self.next_frame_at,
+            texture: self.texture,
+            uploaded_state: None,
+            pending_render: None,
+            last_used_pass: self.last_used_pass,
         }
     }
 
@@ -125,33 +205,61 @@ enum AnimationCommand {
     Load {
         generation: u64,
         page_id: PageId,
+        decode_key: AnimationDecodeKey,
         source: SharedSource,
         page_index: usize,
-        target_long_edge: u32,
+        decode_options: DecodeOptions,
+    },
+    RenderFrame {
+        generation: u64,
+        effects_revision: u64,
+        page_id: PageId,
+        frame_index: usize,
+        pixels: PagePixels,
+        width: usize,
+        height: usize,
+        effects: ViewEffects,
+        max_side: usize,
+        downscale_filter: CpuScaleFilter,
     },
     Sync(Sender<()>),
 }
 
-struct AnimationEvent {
-    generation: u64,
-    page_id: PageId,
-    decoded: Option<Arc<DecodedAnimation>>,
+enum AnimationEvent {
+    Loaded {
+        generation: u64,
+        page_id: PageId,
+        decode_key: AnimationDecodeKey,
+        decoded: Option<Arc<DecodedAnimation>>,
+    },
+    FrameRendered {
+        generation: u64,
+        effects_revision: u64,
+        page_id: PageId,
+        frame_index: usize,
+        effects: ViewEffects,
+        max_side: usize,
+        image: Arc<ColorImage>,
+    },
 }
 
 pub(in crate::app) struct AnimationWorker {
     tx: Sender<AnimationCommand>,
     rx: Receiver<AnimationEvent>,
     generation: Arc<AtomicU64>,
+    effects_revision: Arc<AtomicU64>,
 }
 
 impl AnimationWorker {
-    fn new(ctx: egui::Context, initial_generation: u64) -> Self {
+    fn try_new(ctx: egui::Context, initial_generation: u64) -> Option<Self> {
         let (tx, command_rx) = unbounded::<AnimationCommand>();
         let (event_tx, rx) = unbounded::<AnimationEvent>();
         let generation = Arc::new(AtomicU64::new(initial_generation));
+        let effects_revision = Arc::new(AtomicU64::new(0));
         let worker_generation = generation.clone();
+        let worker_effects_revision = effects_revision.clone();
 
-        let _ = thread::Builder::new()
+        thread::Builder::new()
             .name("suisuiview-anim".to_owned())
             .spawn(move || {
                 while let Ok(command) = command_rx.recv() {
@@ -162,9 +270,10 @@ impl AnimationWorker {
                         AnimationCommand::Load {
                             generation,
                             page_id,
+                            decode_key,
                             source,
                             page_index,
-                            target_long_edge,
+                            decode_options,
                         } => {
                             if generation != worker_generation.load(Ordering::Acquire) {
                                 continue;
@@ -176,17 +285,73 @@ impl AnimationWorker {
                                     if generation != worker_generation.load(Ordering::Acquire) {
                                         return None;
                                     }
-                                    decode_animation_frames(&bytes, target_long_edge).ok().flatten()
+                                    decode_animation_frames_with_options(
+                                        &bytes,
+                                        decode_key.target_long_edge,
+                                        decode_options,
+                                    )
+                                    .ok()
+                                    .flatten()
                                 })
                                 .map(Arc::new);
                             if generation != worker_generation.load(Ordering::Acquire) {
                                 continue;
                             }
                             if event_tx
-                                .send(AnimationEvent {
+                                .send(AnimationEvent::Loaded {
                                     generation,
                                     page_id,
+                                    decode_key,
                                     decoded,
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                            ctx.request_repaint();
+                        }
+                        AnimationCommand::RenderFrame {
+                            generation,
+                            effects_revision,
+                            page_id,
+                            frame_index,
+                            pixels,
+                            width,
+                            height,
+                            effects,
+                            max_side,
+                            downscale_filter,
+                        } => {
+                            if generation != worker_generation.load(Ordering::Acquire)
+                                || effects_revision
+                                    != worker_effects_revision.load(Ordering::Acquire)
+                            {
+                                continue;
+                            }
+                            let mut image = color_image_within_texture_limit(
+                                &pixels,
+                                [width, height],
+                                max_side,
+                                downscale_filter,
+                            );
+                            if effects != ViewEffects::default() {
+                                image = apply_effects_to_image(&image, effects);
+                            }
+                            if generation != worker_generation.load(Ordering::Acquire)
+                                || effects_revision
+                                    != worker_effects_revision.load(Ordering::Acquire)
+                            {
+                                continue;
+                            }
+                            if event_tx
+                                .send(AnimationEvent::FrameRendered {
+                                    generation,
+                                    effects_revision,
+                                    page_id,
+                                    frame_index,
+                                    effects,
+                                    max_side,
+                                    image: Arc::new(image),
                                 })
                                 .is_err()
                             {
@@ -196,30 +361,80 @@ impl AnimationWorker {
                         }
                     }
                 }
-            });
+            })
+            .ok()?;
 
-        Self { tx, rx, generation }
+        Some(Self {
+            tx,
+            rx,
+            generation,
+            effects_revision,
+        })
     }
 
     fn set_generation(&self, generation: u64) {
         self.generation.store(generation, Ordering::Release);
     }
 
-    fn enqueue(
+    fn current_effects_revision(&self) -> u64 {
+        self.effects_revision.load(Ordering::Acquire)
+    }
+
+    fn bump_effects_revision(&self) -> u64 {
+        self.effects_revision
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+    }
+
+    fn enqueue_load(
         &self,
         generation: u64,
         page_id: PageId,
+        decode_key: AnimationDecodeKey,
         source: SharedSource,
         page_index: usize,
-        target_long_edge: u32,
-    ) {
-        let _ = self.tx.send(AnimationCommand::Load {
-            generation,
-            page_id,
-            source,
-            page_index,
-            target_long_edge,
-        });
+        decode_options: DecodeOptions,
+    ) -> bool {
+        self.tx
+            .send(AnimationCommand::Load {
+                generation,
+                page_id,
+                decode_key,
+                source,
+                page_index,
+                decode_options,
+            })
+            .is_ok()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue_render_frame(
+        &self,
+        generation: u64,
+        effects_revision: u64,
+        page_id: PageId,
+        frame_index: usize,
+        pixels: PagePixels,
+        width: usize,
+        height: usize,
+        effects: ViewEffects,
+        max_side: usize,
+        downscale_filter: CpuScaleFilter,
+    ) -> bool {
+        self.tx
+            .send(AnimationCommand::RenderFrame {
+                generation,
+                effects_revision,
+                page_id,
+                frame_index,
+                pixels,
+                width,
+                height,
+                effects,
+                max_side,
+                downscale_filter,
+            })
+            .is_ok()
     }
 
     fn cancel_blocking(&self, next_generation: u64) {
@@ -278,7 +493,7 @@ impl SuiSuiViewApp {
             };
             if matches!(
                 self.session.animations.entries.get(&page_id),
-                Some(PageAnimationEntry::Ready(_) | PageAnimationEntry::Loading)
+                Some(PageAnimationEntry::Ready(_) | PageAnimationEntry::Loading(_))
             ) {
                 return true;
             }
@@ -349,45 +564,107 @@ impl SuiSuiViewApp {
         }
     }
 
+    fn ensure_animation_worker(&mut self) -> Option<&AnimationWorker> {
+        if self.animation_worker.is_none() {
+            self.animation_worker =
+                AnimationWorker::try_new(self.egui_ctx.clone(), self.animation_generation);
+        }
+        self.animation_worker.as_ref()
+    }
+
     fn drain_animation_events(&mut self, ctx: &egui::Context) {
-        let events: Vec<AnimationEvent> = match self.animation_worker.as_ref() {
-            Some(worker) => {
-                let mut collected = Vec::new();
-                while let Ok(event) = worker.rx.try_recv() {
-                    collected.push(event);
+        let (events, active_effects_revision): (Vec<AnimationEvent>, u64) =
+            match self.animation_worker.as_ref() {
+                Some(worker) => {
+                    let mut collected = Vec::new();
+                    while let Ok(event) = worker.rx.try_recv() {
+                        collected.push(event);
+                    }
+                    (collected, worker.current_effects_revision())
                 }
-                collected
-            }
-            None => return,
-        };
+                None => return,
+            };
         if events.is_empty() {
             return;
         }
         let now = Instant::now();
         let pass = ctx.cumulative_pass_nr();
+        let current_effects = self.display_effects();
+        let current_max_side = ctx.input(|input| input.max_texture_side);
         let mut added_ready = false;
+        let mut uploaded_frame = false;
         for event in events {
-            if event.generation != self.animation_generation {
-                continue;
-            }
-            match event.decoded {
-                Some(data) => {
-                    self.session.animations.entries.insert(
-                        event.page_id,
-                        PageAnimationEntry::Ready(ActiveAnimation::new(data, now, pass)),
-                    );
-                    added_ready = true;
+            match event {
+                AnimationEvent::Loaded {
+                    generation,
+                    page_id,
+                    decode_key,
+                    decoded,
+                } => {
+                    if generation != self.animation_generation {
+                        continue;
+                    }
+                    match decoded {
+                        Some(data) => {
+                            let entry = match self.session.animations.entries.remove(&page_id) {
+                                Some(PageAnimationEntry::Ready(existing)) => {
+                                    PageAnimationEntry::Ready(existing.upgraded(data, decode_key))
+                                }
+                                _ => PageAnimationEntry::Ready(ActiveAnimation::new(
+                                    data, decode_key, now, pass,
+                                )),
+                            };
+                            self.session.animations.entries.insert(page_id, entry);
+                            added_ready = true;
+                        }
+                        None => match self.session.animations.entries.get_mut(&page_id) {
+                            Some(PageAnimationEntry::Ready(existing)) => {
+                                existing.pending_reload = None;
+                            }
+                            _ => {
+                                self.session
+                                    .animations
+                                    .entries
+                                    .insert(page_id, PageAnimationEntry::NotAnimated);
+                            }
+                        },
+                    }
                 }
-                None => {
-                    self.session
-                        .animations
-                        .entries
-                        .insert(event.page_id, PageAnimationEntry::NotAnimated);
+                AnimationEvent::FrameRendered {
+                    generation,
+                    effects_revision,
+                    page_id,
+                    frame_index,
+                    effects,
+                    max_side,
+                    image,
+                } => {
+                    if generation != self.animation_generation
+                        || effects_revision != active_effects_revision
+                    {
+                        continue;
+                    }
+                    let Some(PageAnimationEntry::Ready(anim)) =
+                        self.session.animations.entries.get_mut(&page_id)
+                    else {
+                        continue;
+                    };
+                    if anim.pending_render == Some((frame_index, effects, max_side)) {
+                        anim.pending_render = None;
+                    }
+                    if effects != current_effects || max_side != current_max_side {
+                        continue;
+                    }
+                    upload_animation_texture(ctx, anim, page_id, image);
+                    anim.uploaded_state = Some((frame_index, effects, max_side));
+                    uploaded_frame = true;
                 }
             }
         }
         if added_ready {
             self.prune_animation_cache();
+        }
+        if added_ready || uploaded_frame {
             ctx.request_repaint();
         }
     }
@@ -459,64 +736,186 @@ impl SuiSuiViewApp {
             return None;
         }
         let page_id = best_key.page_id;
-        if !self.session.animations.entries.contains_key(&page_id) {
+        let decode_options = self.decode_options();
+        let needed_key =
+            AnimationDecodeKey::for_page(self.session.target_long_edge, page, decode_options);
+
+        let initial_load_needed = match self.session.animations.entries.get(&page_id) {
+            None => true,
+            Some(PageAnimationEntry::Loading(loading_key)) => loading_key.needs_reload(needed_key),
+            Some(PageAnimationEntry::NotAnimated) => return None,
+            Some(PageAnimationEntry::Ready(_)) => false,
+        };
+        if initial_load_needed {
             if let Some(source) = self.session.source.clone() {
-                self.session
-                    .animations
-                    .entries
-                    .insert(page_id, PageAnimationEntry::Loading);
                 let generation = self.animation_generation;
-                let worker = self
-                    .animation_worker
-                    .get_or_insert_with(|| AnimationWorker::new(self.egui_ctx.clone(), generation));
-                worker.set_generation(generation);
-                worker.enqueue(
-                    generation,
-                    page_id,
-                    source,
-                    index,
-                    self.session.target_long_edge,
-                );
+                if let Some(worker) = self.ensure_animation_worker() {
+                    worker.set_generation(generation);
+                    if worker.enqueue_load(
+                        generation,
+                        page_id,
+                        needed_key,
+                        source,
+                        index,
+                        decode_options,
+                    ) {
+                        self.session
+                            .animations
+                            .entries
+                            .insert(page_id, PageAnimationEntry::Loading(needed_key));
+                    }
+                }
             }
             return None;
+        }
+        if !matches!(
+            self.session.animations.entries.get(&page_id),
+            Some(PageAnimationEntry::Ready(_))
+        ) {
+            return None;
+        }
+
+        // If the window grew or zoom increased substantially, reload higher-res
+        // frames in the background while keeping the current playback smooth.
+        let upgrade_needed = match self.session.animations.entries.get(&page_id) {
+            Some(PageAnimationEntry::Ready(anim)) => {
+                anim.decode_key.needs_reload(needed_key)
+                    && anim.pending_reload != Some(needed_key)
+            }
+            _ => false,
+        };
+        if upgrade_needed {
+            if let Some(source) = self.session.source.clone() {
+                let generation = self.animation_generation;
+                if let Some(worker) = self.ensure_animation_worker() {
+                    worker.set_generation(generation);
+                    if worker.enqueue_load(
+                        generation,
+                        page_id,
+                        needed_key,
+                        source,
+                        index,
+                        decode_options,
+                    ) {
+                        if let Some(PageAnimationEntry::Ready(anim)) =
+                            self.session.animations.entries.get_mut(&page_id)
+                        {
+                            anim.pending_reload = Some(needed_key);
+                        }
+                    }
+                }
+            }
         }
 
         let effects = self.display_effects();
         let max_side = ctx.input(|input| input.max_texture_side);
         let pass = ctx.cumulative_pass_nr();
         let downscale_filter = self.settings.expert_downscale.cpu.filter();
-        let PageAnimationEntry::Ready(anim) = self.session.animations.entries.get_mut(&page_id)?
-        else {
-            return None;
-        };
-        anim.last_used_pass = pass;
-        let frame_index = anim.frame_index.min(anim.data.frames.len().saturating_sub(1));
-        let needs_upload = anim.texture.is_none()
-            || anim.uploaded_state != Some((frame_index, effects, max_side));
-        if needs_upload {
+
+        enum UploadAction {
+            Ready,
+            OffThread {
+                frame_index: usize,
+                pixels: PagePixels,
+                width: usize,
+                height: usize,
+            },
+        }
+
+        let action = {
+            let PageAnimationEntry::Ready(anim) =
+                self.session.animations.entries.get_mut(&page_id)?
+            else {
+                return None;
+            };
+            anim.last_used_pass = pass;
+            let frame_index = anim
+                .frame_index
+                .min(anim.data.frames.len().saturating_sub(1));
             let frame = &anim.data.frames[frame_index];
-            let mut image = color_image_within_texture_limit(
-                &frame.pixels,
-                [frame.width, frame.height],
-                max_side,
-                downscale_filter,
-            );
-            if effects != ViewEffects::default() {
-                image = apply_effects_to_image(&image, effects);
+            let needs_off_thread = effects != ViewEffects::default()
+                || frame.width > max_side
+                || frame.height > max_side;
+            if !needs_off_thread {
+                if anim.texture.is_none()
+                    || anim.uploaded_state != Some((frame_index, effects, max_side))
+                {
+                    let image = color_image_within_texture_limit(
+                        &frame.pixels,
+                        [frame.width, frame.height],
+                        max_side,
+                        downscale_filter,
+                    );
+                    upload_animation_texture(ctx, anim, page_id, Arc::new(image));
+                    anim.uploaded_state = Some((frame_index, effects, max_side));
+                    anim.pending_render = None;
+                }
+                UploadAction::Ready
+            } else if anim.uploaded_state != Some((frame_index, effects, max_side))
+                && anim.pending_render != Some((frame_index, effects, max_side))
+            {
+                let pixels = frame.pixels.clone();
+                let width = frame.width;
+                let height = frame.height;
+                anim.pending_render = Some((frame_index, effects, max_side));
+                UploadAction::OffThread {
+                    frame_index,
+                    pixels,
+                    width,
+                    height,
+                }
+            } else {
+                UploadAction::Ready
             }
-            let image_data = egui::ImageData::Color(Arc::new(image));
-            match anim.texture.as_mut() {
-                Some(texture) => texture.set(image_data, TextureOptions::LINEAR),
-                None => {
-                    anim.texture = Some(ctx.load_texture(
-                        format!("anim-page-{}", page_id.0),
-                        image_data,
-                        TextureOptions::LINEAR,
-                    ));
+        };
+
+        if let UploadAction::OffThread {
+            frame_index,
+            pixels,
+            width,
+            height,
+        } = action
+        {
+            let generation = self.animation_generation;
+            let bump_revision = self.session.animations.last_render_effects
+                != Some((effects, max_side));
+            if bump_revision {
+                self.session.animations.last_render_effects = Some((effects, max_side));
+            }
+            let queued = if let Some(worker) = self.ensure_animation_worker() {
+                worker.set_generation(generation);
+                let effects_revision = if bump_revision {
+                    worker.bump_effects_revision()
+                } else {
+                    worker.current_effects_revision()
+                };
+                worker.enqueue_render_frame(
+                    generation,
+                    effects_revision,
+                    page_id,
+                    frame_index,
+                    pixels,
+                    width,
+                    height,
+                    effects,
+                    max_side,
+                    downscale_filter,
+                )
+            } else {
+                false
+            };
+            if !queued {
+                if let Some(PageAnimationEntry::Ready(anim)) =
+                    self.session.animations.entries.get_mut(&page_id)
+                {
+                    anim.pending_render = None;
                 }
             }
-            anim.uploaded_state = Some((frame_index, effects, max_side));
         }
+
+        let PageAnimationEntry::Ready(anim) = self.session.animations.entries.get(&page_id)? else {
+            return None;
+        };
         let texture = anim.texture.clone()?;
         let size = transformed_page_size(
             anim.data.original_width as f32,
@@ -528,6 +927,25 @@ impl SuiSuiViewApp {
             size,
             render_info: Some(PageRenderInfo::from_page(index, best_key, page)),
         })
+    }
+}
+
+fn upload_animation_texture(
+    ctx: &egui::Context,
+    anim: &mut ActiveAnimation,
+    page_id: PageId,
+    image: Arc<ColorImage>,
+) {
+    let image_data = egui::ImageData::Color(image);
+    match anim.texture.as_mut() {
+        Some(texture) => texture.set(image_data, TextureOptions::LINEAR),
+        None => {
+            anim.texture = Some(ctx.load_texture(
+                format!("anim-page-{}", page_id.0),
+                image_data,
+                TextureOptions::LINEAR,
+            ));
+        }
     }
 }
 
@@ -559,11 +977,20 @@ mod tests {
         })
     }
 
+    fn test_decode_key() -> AnimationDecodeKey {
+        AnimationDecodeKey {
+            target_long_edge: 1024,
+            apply_exif_orientation: true,
+            apply_embedded_icc: true,
+        }
+    }
+
     #[test]
     fn infinite_animation_loops_and_schedules_next_frame_delay() {
         let t0 = Instant::now();
         let mut anim = ActiveAnimation::new(
             synthetic_animation(&[50, 80], AnimationLoopCount::Infinite),
+            test_decode_key(),
             t0,
             1,
         );
@@ -589,6 +1016,7 @@ mod tests {
         let t0 = Instant::now();
         let mut anim = ActiveAnimation::new(
             synthetic_animation(&[40, 40], AnimationLoopCount::Finite(1)),
+            test_decode_key(),
             t0,
             1,
         );
@@ -599,5 +1027,29 @@ mod tests {
         assert!(anim.tick(t0 + Duration::from_millis(90)).is_none());
         assert_eq!(anim.frame_index, 1);
         assert!(anim.finished);
+    }
+
+    #[test]
+    fn decode_key_reloads_when_resolution_or_metadata_settings_change() {
+        let small = AnimationDecodeKey {
+            target_long_edge: 600,
+            apply_exif_orientation: true,
+            apply_embedded_icc: true,
+        };
+        let slight_resize = AnimationDecodeKey {
+            target_long_edge: 680,
+            ..small
+        };
+        let maximized = AnimationDecodeKey {
+            target_long_edge: 1600,
+            ..small
+        };
+        let exif_toggled = AnimationDecodeKey {
+            apply_exif_orientation: false,
+            ..small
+        };
+        assert!(!small.needs_reload(slight_resize));
+        assert!(small.needs_reload(maximized));
+        assert!(small.needs_reload(exif_toggled));
     }
 }
