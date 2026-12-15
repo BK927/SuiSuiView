@@ -14,9 +14,14 @@ use super::{
     prepare_image_with_image_crate, DecodeBackend, DecodeOptions, PageError, PageNotice,
     PreparedPage,
 };
-use rusqlite::{Connection, MAIN_DB};
+use rusqlite::config::DbConfig;
+use rusqlite::limits::Limit;
+use rusqlite::{Connection, ErrorCode, MAIN_DB};
 use std::borrow::Cow;
 use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use suisuiview_foundation::decoder_backend;
 
 const CLIP_SIGNATURE: &[u8; 8] = b"CSFCHUNK";
@@ -28,6 +33,17 @@ const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 const MAX_CLIP_SQLITE_BYTES: usize = 128 * 1024 * 1024;
 /// Cap the extracted preview image blob size.
 const MAX_CLIP_PREVIEW_BYTES: usize = 64 * 1024 * 1024;
+/// SQLite's own cap on any value or row it builds for the embedded database:
+/// the preview cap plus room for the row's other columns. Enforced while the
+/// value is produced, so a generated `zeroblob(…)` column fails before it
+/// allocates.
+const CLIP_SQLITE_LENGTH_LIMIT: usize = MAX_CLIP_PREVIEW_BYTES + 1024 * 1024;
+/// The preview lookup runs on the single page worker: a real file answers in
+/// microseconds, and nothing in a crafted schema may hold every book's pages
+/// for longer than this.
+const CLIP_QUERY_DEADLINE: Duration = Duration::from_secs(2);
+/// SQLite virtual-machine steps between deadline checks.
+const CLIP_PROGRESS_CHECK_OPS: i32 = 1000;
 
 pub(super) fn prepare_clip_preview(
     bytes: &[u8],
@@ -82,7 +98,16 @@ pub(super) fn prepare_clip_preview(
 /// Locate the embedded `CHNKSQLi` SQLite database inside a `CSFCHUNK` `.clip`
 /// container and read the flattened `CanvasPreview.ImageData` blob entirely in
 /// memory without touching the filesystem.
+///
+/// The database is untrusted: it opens read-only and defensive, with schema
+/// functions untrusted, values capped near the preview limit, `CanvasPreview`
+/// required to be an ordinary table (not a view), and the lookup interrupted
+/// after [`CLIP_QUERY_DEADLINE`].
 pub fn extract_clip_preview_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    extract_clip_preview_bytes_within(bytes, CLIP_QUERY_DEADLINE)
+}
+
+fn extract_clip_preview_bytes_within(bytes: &[u8], deadline: Duration) -> Result<Vec<u8>, String> {
     let sqlite_slice = find_clip_sqlite_chunk(bytes)?;
     if sqlite_slice.len() > MAX_CLIP_SQLITE_BYTES {
         return Err(format!(
@@ -107,23 +132,75 @@ pub fn extract_clip_preview_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
             Cow::Borrowed(sqlite_slice)
         };
 
-    let mut conn = Connection::open_in_memory()
-        .map_err(|error| format!("failed to open in-memory CLIP database: {error}"))?;
-    conn.deserialize_read_exact(
-        MAIN_DB,
-        Cursor::new(sqlite_bytes.as_ref()),
-        sqlite_bytes.len(),
-        true,
+    let mut conn = open_clip_database(&sqlite_bytes)?;
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let handler_timed_out = Arc::clone(&timed_out);
+    let stop_at = Instant::now() + deadline;
+    conn.progress_handler(
+        CLIP_PROGRESS_CHECK_OPS,
+        Some(move || {
+            let expired = Instant::now() >= stop_at;
+            if expired {
+                handler_timed_out.store(true, Ordering::Relaxed);
+            }
+            expired
+        }),
     )
-    .map_err(|error| format!("failed to deserialize CLIP embedded database: {error}"))?;
-    let _ = conn.execute_batch("PRAGMA query_only = ON;");
+    .map_err(|error| format!("failed to guard CLIP embedded database: {error}"))?;
+    let query_error = |context: &str, error: rusqlite::Error| {
+        if timed_out.load(Ordering::Relaxed) {
+            format!(
+                "CLIP embedded database did not answer within {} s",
+                deadline.as_secs_f32()
+            )
+        } else if error.sqlite_error_code() == Some(ErrorCode::TooBig) {
+            format!(
+                "CLIP CanvasPreview exceeds {} MiB limit",
+                MAX_CLIP_PREVIEW_BYTES / (1024 * 1024)
+            )
+        } else {
+            format!("{context}: {error}")
+        }
+    };
 
-    let mut stmt = conn
-        .prepare("SELECT ImageData FROM CanvasPreview WHERE ImageData IS NOT NULL LIMIT 1")
-        .map_err(|error| format!("CLIP file does not contain a CanvasPreview table: {error}"))?;
-    let preview: Vec<u8> = stmt
-        .query_row([], |row| row.get(0))
-        .map_err(|error| format!("CLIP file does not contain an embedded canvas preview: {error}"))?;
+    // A view (or a virtual table) named CanvasPreview could run arbitrary
+    // queries, such as an endless recursive CTE; real files store a table.
+    let kind: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT type, sql FROM main.sqlite_schema \
+             WHERE name = 'CanvasPreview' COLLATE NOCASE LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map(Some)
+        .or_else(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            error => Err(query_error("failed to read CLIP database schema", error)),
+        })?;
+    let Some((kind, sql)) = kind else {
+        return Err("CLIP file does not contain a CanvasPreview table".to_owned());
+    };
+    let is_virtual = sql.as_deref().is_none_or(|sql| {
+        sql.trim_start()
+            .get(..14)
+            .is_some_and(|head| head.eq_ignore_ascii_case("CREATE VIRTUAL"))
+    });
+    if kind != "table" || is_virtual {
+        return Err("CLIP CanvasPreview is not an ordinary table".to_owned());
+    }
+
+    let preview: Vec<u8> = conn
+        .query_row(
+            "SELECT ImageData FROM main.CanvasPreview WHERE ImageData IS NOT NULL LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| {
+            query_error(
+                "CLIP file does not contain an embedded canvas preview",
+                error,
+            )
+        })?;
     if preview.is_empty() {
         return Err("CLIP CanvasPreview image is empty".to_owned());
     }
@@ -134,6 +211,25 @@ pub fn extract_clip_preview_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
         ));
     }
     Ok(preview)
+}
+
+/// Deserialize the embedded database read-only into a connection configured
+/// for untrusted content.
+fn open_clip_database(sqlite_bytes: &[u8]) -> Result<Connection, String> {
+    let mut conn = Connection::open_in_memory()
+        .map_err(|error| format!("failed to open in-memory CLIP database: {error}"))?;
+    let harden = |conn: &Connection| -> rusqlite::Result<()> {
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+        let length_limit = i32::try_from(CLIP_SQLITE_LENGTH_LIMIT).unwrap_or(i32::MAX);
+        conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, length_limit)?;
+        Ok(())
+    };
+    harden(&conn).map_err(|error| format!("failed to harden CLIP database: {error}"))?;
+    conn.deserialize_read_exact(MAIN_DB, Cursor::new(sqlite_bytes), sqlite_bytes.len(), true)
+        .map_err(|error| format!("failed to deserialize CLIP embedded database: {error}"))?;
+    let _ = conn.execute_batch("PRAGMA query_only = ON;");
+    Ok(conn)
 }
 
 fn find_clip_sqlite_chunk(bytes: &[u8]) -> Result<&[u8], String> {
@@ -196,7 +292,10 @@ mod tests {
             sqlite_bytes[18] = 2;
             sqlite_bytes[19] = 2;
         }
+        clip_container(&sqlite_bytes)
+    }
 
+    fn clip_container(sqlite_bytes: &[u8]) -> Vec<u8> {
         let mut body = Vec::new();
         // CHNKHead (empty synthetic header chunk)
         body.extend_from_slice(b"CHNKHead");
@@ -205,7 +304,7 @@ mod tests {
         // CHNKSQLi
         body.extend_from_slice(CLIP_SQLITE_TAG);
         body.extend_from_slice(&(sqlite_bytes.len() as u64).to_be_bytes());
-        body.extend_from_slice(&sqlite_bytes);
+        body.extend_from_slice(sqlite_bytes);
         // CHNKFoot
         body.extend_from_slice(b"CHNKFoot");
         body.extend_from_slice(&0u64.to_be_bytes());
@@ -221,6 +320,89 @@ mod tests {
 
     fn build_synthetic_clip(preview_png: Option<&[u8]>) -> Vec<u8> {
         build_synthetic_clip_with_header(preview_png, false)
+    }
+
+    fn sqlite_with_schema(sql: &str) -> Vec<u8> {
+        let mut conn = Connection::open_in_memory().expect("create test sqlite");
+        conn.execute_batch(sql)
+            .expect("build crafted test database");
+        conn.serialize(MAIN_DB)
+            .expect("serialize test sqlite")
+            .to_vec()
+    }
+
+    /// Runs the extraction on its own thread so a regression fails the test
+    /// instead of hanging the suite.
+    fn extract_with_watchdog(
+        clip: Vec<u8>,
+        deadline: Duration,
+    ) -> (Result<Vec<u8>, String>, Duration) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let result = extract_clip_preview_bytes_within(&clip, deadline);
+            let _ = tx.send((result, started.elapsed()));
+        });
+        rx.recv_timeout(Duration::from_secs(60))
+            .expect("CLIP preview extraction hung")
+    }
+
+    #[test]
+    fn recursive_view_named_canvas_preview_fails_fast() {
+        let clip = clip_container(&sqlite_with_schema(
+            "CREATE VIEW CanvasPreview AS \
+             WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) \
+             SELECT CASE WHEN x < 0 THEN zeroblob(1) END AS ImageData FROM c;",
+        ));
+        let (result, elapsed) = extract_with_watchdog(clip, CLIP_QUERY_DEADLINE);
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("not an ordinary table"),
+            "unexpected error: {err}"
+        );
+        assert!(elapsed < CLIP_QUERY_DEADLINE, "took {elapsed:?}");
+    }
+
+    #[test]
+    fn huge_generated_preview_column_is_refused_before_allocating() {
+        let sqlite = sqlite_with_schema(
+            "CREATE TABLE CanvasPreview (MainId INTEGER PRIMARY KEY, \
+             ImageData BLOB GENERATED ALWAYS AS (zeroblob(999999999)) VIRTUAL); \
+             INSERT INTO CanvasPreview (MainId) VALUES (1);",
+        );
+        // SQLite itself refuses to build the value, so the ~1 GB blob is never
+        // allocated (the byte-count check after the query would come too late).
+        let conn = open_clip_database(&sqlite).expect("open crafted database");
+        let refused = conn
+            .query_row("SELECT ImageData FROM CanvasPreview", [], |row| {
+                row.get::<_, Vec<u8>>(0)
+            })
+            .unwrap_err();
+        assert_eq!(refused.sqlite_error_code(), Some(ErrorCode::TooBig));
+        drop(conn);
+
+        let (result, _) = extract_with_watchdog(clip_container(&sqlite), CLIP_QUERY_DEADLINE);
+        let err = result.unwrap_err();
+        assert!(err.contains("64 MiB"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn slow_preview_query_is_interrupted_at_the_deadline() {
+        // An ordinary table whose generated column does needless work per row
+        // (depending on MainId so SQLite cannot hoist it out of the scan).
+        // The column is added after the rows so building the fixture stays fast.
+        let clip = clip_container(&sqlite_with_schema(
+            "CREATE TABLE CanvasPreview (MainId INTEGER PRIMARY KEY); \
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000) \
+             INSERT INTO CanvasPreview (MainId) SELECT i FROM n; \
+             ALTER TABLE CanvasPreview ADD COLUMN ImageData BLOB GENERATED ALWAYS AS \
+             (CASE WHEN length(hex(zeroblob(200000 + MainId % 2))) < 0 THEN x'00' END) \
+             VIRTUAL;",
+        ));
+        let (result, elapsed) = extract_with_watchdog(clip, Duration::from_millis(100));
+        let err = result.unwrap_err();
+        assert!(err.contains("did not answer"), "unexpected error: {err}");
+        assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
     }
 
     #[test]
