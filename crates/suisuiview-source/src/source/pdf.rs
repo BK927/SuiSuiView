@@ -1,7 +1,8 @@
 //! Read-only `.pdf` book source (`format-pdf`).
 //!
 //! Late-binds an app-local `pdfium.dll` (next to the executable only; never
-//! loads arbitrary system libraries, matching `docs/NATIVE_DEPENDENCIES.md`).
+//! loads arbitrary system libraries) through the binding it shares with
+//! `native-ai`, `suisuiview_foundation::pdfium`.
 //! Each page is rendered on demand via PDFium and returned as an uncompressed
 //! 24-bit BMP so `suisuiview-render`'s fast BMP decoder displays it without
 //! intermediate PNG compression overhead.

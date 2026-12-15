@@ -45,7 +45,8 @@ wgpu.workspace = true
 zune-core.workspace = true
 zune-jpeg.workspace = true
 
-# Windows Imaging Component for HEIC/HEIF, JPEG XR and camera RAW.
+# Windows Imaging Component for HEIC/HEIF, JPEG XR, camera RAW and (without
+# native-avif) AVIF.
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, optional = true, features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
 

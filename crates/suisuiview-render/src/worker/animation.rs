@@ -64,8 +64,10 @@ pub struct DecodedAnimation {
     pub total_bytes: usize,
 }
 
-/// Fast header-only check for multi-frame GIF, Animated WebP, and APNG.
-/// Returns `None` in O(1) for ordinary static images without decoding pixels.
+/// Fast check for multi-frame GIF, Animated WebP, and APNG that never decodes
+/// pixels. WebP needs only its header and PNG only the chunks before `IDAT`,
+/// but a static GIF is walked block by block to its end (skipping image data,
+/// no LZW decoding), because a second frame could follow anywhere.
 pub fn detect_animated_format(bytes: &[u8]) -> Option<AnimatedFormat> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return is_animated_png_header(bytes).then_some(AnimatedFormat::Apng);

@@ -32,9 +32,9 @@ impl FormatDescriptor {
 }
 
 /// Whether this build decodes the system-codec formats (HEIC/HEIF, JPEG XR,
-/// camera RAW) through Windows Imaging Component (`format-wic`). Nothing is
-/// bundled: whether the user's Windows has the codec shows only when a page
-/// decodes.
+/// camera RAW) through Windows Imaging Component (`format-wic`), and AVIF too
+/// unless `native-avif` decodes it. Nothing is bundled: whether the user's
+/// Windows has the codec shows only when a page decodes.
 pub const WIC_DECODE: bool = cfg!(all(windows, feature = "format-wic"));
 
 /// Lists the file extensions (lowercase, with the dot) of the Windows image
@@ -162,7 +162,8 @@ fn lists_extension(installed: &[String], extension: &str) -> bool {
 }
 
 /// HEIC/HEIF, JPEG XR and camera RAW: formats only the user's Windows codecs
-/// decode, in any build.
+/// decode, in any build. Not AVIF: default builds also decode it through
+/// Windows codecs, but `native-avif` builds decode it themselves.
 pub fn is_system_codec_extension(extension: &str) -> bool {
     descriptor_for_extension(extension)
         .is_some_and(|descriptor| descriptor.policy == FormatPolicy::SystemCodecOnly)
