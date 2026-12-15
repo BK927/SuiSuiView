@@ -8,7 +8,9 @@
 //!
 //! The scan runs only for the strip: the first time a book is shown in it, at
 //! open or on switching to it. It also skips books whose page prefix costs a
-//! whole page (`BookSource::reads_page_prefix_cheaply`: 7Z and RAR). There a
+//! whole page (`BookSource::reads_page_prefix_cheaply`: 7Z and RAR), and stops
+//! as soon as a book finds out it does (a plugin without `source/readPrefix`,
+//! on its first read). There a
 //! prescan would decompress the whole book in the background, and in a solid
 //! archive an independent reader decodes every page before the one it wants,
 //! so even a window around the view would repeat the decoder's work. Those
@@ -86,29 +88,12 @@ impl StripDimScanWorker {
                     ) else {
                         continue;
                     };
-                    let mut batch: Vec<(PageId, [u32; 2])> = Vec::with_capacity(STRIP_DIM_BATCH);
-                    for (index, &page_id) in job.page_ids.iter().enumerate() {
-                        if job.generation != worker_generation.load(Ordering::Acquire) {
-                            break;
-                        }
-                        if let Some(dims) = scan_page_dimensions(source.as_ref(), index) {
-                            batch.push((page_id, dims));
-                        }
-                        if batch.len() >= STRIP_DIM_BATCH
-                            && !deliver_batch(
-                                &event_tx,
-                                &ctx,
-                                job.generation,
-                                std::mem::take(&mut batch),
-                            )
-                        {
-                            // Receiver dropped: abandon this book's scan.
-                            break;
-                        }
-                    }
-                    if !batch.is_empty() {
-                        deliver_batch(&event_tx, &ctx, job.generation, batch);
-                    }
+                    scan_pages(
+                        source.as_ref(),
+                        &job.page_ids,
+                        || job.generation == worker_generation.load(Ordering::Acquire),
+                        |dims| deliver_batch(&event_tx, &ctx, job.generation, dims),
+                    );
                 }
             });
 
@@ -178,6 +163,36 @@ fn validated_scan_source(
         }
         Ok(Some(_)) | Err(_) => None,
         Ok(None) => Some(original.clone()),
+    }
+}
+
+/// Reads the dimensions of `page_ids` in order and hands them to `deliver`
+/// in batches. Stops when `current` turns false (the scan was cancelled),
+/// when `deliver` reports the receiver gone, or as soon as `source` no longer
+/// reads a page prefix cheaply: a plugin without `source/readPrefix` finds
+/// that out on its first prefix read, and every later one would download the
+/// whole page and ask the plugin to fetch ahead of it.
+fn scan_pages(
+    source: &dyn BookSource,
+    page_ids: &[PageId],
+    current: impl Fn() -> bool,
+    mut deliver: impl FnMut(Vec<(PageId, [u32; 2])>) -> bool,
+) {
+    let mut batch: Vec<(PageId, [u32; 2])> = Vec::with_capacity(STRIP_DIM_BATCH);
+    for (index, &page_id) in page_ids.iter().enumerate() {
+        if !current() || !source.reads_page_prefix_cheaply() {
+            break;
+        }
+        if let Some(dims) = scan_page_dimensions(source, index) {
+            batch.push((page_id, dims));
+        }
+        if batch.len() >= STRIP_DIM_BATCH && !deliver(std::mem::take(&mut batch)) {
+            // Receiver dropped: abandon this book's scan.
+            return;
+        }
+    }
+    if !batch.is_empty() {
+        deliver(batch);
     }
 }
 
@@ -307,6 +322,10 @@ impl SuiSuiViewApp {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "scan_plugin_tests.rs"]
+mod plugin_tests;
 
 #[cfg(test)]
 mod tests {
