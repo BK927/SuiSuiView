@@ -1,13 +1,16 @@
 //! Deleting the current file (Delete / Shift+Delete).
 //!
 //! A request is planned on the UI thread from the open book alone, without
-//! touching the disk, so the confirmation dialog can check it again cheaply.
-//! The parts that do touch the disk — listing the folder for the book or image
-//! to open next, and the delete itself — run once, on a short-lived thread;
-//! the result comes back to the UI thread, which opens the next book or
-//! restores the current one. While it runs, the viewer takes no input and
-//! defers forwarded opens and folder refreshes, so nothing else acts on the
-//! book being deleted.
+//! touching the disk, so the confirmation dialog can check it again cheaply;
+//! paths are compared by spelling there, never canonicalized. The parts that
+//! do touch the disk — listing the folder for the book or image to open next,
+//! and the delete itself — run once, on a short-lived thread; the result
+//! comes back to the UI thread, which opens the next book or restores the
+//! current one. Background workers are asked to let go of the book's file
+//! all at once; the UI thread waits for them only briefly, and the delete
+//! thread waits for the rest before it touches the file. While it runs, the
+//! viewer takes no input and defers forwarded opens and folder refreshes, so
+//! nothing else acts on the book being deleted.
 
 use super::{
     commands::DeleteMode, opening::OpenViewFallback, perf, OpenOrigin, PendingDeleteDialog,
@@ -16,14 +19,44 @@ use super::{
 use crate::core::natural::cmp_natural;
 use crate::core::source::{classify_path, BookSource, SourceKind};
 use crate::core::worker::NavigationDirection;
-use crossbeam_channel::{bounded, Receiver, TryRecvError};
+use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, TryRecvError};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long closing the app waits for a delete still running, so a quit does
 /// not cut it off.
 const DELETE_EXIT_WAIT: Duration = Duration::from_secs(2);
+/// How long the UI thread waits, in all, for background workers to let go of
+/// the file being deleted. Idle workers answer at once; a busy one gets the
+/// rest of `DELETE_HANDLE_RELEASE_WAIT` on the delete thread.
+const DELETE_RELEASE_UI_WAIT: Duration = Duration::from_millis(100);
+/// How long the delete thread waits for workers that had not let go of the
+/// file within the UI thread's wait, before it deletes anyway.
+const DELETE_HANDLE_RELEASE_WAIT: Duration = Duration::from_secs(1);
+
+/// Workers asked to drop their handles on the file being deleted, each
+/// confirming on its receiver (or disconnecting when it has gone away).
+#[derive(Default)]
+pub(in crate::app) struct PendingHandleRelease(Vec<Receiver<()>>);
+
+impl PendingHandleRelease {
+    fn push(&mut self, ack: Option<Receiver<()>>) {
+        self.0.extend(ack);
+    }
+
+    /// Waits for the outstanding confirmations until `deadline`; the ones
+    /// still missing then stay for a later wait.
+    fn wait_until(&mut self, deadline: Instant) {
+        self.0
+            .retain(|ack| matches!(ack.recv_deadline(deadline), Err(RecvTimeoutError::Timeout)));
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn outstanding(&self) -> usize {
+        self.0.len()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::app) struct DeleteAfterPlan {
@@ -219,7 +252,7 @@ impl SuiSuiViewApp {
         // thumbnail cache, adjacent seed) and, for archive deletes, the open
         // session source itself so Windows does not hold an open file handle
         // against the target while Recycle Bin or remove_file runs.
-        self.release_handles_for_delete(&plan.target, plan.subject.origin);
+        let mut handles = self.release_handles_for_delete(&plan.target, plan.subject.origin);
 
         let DeleteAfterPlan {
             target,
@@ -233,7 +266,10 @@ impl SuiSuiViewApp {
         let spawned = std::thread::Builder::new()
             .name("suisuiview-delete".to_owned())
             .spawn(move || {
-                run_delete_thread_body(sender, ctx, || run_delete(mode, &thread_target, successor));
+                run_delete_thread_body(sender, ctx, || {
+                    handles.wait_until(Instant::now() + DELETE_HANDLE_RELEASE_WAIT);
+                    run_delete(mode, &thread_target, successor)
+                });
             });
         let job = DeleteJob {
             receiver,
@@ -254,28 +290,38 @@ impl SuiSuiViewApp {
         }
     }
 
+    /// Asks every background worker at once to drop what it holds of
+    /// `target`, then waits for them together, at most
+    /// `DELETE_RELEASE_UI_WAIT` (plus the animation worker's own wait), so a
+    /// busy worker cannot stall the UI thread. Workers that have not
+    /// confirmed by then are returned for the delete thread to wait on.
     pub(in crate::app) fn release_handles_for_delete(
         &mut self,
         target: &Path,
         origin: OpenOrigin,
-    ) {
-        self.cancel_strip_dim_scan_blocking();
-        self.cancel_animation_worker_blocking();
+    ) -> PendingHandleRelease {
+        let deadline = Instant::now() + DELETE_RELEASE_UI_WAIT;
+        let mut pending = PendingHandleRelease::default();
+        pending.push(self.cancel_strip_dim_scan(deadline));
         if let Some(worker) = self.debug_compare_worker.as_ref() {
-            worker.release_blocking();
+            pending.push(worker.begin_release());
         }
         self.session.debug_compare_inflight.clear();
         self.close_overview();
         if let Some(worker) = self.overview_worker.as_ref() {
-            worker.release_blocking();
+            pending.push(worker.begin_release());
         }
         if let Some(thumbnails) = self.bookmark_thumbnails.as_ref() {
-            thumbnails.evict_source_blocking(target);
+            pending.push(thumbnails.begin_evict_source(target));
         }
         self.drop_adjacent_seed_matching_path(target);
         if matches!(origin, OpenOrigin::ZipCbz | OpenOrigin::PluginFile) {
             self.session.source = None;
         }
+        // Waits on its own; the workers above release meanwhile.
+        self.cancel_animation_worker_blocking();
+        pending.wait_until(deadline);
+        pending
     }
 
     /// Applies a finished delete: open what comes next, or put the book back.
@@ -564,13 +610,58 @@ fn current_index(entries: &[PathBuf], current: &Path) -> Option<usize> {
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {
-    if left == right {
-        return true;
+    same_path_lexically(left, right)
+}
+
+/// Whether two paths spell the same location. Nothing touches the disk, so
+/// it is safe on the UI thread (a network share or a sleeping disk would
+/// stall a canonicalization): separators, `.` and `..` components and the
+/// `\\?\` prefix are normalized and, on Windows, letter case is ignored.
+/// Links, junctions and 8.3 short names are not resolved.
+pub(in crate::app) fn same_path_lexically(left: &Path, right: &Path) -> bool {
+    left == right || lexical_path_key(left) == lexical_path_key(right)
+}
+
+fn lexical_path_key(path: &Path) -> Vec<String> {
+    use std::path::{Component, Prefix};
+
+    let fold = |text: &std::ffi::OsStr| {
+        let text = text.to_string_lossy();
+        if cfg!(windows) {
+            text.to_lowercase()
+        } else {
+            text.into_owned()
+        }
+    };
+    let mut parts = Vec::new();
+    // Trailing `Normal` components a `..` may remove.
+    let mut names = 0usize;
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => parts.push(match prefix.kind() {
+                Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => {
+                    format!("{}:", char::from(drive).to_ascii_lowercase())
+                }
+                Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                    format!(r"\\{}\{}", fold(server), fold(share))
+                }
+                Prefix::Verbatim(name) => format!(r"\\?\{}", fold(name)),
+                Prefix::DeviceNS(name) => format!(r"\\.\{}", fold(name)),
+            }),
+            Component::RootDir => parts.push(String::from(r"\")),
+            Component::CurDir => {}
+            Component::ParentDir if names > 0 => {
+                parts.pop();
+                names -= 1;
+            }
+            Component::ParentDir => parts.push(String::from("..")),
+            Component::Normal(name) => {
+                parts.push(fold(name));
+                names += 1;
+            }
+        }
     }
-    match (left.canonicalize(), right.canonicalize()) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => false,
-    }
+    parts
 }
 
 fn should_confirm_delete(mode: DeleteMode, confirm_delete: bool) -> bool {
@@ -935,6 +1026,71 @@ mod tests {
         let respelled = dir.join("a").join("..").join("b").join("002.jpg");
         assert_eq!(current_index(&entries, &respelled), Some(1));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn paths_compare_by_spelling_without_the_disk() {
+        use super::same_path_lexically;
+
+        let base = Path::new(r"C:\Books\Series\Vol 1.cbz");
+        for same in [
+            r"C:\Books\Series\Vol 1.cbz",
+            r"C:/Books/Series/Vol 1.cbz",
+            r"C:\Books\.\Other\..\Series\Vol 1.cbz",
+            r"\\?\C:\Books\Series\Vol 1.cbz",
+        ] {
+            assert!(same_path_lexically(base, Path::new(same)), "{same}");
+        }
+        for other in [
+            r"C:\Books\Series\Vol 2.cbz",
+            r"D:\Books\Series\Vol 1.cbz",
+            r"C:\Books\Vol 1.cbz",
+            r"C:\Books\Series\..\Vol 1.cbz",
+        ] {
+            assert!(!same_path_lexically(base, Path::new(other)), "{other}");
+        }
+        #[cfg(windows)]
+        {
+            assert!(same_path_lexically(
+                base,
+                Path::new(r"c:\books\SERIES\vol 1.CBZ")
+            ));
+            assert!(same_path_lexically(
+                Path::new(r"\\Server\Share\Books\a.cbz"),
+                Path::new(r"\\?\UNC\server\share\books\A.cbz")
+            ));
+        }
+    }
+
+    #[test]
+    fn handle_release_waits_until_the_deadline_and_keeps_late_workers() {
+        use super::PendingHandleRelease;
+        use std::time::{Duration, Instant};
+
+        let (answered_tx, answered_rx) = crossbeam_channel::bounded(1);
+        let (gone_tx, gone_rx) = crossbeam_channel::bounded::<()>(1);
+        let (late_tx, late_rx) = crossbeam_channel::bounded(1);
+        let mut pending = PendingHandleRelease::default();
+        pending.push(Some(answered_rx));
+        pending.push(Some(gone_rx));
+        pending.push(Some(late_rx));
+        pending.push(None);
+        answered_tx.send(()).unwrap();
+        drop(gone_tx);
+
+        let started = Instant::now();
+        pending.wait_until(started + Duration::from_millis(30));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // Only the worker that has not answered is left for the delete thread.
+        assert_eq!(pending.outstanding(), 1);
+
+        let answer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            late_tx.send(()).unwrap();
+        });
+        pending.wait_until(Instant::now() + Duration::from_secs(5));
+        assert_eq!(pending.outstanding(), 0);
+        answer.join().unwrap();
     }
 
     #[test]

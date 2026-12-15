@@ -3064,6 +3064,136 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// A folder book of synthetic pages whose reads wait until `open` is set
+    /// (up to a few seconds), so a test can hold background workers busy.
+    /// Prefix reads return a tiny PNG; whole-page reads fail, so a thumbnail
+    /// worker never writes to the shared disk cache.
+    struct GatedFolderBook {
+        dir: PathBuf,
+        names: Vec<String>,
+        open: Arc<std::sync::atomic::AtomicBool>,
+        reads: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl GatedFolderBook {
+        fn new(dir: &Path, pages: usize, open: bool) -> Arc<Self> {
+            Arc::new(Self {
+                dir: dir.to_path_buf(),
+                names: (0..pages).map(|page| format!("{page:03}.png")).collect(),
+                open: Arc::new(std::sync::atomic::AtomicBool::new(open)),
+                reads: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            })
+        }
+
+        fn wait_open(&self) {
+            use std::sync::atomic::Ordering;
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !self.open.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+
+        fn reads(&self) -> usize {
+            self.reads.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl super::BookSource for GatedFolderBook {
+        fn title(&self) -> &str {
+            "gated"
+        }
+        fn source_path(&self) -> &Path {
+            &self.dir
+        }
+        fn book_id(&self) -> &str {
+            "gated-folder"
+        }
+        fn page_count(&self) -> usize {
+            self.names.len()
+        }
+        fn page_name(&self, index: usize) -> Option<&str> {
+            self.names.get(index).map(String::as_str)
+        }
+        fn page_file_path(&self, index: usize) -> Option<PathBuf> {
+            Some(self.dir.join(self.names.get(index)?))
+        }
+        fn read_page(&self, _index: usize) -> Result<Vec<u8>, crate::core::source::SourceError> {
+            self.wait_open();
+            Err(crate::core::source::SourceError::Unsupported(
+                "synthetic".to_owned(),
+            ))
+        }
+        fn read_page_prefix(
+            &self,
+            _index: usize,
+            _max_bytes: usize,
+        ) -> Result<Vec<u8>, crate::core::source::SourceError> {
+            self.wait_open();
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::new(2, 3)
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            Ok(png.into_inner())
+        }
+        fn reads_page_prefix_cheaply(&self) -> bool {
+            true
+        }
+    }
+
+    fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if condition() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        condition()
+    }
+
+    #[test]
+    fn delete_handle_release_waits_for_busy_workers_together_and_briefly() {
+        use std::time::{Duration, Instant};
+
+        let dir = temp_test_dir("delete-release-bounded");
+        let (mut app, ctx, _) = strip_test_app(&dir, "release-bounded", 4, false);
+        let book = GatedFolderBook::new(&dir, 4, false);
+        app.session.source = Some(book.clone());
+        app.session.open_origin = Some(super::OpenOrigin::Folder);
+        // Two workers busy on the book: the strip prescan and the bookmark
+        // thumbnail worker each wait inside a page read.
+        app.kick_strip_dim_scan();
+        assert!(wait_until(|| book.reads() >= 1));
+        let mut thumbnails = super::ui::BookmarkThumbnails::new(ctx.clone());
+        thumbnails.prewarm(
+            Some(book.clone()),
+            "gated-folder",
+            None,
+            0,
+            Some("000.png"),
+            crate::core::worker::DecodeOptions::default(),
+        );
+        assert!(wait_until(|| book.reads() >= 2));
+        app.bookmark_thumbnails = Some(thumbnails);
+
+        let started = Instant::now();
+        let pending =
+            app.release_handles_for_delete(&dir.join("000.png"), super::OpenOrigin::Folder);
+        let waited = started.elapsed();
+
+        // Each worker used to get its own 200 ms in turn.
+        assert!(waited < Duration::from_millis(300), "UI waited {waited:?}");
+        assert_eq!(
+            pending.outstanding(),
+            2,
+            "busy workers are left to the delete thread"
+        );
+        book.open.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn page_arrows_ignore_clicks_while_delete_is_in_progress() {
         let dir = temp_test_dir("delete-guards-page-arrows");

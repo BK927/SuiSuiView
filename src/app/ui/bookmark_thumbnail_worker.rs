@@ -374,14 +374,10 @@ fn thumbnail_request_matches_path(request: &QueuedThumbnailRequest, target: &Pat
     }
 }
 
+/// By spelling only: an eviction must answer at once even when a cached
+/// book sits on a share that stopped responding.
 fn paths_match(left: &Path, right: &Path) -> bool {
-    if left == right {
-        return true;
-    }
-    match (left.canonicalize(), right.canonicalize()) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => false,
-    }
+    crate::app::deletion::same_path_lexically(left, right)
 }
 
 #[derive(Clone)]

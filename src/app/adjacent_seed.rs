@@ -156,16 +156,11 @@ impl SuiSuiViewApp {
     /// successor). Used before deleting a file so no cached archive handle
     /// outlives the delete request.
     pub(in crate::app) fn drop_adjacent_seed_matching_path(&mut self, target: &Path) {
-        let canonical_target = target.canonicalize().ok();
-        let matches_target = |path: &Path| {
-            if path == target {
-                return true;
-            }
-            canonical_target.as_ref().is_some_and(|canon| {
-                path.canonicalize()
-                    .is_ok_and(|candidate| candidate == *canon)
-            })
-        };
+        // Compared by spelling: this runs on the UI thread, where a
+        // canonicalization could stall on a network share. The seeds' paths
+        // come from listing the folder the open book was opened from, so
+        // they spell its siblings the way the delete target is spelled.
+        let matches_target = |path: &Path| same_path(path, target);
         // Drop matching entries inline on this thread rather than off-thread so
         // their OS file handles are closed before deletion starts.
         self.adjacent_seed_cache.retain(|cache| {
@@ -545,11 +540,10 @@ fn adjacent_seed_matches_successor(
         && expected_path.is_none_or(|path| same_path(cache_path, path))
 }
 
+/// By spelling, since both callers run on the UI thread (see
+/// `same_path_lexically`).
 fn same_path(left: &Path, right: &Path) -> bool {
-    match (left.canonicalize(), right.canonicalize()) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => left == right,
-    }
+    super::deletion::same_path_lexically(left, right)
 }
 
 pub(in crate::app) fn prepare_seeded_first_page(

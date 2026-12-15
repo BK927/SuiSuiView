@@ -25,7 +25,7 @@ use std::io::Cursor;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::Instant;
 
 /// Header prefix read per page; enough for every supported format's dimension
 /// fields without pulling the whole image.
@@ -137,19 +137,24 @@ impl StripDimScanWorker {
         }));
     }
 
-    pub(in crate::app) fn cancel_blocking(&self, next_generation: u64) {
+    /// Stops the current scan and asks the worker to confirm it let go of the
+    /// scanned source; the confirmation arrives on the returned receiver.
+    /// Blocks at most until `deadline`, and only when the request queue is
+    /// full of stale jobs.
+    pub(in crate::app) fn cancel(
+        &self,
+        next_generation: u64,
+        deadline: Instant,
+    ) -> Option<Receiver<()>> {
         self.set_generation(next_generation);
         // Drain any buffered batches so a worker blocked on `deliver_batch`
         // wakes immediately and drops its source handle.
         while self.rx.try_recv().is_ok() {}
         let (done_tx, done_rx) = bounded(1);
-        if self
-            .tx
-            .send_timeout(StripDimScanCommand::Sync(done_tx), Duration::from_millis(50))
-            .is_ok()
-        {
-            let _ = done_rx.recv_timeout(Duration::from_millis(200));
-        }
+        self.tx
+            .send_deadline(StripDimScanCommand::Sync(done_tx), deadline)
+            .ok()
+            .map(|()| done_rx)
     }
 
     pub(in crate::app) fn try_recv(&self) -> Option<StripDimBatch> {
@@ -257,11 +262,15 @@ impl SuiSuiViewApp {
             .enqueue(generation, source, page_ids);
     }
 
-    pub(in crate::app) fn cancel_strip_dim_scan_blocking(&mut self) {
+    /// Cancels the prescan (see `StripDimScanWorker::cancel`); the receiver
+    /// confirms the worker let go of the book.
+    pub(in crate::app) fn cancel_strip_dim_scan(
+        &mut self,
+        deadline: Instant,
+    ) -> Option<Receiver<()>> {
         self.strip_dim_scan_generation = self.strip_dim_scan_generation.wrapping_add(1);
-        if let Some(worker) = self.strip_dim_scan.as_ref() {
-            worker.cancel_blocking(self.strip_dim_scan_generation);
-        }
+        let worker = self.strip_dim_scan.as_ref()?;
+        worker.cancel(self.strip_dim_scan_generation, deadline)
     }
 
     pub(in crate::app) fn drain_strip_dim_scan_events(&mut self) {

@@ -280,18 +280,17 @@ impl BookmarkThumbnails {
         }
     }
 
-    pub(in crate::app) fn evict_source_blocking(&self, path: &Path) {
+    /// Asks the worker to drop its cached and queued sources for `path`; the
+    /// returned receiver confirms it did. Does not wait.
+    pub(in crate::app) fn begin_evict_source(&self, path: &Path) -> Option<Receiver<()>> {
         let (done_tx, done_rx) = bounded(1);
-        if self
-            .command_tx
+        self.command_tx
             .send(BookmarkThumbnailCommand::EvictSource {
                 path: path.to_path_buf(),
                 done: done_tx,
             })
-            .is_ok()
-        {
-            let _ = done_rx.recv_timeout(Duration::from_millis(200));
-        }
+            .ok()
+            .map(|()| done_rx)
     }
 
     pub(in crate::app) fn forget_removed_bookmark_key(
@@ -856,8 +855,9 @@ mod tests {
         }
         assert_eq!(thumbnails.inflight.len(), 4);
 
-        thumbnails.evict_source_blocking(&book);
+        let evicted = thumbnails.begin_evict_source(&book).unwrap();
         release_tx.send(()).unwrap();
+        evicted.recv_timeout(Duration::from_secs(2)).unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         while !thumbnails.inflight.is_empty() && Instant::now() < deadline {
             thumbnails.drain(&ctx);

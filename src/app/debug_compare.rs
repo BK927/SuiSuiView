@@ -61,14 +61,16 @@ impl DebugCompareWorker {
         let _ = self.command_tx.send(DebugCompareCommand::Prepare(request));
     }
 
-    /// Cancel queued compare decodes and wait briefly for the current one to
-    /// drop its `SharedSource` handle (e.g. before deleting an open archive).
-    pub(in crate::app) fn release_blocking(&self) {
+    /// Cancel queued compare decodes; the returned receiver confirms the
+    /// current one dropped its `SharedSource` handle (e.g. before deleting an
+    /// open archive). Does not wait.
+    pub(in crate::app) fn begin_release(&self) -> Option<Receiver<()>> {
         self.generation.fetch_add(1, Ordering::AcqRel);
         let (done_tx, done_rx) = bounded(1);
-        if self.command_tx.send(DebugCompareCommand::Sync(done_tx)).is_ok() {
-            let _ = done_rx.recv_timeout(Duration::from_millis(200));
-        }
+        self.command_tx
+            .send(DebugCompareCommand::Sync(done_tx))
+            .ok()
+            .map(|()| done_rx)
     }
 
     pub(in crate::app) fn try_recv(&self) -> Option<DebugCompareEvent> {

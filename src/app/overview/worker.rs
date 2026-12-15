@@ -16,7 +16,6 @@ use egui::ColorImage;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::thread;
-use std::time::Duration;
 
 /// Long edge of a decoded thumbnail in pixels: sharp for a ~150-point cell at
 /// 200% scaling, about 0.3 MB per page.
@@ -92,11 +91,14 @@ impl OverviewWorker {
         let _ = self.commands.send(command);
     }
 
-    pub(in crate::app) fn release_blocking(&self) {
+    /// Asks the thread to drop queued work and open archive handles; the
+    /// returned receiver confirms it did. Does not wait.
+    pub(in crate::app) fn begin_release(&self) -> Option<Receiver<()>> {
         let (done_tx, done_rx) = bounded(1);
-        if self.commands.send(OverviewCommand::ReleaseSync(done_tx)).is_ok() {
-            let _ = done_rx.recv_timeout(Duration::from_millis(200));
-        }
+        self.commands
+            .send(OverviewCommand::ReleaseSync(done_tx))
+            .ok()
+            .map(|()| done_rx)
     }
 }
 
