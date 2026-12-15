@@ -110,6 +110,12 @@ pub(super) struct GpuPaintRequest {
     /// path so a continuous zoom does not re-render the quality downscale at a new
     /// content key every frame.
     pub(super) zoom_in_motion: bool,
+    /// Set while this draw's display size animates or changes from frame to frame
+    /// (a page-turn transition leg, a live window resize). Such a draw renders
+    /// single-pass straight from its source instead of through the EASU and
+    /// quality-downscale caches, whose entries are keyed on the display size and
+    /// would be allocated anew, and evict other pages, on every frame.
+    pub(super) size_in_motion: bool,
     pub(super) linear_downscale: bool,
     pub(super) inspection: Option<GpuInspection>,
 }
@@ -161,6 +167,7 @@ struct GpuEffectCallback {
     opacity: f32,
     deband: ResolvedDeband,
     zoom_in_motion: bool,
+    size_in_motion: bool,
     linear_downscale: bool,
     background_refine: bool,
     inspection: Option<GpuInspection>,
@@ -289,6 +296,7 @@ impl CallbackTrait for GpuEffectCallback {
                 display_rect,
                 self.opacity,
                 self.zoom_in_motion,
+                self.size_in_motion,
                 self.deband,
                 &self.ctx,
             );

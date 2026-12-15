@@ -249,6 +249,7 @@ impl SuiSuiViewApp {
                 deband: side.resolved_deband(),
                 opacity: 1.0,
                 zoom_in_motion: false,
+                size_in_motion: self.session.view_target_settle.viewer_resized(),
             },
         );
     }

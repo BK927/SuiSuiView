@@ -58,6 +58,7 @@ impl GpuPaintResources {
         display_rect: GpuDisplayRect,
         opacity: f32,
         zoom_in_motion: bool,
+        size_in_motion: bool,
         deband: ResolvedDeband,
         ctx: &egui::Context,
     ) -> GpuDrawState {
@@ -85,6 +86,7 @@ impl GpuPaintResources {
             display_rect,
             opacity,
             zoom_in_motion,
+            size_in_motion,
             deband,
             deband_pin.as_ref(),
             ctx,
@@ -113,6 +115,7 @@ impl GpuPaintResources {
         display_rect: GpuDisplayRect,
         opacity: f32,
         zoom_in_motion: bool,
+        size_in_motion: bool,
         deband: ResolvedDeband,
         debanded: Option<&Arc<GpuIntermediateTexture>>,
         ctx: &egui::Context,
@@ -182,6 +185,7 @@ impl GpuPaintResources {
                 wgpu_downscale_method,
                 display_rect,
                 opacity,
+                size_in_motion,
                 deband,
                 debanded,
                 ctx,
@@ -190,8 +194,12 @@ impl GpuPaintResources {
             }
             self.display_scale_capture.fallback(slot_id, false);
         }
+        // EASU + RCAS caches its EASU pass at the display size. A draw whose size
+        // moves every frame skips that cache and samples EASU in the single pass
+        // below, unsharpened for the few frames it is in motion.
         if let Some(rcas_method) = effective_upscaler
             .rcas_shader_method_id()
+            .filter(|_| !size_in_motion)
             .filter(|_| super::pools::fits_u32_texture_limit(device, display_rect.visible_size))
         {
             let plan = easu_cache_plan(
@@ -329,7 +337,13 @@ impl GpuPaintResources {
                 opacity,
             );
         }
+        // The quality downscale caches its output at the full display size, so a
+        // draw whose size moves every frame (a page-turn leg, a live resize) would
+        // allocate a fresh final, plus scratch, per frame and evict other pages.
+        // It filters in the single pass below instead; that kernel is exact up to
+        // its 4px tap window (Lanczos3 through 1.33x) and allocates nothing.
         if scale_plan.direction == WgpuScaleDirection::Downscale
+            && !size_in_motion
             && can_use_separable_downscale(
                 device,
                 effective_downscaler,
@@ -409,6 +423,7 @@ impl GpuPaintResources {
         downscaler: WgpuDownscaleMethod,
         display_rect: GpuDisplayRect,
         opacity: f32,
+        size_in_motion: bool,
         deband: ResolvedDeband,
         debanded: Option<&Arc<GpuIntermediateTexture>>,
         ctx: &egui::Context,
@@ -503,6 +518,7 @@ impl GpuPaintResources {
             downscaler,
             display_rect,
             opacity,
+            size_in_motion,
             intermediate,
         ))
     }
@@ -518,6 +534,7 @@ impl GpuPaintResources {
         downscaler: WgpuDownscaleMethod,
         display_rect: GpuDisplayRect,
         opacity: f32,
+        size_in_motion: bool,
         intermediate: Arc<GpuIntermediateTexture>,
     ) -> GpuDrawState {
         let sr_output_size = output_size_for_effects(intermediate.size, effects);
@@ -548,12 +565,16 @@ impl GpuPaintResources {
                 )
                 .with_intermediate_pin(intermediate);
         }
-        if can_use_separable_downscale(
-            device,
-            post_downscaler,
-            sr_output_size,
-            display_rect.full_size,
-        ) {
+        // A size in motion skips the size-keyed downscale cache (see
+        // `resolve_draw_state`) and samples the cached SR output single-pass.
+        if !size_in_motion
+            && can_use_separable_downscale(
+                device,
+                post_downscaler,
+                sr_output_size,
+                display_rect.full_size,
+            )
+        {
             return self
                 .prepare_separable_downscale_draw_state(
                     device,

@@ -27,6 +27,7 @@ fn prepare_frame(
     display: GpuDisplayRect,
     upscaler: WgpuUpscaleMethod,
     downscaler: WgpuDownscaleMethod,
+    size_in_motion: bool,
 ) -> (wgpu::CommandEncoder, GpuDrawState) {
     let source_bind_group = fixture
         .resources
@@ -54,6 +55,7 @@ fn prepare_frame(
         display,
         1.0,
         false,
+        size_in_motion,
         ResolvedDeband::Off,
         &egui::Context::default(),
     );
@@ -95,6 +97,7 @@ fn separable_downscale_scratch_is_not_pinned_by_the_draw_state() {
             full_rect(target),
             WgpuUpscaleMethod::None,
             downscaler,
+            false,
         );
         assert_eq!(
             draw_state.intermediate_byte_size,
@@ -322,5 +325,86 @@ fn single_pass_downscale_stretches_the_kernel_by_the_full_scale() {
             worst <= 2,
             "2D single-pass downscale differs from the CPU reference by {worst} levels"
         );
+    });
+}
+
+#[test]
+#[ignore = "requires a local WGPU adapter; checks moving draws stay out of the size-keyed caches"]
+fn draws_in_motion_allocate_nothing_and_settle_into_the_cache() {
+    pollster::block_on(async {
+        let Some((device, queue)) = smoke_device().await else {
+            eprintln!("Skipping motion cache test: no adapter available");
+            return;
+        };
+        // BookFlip2d-like legs at 1440p: a page squeezed horizontally to 82-99% of
+        // its settled width over consecutive frames. Native pages then downscale
+        // (below the 0.985 near-native gate), larger decodes downscale through the
+        // separable path, and small pages upscale through EASU + RCAS.
+        let cases = [
+            ([1016usize, 1440], 1016u32, WgpuUpscaleMethod::None),
+            ([2032, 2880], 1016, WgpuUpscaleMethod::None),
+            ([800, 1131], 1018, WgpuUpscaleMethod::WgslFsr1EasuRcas),
+        ];
+        for (source_size, settled_width, upscaler) in cases {
+            let mut fixture = DownscaleSmokeFixture::new(&device, &queue, source_size);
+            let downscaler = WgpuDownscaleMethod::PyramidLanczos3;
+            for step in 0..8u32 {
+                let width = settled_width * (82 + 2 * step) / 100;
+                let (encoder, draw_state) = prepare_frame(
+                    &device,
+                    &queue,
+                    &mut fixture,
+                    0,
+                    full_rect([width, 1440]),
+                    upscaler,
+                    downscaler,
+                    true,
+                );
+                assert!(
+                    fixture.resources.intermediate_textures.is_empty()
+                        && fixture.resources.frame_transients.is_empty()
+                        && draw_state.intermediate_byte_size == 0,
+                    "{source_size:?} at width {width}: a draw in motion must not allocate"
+                );
+                let pixels = render_draw_state(
+                    &device,
+                    &queue,
+                    encoder,
+                    &fixture.resources,
+                    &draw_state,
+                    [width, 1440],
+                );
+                assert!(
+                    pixels.chunks_exact(4).any(|pixel| pixel[3] != 0),
+                    "{source_size:?} at width {width}: the moving page must still draw"
+                );
+            }
+            // Once the size holds, the settled draw renders into the cache.
+            let settled = [settled_width * 9 / 10, 1440];
+            let (encoder, draw_state) = prepare_frame(
+                &device,
+                &queue,
+                &mut fixture,
+                0,
+                full_rect(settled),
+                upscaler,
+                downscaler,
+                false,
+            );
+            assert_eq!(
+                fixture.resources.intermediate_textures.len(),
+                1,
+                "{source_size:?}: the settled draw caches its display-size output"
+            );
+            fixture.resources.release_frame_transients();
+            drop(render_draw_state(
+                &device,
+                &queue,
+                encoder,
+                &fixture.resources,
+                &draw_state,
+                settled,
+            ));
+        }
     });
 }

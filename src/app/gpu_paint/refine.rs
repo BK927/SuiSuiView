@@ -368,6 +368,7 @@ impl GpuPaintResources {
                     intent.downscaler,
                     intent.display,
                     intent.opacity,
+                    false,
                     intermediate,
                 );
                 if let Some((inspection, destination, draw_id)) = intent.inspection {

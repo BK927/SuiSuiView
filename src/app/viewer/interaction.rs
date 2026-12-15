@@ -487,6 +487,26 @@ fn original_inspection_target_long_edge(
 pub(in crate::app) struct ViewTargetSettle {
     applied: Option<ViewTargetSignature>,
     pending: Option<(u32, Instant)>,
+    /// Viewer size in device pixels on the previous frame.
+    viewer_size: Option<[u32; 2]>,
+    /// Whether the viewer changed size on this frame (a live resize step).
+    viewer_resized: bool,
+}
+
+impl ViewTargetSettle {
+    /// Record this frame's viewer size in device pixels and return whether it
+    /// changed since the previous frame.
+    pub(in crate::app) fn observe_viewer_size(&mut self, size_px: [u32; 2]) -> bool {
+        self.viewer_resized = self.viewer_size.is_some_and(|last| last != size_px);
+        self.viewer_size = Some(size_px);
+        self.viewer_resized
+    }
+
+    /// Whether the viewer is changing size on this frame. Pages drawn then skip
+    /// the GPU caches keyed on display size, which would miss on every step.
+    pub(in crate::app) fn viewer_resized(&self) -> bool {
+        self.viewer_resized
+    }
 }
 
 /// A comparable fingerprint of the inputs that drive the display target: the
