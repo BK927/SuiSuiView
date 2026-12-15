@@ -125,6 +125,7 @@ pub enum DecodeBackend {
     Wic,
     ZunePsd,
     ClipPreview,
+    CameraRawPreview,
     PdfiumAi,
 }
 
@@ -163,6 +164,7 @@ impl DecodeBackend {
             Self::Wic => "Windows Imaging Component",
             Self::ZunePsd => "zune PSD",
             Self::ClipPreview => "CLIP preview",
+            Self::CameraRawPreview => "RAW preview",
             Self::PdfiumAi => "pdfium AI",
         }
     }
@@ -190,6 +192,7 @@ impl DecodeBackend {
             Self::Wic => "wic",
             Self::ZunePsd => "zune-psd",
             Self::ClipPreview => "clip-preview",
+            Self::CameraRawPreview => "raw-preview",
             Self::PdfiumAi => "pdfium-ai",
         }
     }

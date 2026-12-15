@@ -34,6 +34,7 @@ fn cpu_geometry_pending_and_failed_preserve_rotation_flip_and_spread_size() {
                     PageVisual::Failed {
                         size: Some(size),
                         message: "memory budget".into(),
+                        missing_codec: None,
                     },
                 ] {
                     assert_eq!(page_visual_size(&visual), page_visual_size(&ready));
@@ -54,6 +55,7 @@ fn cpu_geometry_unknown_source_retains_existing_placeholder() {
         PageVisual::Failed {
             size: None,
             message: "decode failed".into(),
+            missing_codec: None,
         },
     ] {
         assert_eq!(page_visual_size(&visual), Vec2::new(900.0, 1300.0));

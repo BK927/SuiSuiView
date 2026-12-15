@@ -89,6 +89,14 @@ fn factory() -> windows::core::Result<IWICImagingFactory> {
 /// The first frame of `bytes` as straight-alpha RGBA, with its orientation
 /// and ICC profile, within the backend size limits.
 pub(crate) fn decode_wic(bytes: &[u8], codec: SystemCodec) -> Result<WicDecoded, WicError> {
+    if codec == SystemCodec::Heif
+        && suisuiview_foundation::formats::preview_missing_system_codec(SystemCodec::Hevc)
+    {
+        return Err(WicError::MissingCodec(SystemCodec::Hevc));
+    }
+    if suisuiview_foundation::formats::preview_missing_system_codec(codec) {
+        return Err(WicError::MissingCodec(codec));
+    }
     let map = |error: windows::core::Error| map_error(error, codec);
     let factory = factory().map_err(|error| WicError::Failed(format!("WIC: {error}")))?;
     // SAFETY: the stream reads `bytes`, which outlives every object below.
@@ -130,6 +138,9 @@ pub(crate) fn decode_wic(bytes: &[u8], codec: SystemCodec) -> Result<WicDecoded,
 
 fn map_error(error: windows::core::Error, codec: SystemCodec) -> WicError {
     let code = error.code();
+    if code == MF_E_TOPO_CODEC_NOT_FOUND && codec == SystemCodec::Heif {
+        return WicError::MissingCodec(SystemCodec::Hevc);
+    }
     let missing = code == WINCODEC_ERR_COMPONENTNOTFOUND
         || code == WINCODEC_ERR_COMPONENTINITIALIZEFAILURE
         || code == MF_E_TOPO_CODEC_NOT_FOUND;

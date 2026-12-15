@@ -284,7 +284,9 @@ impl SuiSuiViewApp {
         self.show_default_app_guidance(ui, i18n);
         if platform::is_packaged() {
             // The Store package declares its file types in its manifest, so
-            // there is nothing to register here.
+            // there is nothing to register here; still show passive codec status.
+            ui.add_space(8.0);
+            self.show_system_codec_status_section(ui, i18n);
             return;
         }
         ui.add_space(8.0);
@@ -295,7 +297,7 @@ impl SuiSuiViewApp {
             .retain_available_targets(&all_targets);
         // Windows-codec formats are listed only where the codec is installed.
         let installed = installed_system_codecs(ui.ctx());
-        if let Some(installed) = installed {
+        if let Some(installed) = installed.as_deref() {
             self.file_association_selection
                 .apply_system_codec_defaults(&all_targets, installed);
         }
@@ -304,7 +306,9 @@ impl SuiSuiViewApp {
             .copied()
             .filter(|target| {
                 !needs_system_codec(*target)
-                    || installed.is_some_and(|installed| system_codec_installed(*target, installed))
+                    || installed
+                        .as_deref()
+                        .is_some_and(|installed| system_codec_installed(*target, installed))
             })
             .collect();
 
@@ -371,6 +375,114 @@ impl SuiSuiViewApp {
                     self.show_file_association_category(ui, &targets, category, i18n);
                 },
             );
+        }
+
+        ui.add_space(8.0);
+        self.show_system_codec_status_section(ui, i18n);
+    }
+
+    pub(in crate::app) fn refresh_system_codecs_async(&self, ctx: &egui::Context) {
+        #[cfg(all(windows, feature = "format-wic"))]
+        {
+            let ctx = ctx.clone();
+            let _ = std::thread::Builder::new()
+                .name("suisuiview-codec-refresh".to_owned())
+                .spawn(move || {
+                    crate::core::formats::refresh_system_codecs();
+                    ctx.request_repaint();
+                });
+        }
+        #[cfg(not(all(windows, feature = "format-wic")))]
+        {
+            let _ = ctx;
+        }
+    }
+
+    fn show_system_codec_status_section(&mut self, ui: &mut egui::Ui, i18n: I18n) {
+        setting_group(
+            ui,
+            &i18n.text("codec.status.title"),
+            &i18n.text("codec.status.desc"),
+            |ui| {
+                self.show_system_codec_status_rows(ui, i18n);
+            },
+        );
+    }
+
+    pub(in crate::app) fn show_system_codec_status_rows(&mut self, ui: &mut egui::Ui, i18n: I18n) {
+        #[cfg(all(windows, feature = "format-wic"))]
+        {
+            use crate::core::formats::{StoreExtension, SystemCodec};
+            let installed = installed_system_codecs(ui.ctx());
+            let mut store_to_open: Option<StoreExtension> = None;
+            let mut should_refresh = false;
+
+            if let Some(installed) = installed.as_deref() {
+                for codec in SystemCodec::ALL {
+                    if codec == SystemCodec::Avif && cfg!(feature = "native-avif") {
+                        continue;
+                    }
+                    let present = codec.is_installed_in(installed);
+                    let (status_text, status_color) = if present {
+                        (
+                            i18n.text("codec.status.installed"),
+                            egui::Color32::from_rgb(122, 198, 148),
+                        )
+                    } else if codec == SystemCodec::CameraRaw {
+                        (
+                            i18n.text("codec.status.missing_raw_fallback"),
+                            egui::Color32::from_rgb(206, 178, 126),
+                        )
+                    } else {
+                        (
+                            i18n.text("codec.status.missing"),
+                            egui::Color32::from_rgb(206, 178, 126),
+                        )
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(codec.title())
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        ui.label(RichText::new(status_text).size(12.0).color(status_color));
+                        if !present {
+                            for ext in codec.store_extensions() {
+                                let ext_name = i18n.text(ext.label_key);
+                                let label = format!(
+                                    "{}: {}",
+                                    i18n.text("codec.status.open_store_short"),
+                                    ext_name
+                                );
+                                if ui.small_button(label).clicked() {
+                                    store_to_open = Some(*ext);
+                                }
+                            }
+                        }
+                    });
+                }
+            } else {
+                ui.label(
+                    RichText::new(i18n.text("codec.status.checking"))
+                        .size(12.0)
+                        .color(theme::TEXT_MUTED),
+                );
+            }
+
+            ui.add_space(4.0);
+            if ui.small_button(i18n.text("codec.status.refresh")).clicked() {
+                should_refresh = true;
+            }
+            if let Some(ext) = store_to_open {
+                self.open_store_codec_extension(ext, i18n);
+            }
+            if should_refresh {
+                self.refresh_system_codecs_async(ui.ctx());
+            }
+        }
+        #[cfg(not(all(windows, feature = "format-wic")))]
+        {
+            let _ = (ui, i18n);
         }
     }
 
@@ -837,7 +949,7 @@ fn system_codec_installed(target: FileAssociationTarget, installed: &[String]) -
 /// Extensions of the installed Windows image decoders, from the process-wide
 /// probe (`formats::installed_system_codecs`, registered in `main`) run on a
 /// background thread since it reads the registry; None until it finishes.
-fn installed_system_codecs(ctx: &egui::Context) -> Option<&'static [String]> {
+fn installed_system_codecs(ctx: &egui::Context) -> Option<std::sync::Arc<[String]>> {
     #[cfg(all(windows, feature = "format-wic"))]
     {
         use crate::core::formats;
@@ -861,7 +973,7 @@ fn installed_system_codecs(ctx: &egui::Context) -> Option<&'static [String]> {
     #[cfg(not(all(windows, feature = "format-wic")))]
     {
         let _ = ctx;
-        Some(&[])
+        Some(std::sync::Arc::from(Vec::new()))
     }
 }
 

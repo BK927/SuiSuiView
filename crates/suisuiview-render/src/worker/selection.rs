@@ -1,6 +1,6 @@
 use super::{
     bmp, clamp_target_long_edge, clip, display_dimensions_with_upscale, gif, jpeg, png,
-    prepare_image_with_image_crate, prepared_page_from_rgba, reject_oversized_original,
+    prepare_image_with_image_crate, prepared_page_from_rgba, raw_preview, reject_oversized_original,
     resize_rgba, DecodeBackend, DecodeOptions, FallbackFailure, PageError, PageNotice,
     PreparedPage,
 };
@@ -39,9 +39,7 @@ pub(super) fn prepare_image_with_selected_decoder(
         DecoderFormat::JpegXr => {
             prepare_system_codec(bytes, target_long_edge, options, SystemCodec::JpegXr)
         }
-        DecoderFormat::CameraRaw => {
-            prepare_system_codec(bytes, target_long_edge, options, SystemCodec::CameraRaw)
-        }
+        DecoderFormat::CameraRaw => prepare_camera_raw(bytes, target_long_edge, options),
     }
 }
 
@@ -519,6 +517,29 @@ fn prepare_svg(
 }
 
 #[cfg(all(windows, feature = "format-wic"))]
+fn prepare_camera_raw(
+    bytes: &[u8],
+    target_long_edge: u32,
+    options: DecodeOptions,
+) -> Result<PreparedPage, PageError> {
+    match prepare_system_codec(bytes, target_long_edge, options, SystemCodec::CameraRaw) {
+        Ok(page) => Ok(page),
+        Err(wic_error) => raw_preview::prepare_camera_raw_preview(bytes, target_long_edge, options)
+            .or(Err(wic_error)),
+    }
+}
+
+#[cfg(not(all(windows, feature = "format-wic")))]
+fn prepare_camera_raw(
+    bytes: &[u8],
+    target_long_edge: u32,
+    options: DecodeOptions,
+) -> Result<PreparedPage, PageError> {
+    raw_preview::prepare_camera_raw_preview(bytes, target_long_edge, options)
+        .or_else(|_| prepare_image_with_image_crate(bytes, target_long_edge, options))
+}
+
+#[cfg(all(windows, feature = "format-wic"))]
 fn prepare_system_codec(
     bytes: &[u8],
     target_long_edge: u32,
@@ -538,7 +559,7 @@ fn prepare_system_codec(
     codec: SystemCodec,
 ) -> Result<PreparedPage, PageError> {
     match codec {
-        SystemCodec::Heif => Err(PageError::Unsupported(
+        SystemCodec::Heif | SystemCodec::Hevc => Err(PageError::Unsupported(
             suisuiview_foundation::formats::UnsupportedContent::Heif,
         )),
         SystemCodec::Avif => Err(PageError::MissingSystemCodec(SystemCodec::Avif)),

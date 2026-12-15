@@ -148,7 +148,7 @@ impl SuiSuiViewApp {
                                         .id_salt("about_app_section")
                                         .max_height(ui.available_height())
                                         .auto_shrink([false, false])
-                                        .show(ui, |ui| show_app_info(ui, i18n));
+                                        .show(ui, |ui| show_app_info(self, ui, i18n));
                                 }
                                 AboutSection::Notices => show_notices(ui, i18n),
                             }
@@ -512,7 +512,7 @@ fn show_view_state_card(ui: &mut egui::Ui, app: &SuiSuiViewApp, i18n: I18n) {
     });
 }
 
-fn show_app_info(ui: &mut egui::Ui, i18n: I18n) {
+fn show_app_info(app: &mut SuiSuiViewApp, ui: &mut egui::Ui, i18n: I18n) {
     info_card(ui, "SuiSuiView", |ui| {
         ui.label(
             RichText::new(concat!("SuiSuiView ", env!("CARGO_PKG_VERSION")))
@@ -548,6 +548,19 @@ fn show_app_info(ui: &mut egui::Ui, i18n: I18n) {
             ],
         );
     });
+
+    #[cfg(all(windows, feature = "format-wic"))]
+    info_card(ui, &i18n.text("codec.status.title"), |ui| {
+        ui.label(
+            RichText::new(i18n.text("codec.status.desc"))
+                .size(12.0)
+                .color(theme::TEXT_MUTED),
+        );
+        ui.add_space(6.0);
+        app.show_system_codec_status_rows(ui, i18n);
+    });
+    #[cfg(not(all(windows, feature = "format-wic")))]
+    let _ = app;
 }
 
 fn show_notices(ui: &mut egui::Ui, i18n: I18n) {

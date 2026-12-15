@@ -642,21 +642,182 @@ impl SuiSuiViewApp {
                 );
                 PagePaintOutcome::default()
             }
-            PageVisual::Failed { message, .. } => {
+            PageVisual::Failed {
+                message,
+                missing_codec,
+                ..
+            } => {
                 self.clear_current_view_state_for(index, settled);
-                self.paint_placeholder(
-                    painter,
-                    page_rect,
-                    &self.i18n().with_vars(
-                        "viewer.page_failed",
-                        &[("page", (index + 1).to_string()), ("error", message)],
-                    ),
-                    Color32::from_rgb(180, 80, 80),
-                    tint,
-                );
+                let visible_rect = page_rect.intersect(viewport);
+                if let Some(codec) = missing_codec
+                    .filter(|_| full_alpha && settled && visible_rect.width() >= 240.0 && visible_rect.height() >= 160.0)
+                {
+                    self.paint_missing_codec_card(ctx, painter, page_rect, visible_rect, index, codec, &message);
+                } else {
+                    self.paint_placeholder(
+                        painter,
+                        page_rect,
+                        &self.i18n().with_vars(
+                            "viewer.page_failed",
+                            &[("page", (index + 1).to_string()), ("error", message)],
+                        ),
+                        Color32::from_rgb(180, 80, 80),
+                        tint,
+                    );
+                }
                 PagePaintOutcome::fully_drawn()
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_missing_codec_card(
+        &mut self,
+        ctx: &egui::Context,
+        painter: &egui::Painter,
+        page_rect: Rect,
+        visible_rect: Rect,
+        index: usize,
+        codec: crate::core::formats::SystemCodec,
+        message: &str,
+    ) {
+        let i18n = self.i18n();
+        let subtle_border = Stroke::new(1.0_f32, Color32::from_rgb(76, 82, 92));
+        painter.rect_filled(page_rect, 4.0, Color32::from_rgb(18, 20, 24));
+        painter.rect_stroke(page_rect, 4.0, subtle_border, StrokeKind::Inside);
+
+        if self.settings_open || self.about_open {
+            return;
+        }
+
+        let card_width = (visible_rect.width() - 32.0).clamp(240.0, 460.0);
+        let center = visible_rect.center();
+        let mut store_to_open: Option<crate::core::formats::StoreExtension> = None;
+        let mut should_retry = false;
+
+        egui::Area::new(egui::Id::new(("missing_codec_card", index)))
+            .order(egui::Order::Middle)
+            .movable(false)
+            .constrain_to(visible_rect)
+            .pivot(Align2::CENTER_CENTER)
+            .fixed_pos(center)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(ui::theme::POPOVER_FILL)
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(112, 96, 66)))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(egui::Margin::symmetric(20, 18))
+                    .show(ui, |ui| {
+                        ui.set_width(card_width);
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new(i18n.with_vars(
+                                    "codec.card.title",
+                                    &[("format", codec.title().to_owned())],
+                                ))
+                                .size(15.5)
+                                .strong()
+                                .color(ui::theme::TEXT_PRIMARY),
+                            );
+                        });
+                        ui.label(
+                            egui::RichText::new(message)
+                                .size(13.0)
+                                .color(ui::theme::TEXT_MUTED),
+                        );
+                        let extensions = codec.store_extensions();
+                        if !extensions.is_empty() {
+                            ui.label(
+                                egui::RichText::new(i18n.text("codec.card.store_hint"))
+                                    .size(12.0)
+                                    .color(Color32::from_rgb(206, 178, 126)),
+                            );
+                        }
+                        ui.add_space(2.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for ext in extensions {
+                                let name = i18n.text(ext.label_key);
+                                let button = egui::Button::new(
+                                    egui::RichText::new(i18n.with_vars(
+                                        "codec.card.open_store",
+                                        &[("name", name)],
+                                    ))
+                                    .color(Color32::WHITE),
+                                )
+                                .fill(ui::theme::CONTROL_FILL_ACTIVE)
+                                .stroke(Stroke::new(1.0_f32, ui::theme::SELECT_STROKE));
+                                if ui.add(button).clicked() {
+                                    store_to_open = Some(*ext);
+                                }
+                            }
+                            if ui.button(i18n.text("codec.card.retry")).clicked() {
+                                should_retry = true;
+                            }
+                        });
+                    });
+            });
+
+        if let Some(ext) = store_to_open {
+            self.open_store_codec_extension(ext, i18n);
+        }
+        if should_retry {
+            self.retry_missing_codec_page(ctx, index, i18n);
+        }
+    }
+
+    pub(in crate::app) fn open_store_codec_extension(
+        &mut self,
+        ext: crate::core::formats::StoreExtension,
+        i18n: crate::core::i18n::I18n,
+    ) {
+        let name = i18n.text(ext.label_key);
+        #[cfg(target_os = "windows")]
+        match super::platform::open_windows_store_product(ext.product_id) {
+            Ok(()) => self.notify(i18n.with_vars("status.codec.store_opened", &[("name", name)])),
+            Err(error) => self.notify(i18n.with_vars(
+                "status.codec.store_open_failed",
+                &[("error", error)],
+            )),
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (ext, name, i18n);
+        }
+    }
+
+    fn retry_missing_codec_page(
+        &mut self,
+        ctx: &egui::Context,
+        index: usize,
+        i18n: crate::core::i18n::I18n,
+    ) {
+        if let Some(page_id) = self
+            .page_key_at(index, self.session.target_long_edge)
+            .map(|key| key.page_id)
+        {
+            self.session
+                .page_errors
+                .retain(|key, _| key.page_id != page_id);
+        } else {
+            self.session.page_errors.clear();
+        }
+        self.refresh_system_codecs_async(ctx);
+        if self.session.source.is_some() {
+            self.worker.set_page(
+                self.worker_center_page(),
+                self.session.last_nav_direction,
+                self.session.target_long_edge,
+                self.visible_page_count(),
+                self.worker_options(),
+            );
+            self.request_original_texture_only_decode_if_needed();
+        }
+        self.notify(i18n.with_vars(
+            "status.codec.retrying",
+            &[("page", (index + 1).to_string())],
+        ));
+        ctx.request_repaint();
     }
 
     fn mark_current_book_visual_painted_after_spread(

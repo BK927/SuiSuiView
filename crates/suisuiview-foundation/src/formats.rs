@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::{Once, OnceLock};
+use std::sync::{Arc, Once, OnceLock, RwLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormatPolicy {
@@ -43,34 +43,70 @@ pub const WIC_DECODE: bool = cfg!(all(windows, feature = "format-wic"));
 pub type SystemCodecProbe = fn() -> Vec<String>;
 
 static SYSTEM_CODEC_PROBE: OnceLock<SystemCodecProbe> = OnceLock::new();
-static INSTALLED_SYSTEM_CODECS: OnceLock<Vec<String>> = OnceLock::new();
+static INSTALLED_SYSTEM_CODECS: RwLock<Option<Arc<[String]>>> = RwLock::new(None);
+const PREVIEW_MISSING_CODEC_ENV: &str = "SUISUIVIEW_PREVIEW_MISSING_CODEC";
 
 /// Sets the probe for this process; later calls are ignored.
 pub fn register_system_codec_probe(probe: SystemCodecProbe) {
     let _ = SYSTEM_CODEC_PROBE.set(probe);
 }
 
-/// The installed Windows image decoders' extensions, probed once per
-/// process. The probe reads the registry, and the first call and any call
-/// made while it runs wait for it, so start it with
-/// `start_system_codec_probe` before the UI thread needs it. Empty while no
-/// probe is registered.
-pub fn installed_system_codecs() -> &'static [String] {
-    match SYSTEM_CODEC_PROBE.get() {
-        Some(probe) => INSTALLED_SYSTEM_CODECS.get_or_init(*probe),
-        None => &[],
+fn filter_preview_missing_codecs(mut extensions: Vec<String>) -> Arc<[String]> {
+    let masked = [
+        SystemCodec::Heif,
+        SystemCodec::Avif,
+        SystemCodec::CameraRaw,
+        SystemCodec::JpegXr,
+    ]
+    .into_iter()
+    .filter(|codec| preview_missing_system_codec(*codec))
+    .collect::<Vec<_>>();
+    if !masked.is_empty() {
+        extensions.retain(|ext| {
+            !masked
+                .iter()
+                .any(|codec| codec.matches_extension(ext))
+        });
     }
+    Arc::from(extensions)
+}
+
+/// The installed Windows image decoders' extensions, cached after the first
+/// probe. The probe reads the registry, and the first call waits for it, so
+/// start it with `start_system_codec_probe` before the UI thread needs it.
+/// Empty while no probe is registered.
+pub fn installed_system_codecs() -> Arc<[String]> {
+    if let Some(cached) = probed_system_codecs() {
+        return cached;
+    }
+    refresh_system_codecs()
+}
+
+/// Re-runs the registered Windows codec probe and updates the cached list so
+/// extensions installed while SuiSuiView is open are detected without restart.
+pub fn refresh_system_codecs() -> Arc<[String]> {
+    let Some(probe) = SYSTEM_CODEC_PROBE.get() else {
+        return Arc::from(Vec::new());
+    };
+    let probed = filter_preview_missing_codecs(probe());
+    if let Ok(mut guard) = INSTALLED_SYSTEM_CODECS.write() {
+        *guard = Some(probed.clone());
+    }
+    probed
 }
 
 /// `installed_system_codecs` once the probe has finished; never waits.
-pub fn probed_system_codecs() -> Option<&'static [String]> {
-    INSTALLED_SYSTEM_CODECS.get().map(Vec::as_slice)
+pub fn probed_system_codecs() -> Option<Arc<[String]>> {
+    INSTALLED_SYSTEM_CODECS
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
 }
 
 /// Runs the probe on a background thread unless it already started.
 pub fn start_system_codec_probe() {
     static STARTED: Once = Once::new();
-    if INSTALLED_SYSTEM_CODECS.get().is_some() || SYSTEM_CODEC_PROBE.get().is_none() {
+    if probed_system_codecs().is_some() || SYSTEM_CODEC_PROBE.get().is_none() {
         return;
     }
     STARTED.call_once(|| {
@@ -83,10 +119,37 @@ pub fn start_system_codec_probe() {
     });
 }
 
+/// Whether the opt-in `SUISUIVIEW_PREVIEW_MISSING_CODEC` variable asks to
+/// simulate `codec` being absent on this PC (for UI/UX testing; values:
+/// comma-separated `heif`, `avif`, `raw`, `jxr`, or `all`).
+pub fn preview_missing_system_codec(codec: SystemCodec) -> bool {
+    let Ok(raw) = std::env::var(PREVIEW_MISSING_CODEC_ENV) else {
+        return false;
+    };
+    preview_missing_matches_spec(&raw, codec)
+}
+
+fn preview_missing_matches_spec(spec: &str, codec: SystemCodec) -> bool {
+    spec.split([',', ';', ' ']).any(|token| {
+        let token = token.trim().to_ascii_lowercase();
+        match token.as_str() {
+            "" => false,
+            "all" | "*" => codec != SystemCodec::Hevc,
+            "heif" | "heic" => codec == SystemCodec::Heif,
+            "hevc" => codec == SystemCodec::Hevc,
+            "avif" => codec == SystemCodec::Avif,
+            "raw" | "dng" | "camera_raw" => codec == SystemCodec::CameraRaw,
+            "jxr" | "jpegxr" | "jpeg_xr" => codec == SystemCodec::JpegXr,
+            _ => false,
+        }
+    })
+}
+
 /// Whether this PC has a Windows codec for `extension` (with or without the
 /// dot). May wait for the probe; see `installed_system_codecs`.
 pub fn has_system_codec(extension: &str) -> bool {
-    lists_extension(installed_system_codecs(), extension)
+    let installed = installed_system_codecs();
+    lists_extension(&installed, extension)
 }
 
 fn lists_extension(installed: &[String], extension: &str) -> bool {
@@ -254,7 +317,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
         ],
         policy: FormatPolicy::SystemCodecOnly,
         current_decode: WIC_DECODE,
-        note: "Windows WIC with the user's Raw Image Extension; LibRaw is not bundled",
+        note: "Windows WIC with the user's Raw Image Extension, falling back to the embedded JPEG preview; LibRaw is not bundled",
     },
     FormatDescriptor {
         name: "RAR / CBR",
@@ -427,20 +490,95 @@ impl UnsupportedContent {
     }
 }
 
+/// An official Microsoft Store codec extension that Windows WIC uses to
+/// decode a `SystemCodec` format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoreExtension {
+    pub product_id: &'static str,
+    pub label_key: &'static str,
+}
+
 /// A Windows codec a page needs and this PC lacks. The app layer turns it
 /// into a localized message; `message` is the English text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemCodec {
     Heif,
+    Hevc,
     Avif,
     JpegXr,
     CameraRaw,
 }
 
 impl SystemCodec {
+    pub const ALL: [Self; 4] = [Self::Heif, Self::Avif, Self::CameraRaw, Self::JpegXr];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Heif => "HEIC / HEIF",
+            Self::Hevc => "HEIC / HEVC",
+            Self::Avif => "AVIF",
+            Self::CameraRaw => "RAW / DNG",
+            Self::JpegXr => "JPEG XR",
+        }
+    }
+
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Heif | Self::Hevc => &["heic", "heif", "hif"],
+            Self::Avif => &["avif"],
+            Self::CameraRaw => &[
+                "dng", "cr2", "cr3", "crw", "nef", "nrw", "orf", "rw2", "pef", "sr2", "arw", "raf",
+                "raw",
+            ],
+            Self::JpegXr => &["jxr", "wdp", "hdp"],
+        }
+    }
+
+    pub fn matches_extension(self, extension: &str) -> bool {
+        let extension = extension.trim_start_matches('.');
+        self.extensions()
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(extension))
+    }
+
+    pub fn is_installed_in(self, installed: &[String]) -> bool {
+        self.extensions()
+            .iter()
+            .any(|ext| lists_extension(installed, ext))
+    }
+
+    pub fn store_extensions(self) -> &'static [StoreExtension] {
+        match self {
+            Self::Heif => &[
+                StoreExtension {
+                    product_id: "9PMMSR1CGPWG",
+                    label_key: "codec.store.heif",
+                },
+                StoreExtension {
+                    product_id: "9NMZLZ57R3T7",
+                    label_key: "codec.store.hevc",
+                },
+            ],
+            Self::Hevc => &[StoreExtension {
+                product_id: "9NMZLZ57R3T7",
+                label_key: "codec.store.hevc",
+            }],
+            Self::Avif => &[StoreExtension {
+                product_id: "9MVZQVXJBQ9V",
+                label_key: "codec.store.avif",
+            }],
+            Self::CameraRaw => &[StoreExtension {
+                product_id: "9NCTDW2W1BH8",
+                label_key: "codec.store.raw",
+            }],
+            Self::JpegXr => &[],
+        }
+    }
+
     pub fn message(self) -> &'static str {
         match self {
-            Self::Heif => "This HEIC/HEIF page needs Windows codecs that are not installed: get \"HEIF Image Extensions\" and \"HEVC Video Extensions\" from the Microsoft Store.",
+            Self::Heif => "This HEIC/HEIF page needs Windows codecs that are not installed. Due to HEVC patent licensing, SuiSuiView does not bundle an HEVC decoder; installing \"HEIF Image Extensions\" and \"HEVC Video Extensions\" from the Microsoft Store enables HEIC across File Explorer and other apps too.",
+            Self::Hevc => "HEIF Image Extensions is installed, but HEVC Video Extensions is missing. Due to HEVC patent licensing, SuiSuiView does not bundle an HEVC decoder; installing \"HEVC Video Extensions\" from the Microsoft Store enables HEIC across File Explorer and other apps too.",
             Self::Avif => "This AVIF page needs a Windows codec that is not installed: get \"AV1 Video Extension\" from the Microsoft Store.",
             Self::JpegXr => "This JPEG XR page needs the Windows JPEG XR codec, which is missing or turned off on this PC.",
             Self::CameraRaw => "This camera RAW page needs a Windows codec that is not installed: get \"Raw Image Extension\" from the Microsoft Store.",
@@ -632,5 +770,43 @@ mod tests {
             unsupported_content_for_bytes(b"%!PS-Adobe-3.0"),
             Some(UnsupportedContent::PostScript)
         );
+    }
+
+    #[test]
+    fn system_codec_store_metadata_and_preview_filter_work() {
+        use super::{preview_missing_matches_spec, SystemCodec};
+
+        assert_eq!(SystemCodec::Heif.store_extensions().len(), 2);
+        assert_eq!(SystemCodec::Hevc.store_extensions().len(), 1);
+        assert_eq!(
+            SystemCodec::Hevc.store_extensions()[0].product_id,
+            "9NMZLZ57R3T7"
+        );
+        assert_eq!(SystemCodec::Avif.store_extensions().len(), 1);
+        assert_eq!(SystemCodec::CameraRaw.store_extensions().len(), 1);
+        assert!(SystemCodec::JpegXr.store_extensions().is_empty());
+
+        for codec in SystemCodec::ALL {
+            for ext in codec.store_extensions() {
+                assert!(
+                    !ext.product_id.is_empty()
+                        && ext.product_id.bytes().all(|b| b.is_ascii_alphanumeric()),
+                    "unexpected Store product id: {}",
+                    ext.product_id
+                );
+            }
+        }
+
+        let installed = vec![".heic".to_owned(), ".jxr".to_owned()];
+        assert!(SystemCodec::Heif.is_installed_in(&installed));
+        assert!(SystemCodec::JpegXr.is_installed_in(&installed));
+        assert!(!SystemCodec::Avif.is_installed_in(&installed));
+        assert!(!SystemCodec::CameraRaw.is_installed_in(&installed));
+
+        assert!(preview_missing_matches_spec("all", SystemCodec::Heif));
+        assert!(preview_missing_matches_spec("heif,raw", SystemCodec::Heif));
+        assert!(preview_missing_matches_spec("heif,raw", SystemCodec::CameraRaw));
+        assert!(!preview_missing_matches_spec("heif,raw", SystemCodec::Avif));
+        assert!(!preview_missing_matches_spec("", SystemCodec::Heif));
     }
 }

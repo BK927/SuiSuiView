@@ -19,9 +19,14 @@ impl SuiSuiViewApp {
                 self.request_debug_compare_page(key);
             }
             if let Some(error) = self.session.page_errors.get(&key) {
+                let missing_codec = match error {
+                    crate::core::worker::PageError::MissingSystemCodec(codec) => Some(*codec),
+                    _ => None,
+                };
                 return PageVisual::Failed {
                     size: None,
                     message: crate::app::worker_events::page_error_text(error, self.i18n()),
+                    missing_codec,
                 };
             }
             return PageVisual::Loading { size: None };
@@ -125,6 +130,7 @@ impl SuiSuiViewApp {
                 return PageVisual::Failed {
                     size: Some(size),
                     message,
+                    missing_codec: None,
                 };
             }
             // A control drag keeps this page's last complete rendering visible.

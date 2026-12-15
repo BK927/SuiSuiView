@@ -469,6 +469,7 @@ pub(in crate::app) enum PageVisual {
     Failed {
         size: Option<Vec2>,
         message: String,
+        missing_codec: Option<crate::core::formats::SystemCodec>,
     },
 }
 

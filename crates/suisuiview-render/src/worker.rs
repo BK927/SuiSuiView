@@ -28,6 +28,7 @@ mod jxl;
 mod metadata;
 mod png;
 mod prepare;
+mod raw_preview;
 mod read_ahead;
 mod region;
 mod resize;

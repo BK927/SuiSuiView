@@ -67,6 +67,7 @@ pub(in crate::app) fn page_error_text(error: &PageError, i18n: I18n) -> String {
         }),
         PageError::MissingSystemCodec(codec) => i18n.text(match codec {
             SystemCodec::Heif => "viewer.page_error.missing_codec_heif",
+            SystemCodec::Hevc => "viewer.page_error.missing_codec_hevc",
             SystemCodec::Avif => "viewer.page_error.missing_codec_avif",
             SystemCodec::JpegXr => "viewer.page_error.missing_codec_jpeg_xr",
             SystemCodec::CameraRaw => "viewer.page_error.missing_codec_camera_raw",
@@ -464,6 +465,7 @@ mod tests {
             PageError::Unsupported(UnsupportedContent::Bpg),
             PageError::Unsupported(UnsupportedContent::PostScript),
             PageError::MissingSystemCodec(SystemCodec::Heif),
+            PageError::MissingSystemCodec(SystemCodec::Hevc),
             PageError::MissingSystemCodec(SystemCodec::Avif),
             PageError::MissingSystemCodec(SystemCodec::JpegXr),
             PageError::MissingSystemCodec(SystemCodec::CameraRaw),

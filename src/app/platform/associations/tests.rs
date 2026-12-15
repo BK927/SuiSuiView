@@ -191,6 +191,22 @@ fn default_apps_uri_opens_the_apps_own_page_only_when_windows_lists_it() {
 }
 
 #[test]
+fn windows_store_product_uri_accepts_only_alphanumeric_ids() {
+    assert_eq!(
+        windows_store_product_uri("9PMMSR1CGPWG").as_deref(),
+        Some("ms-windows-store://pdp/?ProductId=9PMMSR1CGPWG")
+    );
+    assert_eq!(
+        windows_store_web_url("9PMMSR1CGPWG").as_deref(),
+        Some("https://apps.microsoft.com/detail/9PMMSR1CGPWG")
+    );
+    assert_eq!(windows_store_product_uri(""), None);
+    assert_eq!(windows_store_product_uri("9PMM&bad=1"), None);
+    assert_eq!(windows_store_product_uri("9PMM /c calc"), None);
+    assert_eq!(windows_store_web_url("9PMM /c calc"), None);
+}
+
+#[test]
 fn association_belongs_to_this_copy_by_prog_id_aumid_or_executable() {
     let installed = OwnIdentity {
         prog_id_prefix: Some("SuiSuiView.Installed.".to_owned()),

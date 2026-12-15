@@ -284,6 +284,58 @@ pub(in crate::app) fn open_windows_default_apps_for_suisuiview() -> Result<(), S
         .map_err(|e| e.to_string())
 }
 
+pub(in crate::app) fn open_windows_store_product(product_id: &str) -> Result<(), String> {
+    let uri = windows_store_product_uri(product_id)
+        .ok_or_else(|| format!("invalid Microsoft Store product id: {product_id}"))?;
+    if shell_open_uri(&uri).is_ok() {
+        return Ok(());
+    }
+    let web_url = windows_store_web_url(product_id)
+        .ok_or_else(|| format!("invalid Microsoft Store product id: {product_id}"))?;
+    shell_open_uri(&web_url)
+}
+
+fn shell_open_uri(uri: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain(std::iter::once(0)).collect() };
+    let operation = wide("open");
+    let target = wide(uri);
+    // `explorer.exe` treats some `ms-windows-store://` URIs as a fallback folder
+    // launch (opening Documents). `ShellExecuteW` dispatches the registered URI
+    // protocol handler directly to Microsoft Store.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    if result > 32 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecuteW failed with code {result}"))
+    }
+}
+
+fn windows_store_product_uri(product_id: &str) -> Option<String> {
+    if product_id.is_empty() || !product_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(format!("ms-windows-store://pdp/?ProductId={product_id}"))
+}
+
+fn windows_store_web_url(product_id: &str) -> Option<String> {
+    if product_id.is_empty() || !product_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(format!("https://apps.microsoft.com/detail/{product_id}"))
+}
+
 /// The Settings page that lists SuiSuiView's file types. A packaged app is
 /// registered through its manifest under its AUMID; the MSI and the ZIP
 /// edition register under `HKCU\Software\RegisteredApplications`. A copy that

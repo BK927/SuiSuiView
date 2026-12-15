@@ -142,9 +142,26 @@ fn unrecognized_bytes_name_the_codec_to_install() {
     assert!(SystemCodec::Heif
         .message()
         .contains("HEIF Image Extensions"));
+    assert!(SystemCodec::Hevc
+        .message()
+        .contains("HEVC Video Extensions"));
     assert!(SystemCodec::CameraRaw
         .message()
         .contains("Raw Image Extension"));
+    assert!(matches!(
+        super::map_error(
+            windows::core::Error::from_hresult(super::MF_E_TOPO_CODEC_NOT_FOUND),
+            SystemCodec::Heif
+        ),
+        WicError::MissingCodec(SystemCodec::Hevc)
+    ));
+    assert!(matches!(
+        super::map_error(
+            windows::core::Error::from_hresult(windows::Win32::Foundation::WINCODEC_ERR_COMPONENTNOTFOUND),
+            SystemCodec::Heif
+        ),
+        WicError::MissingCodec(SystemCodec::Heif)
+    ));
 }
 
 #[test]
