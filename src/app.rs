@@ -504,7 +504,10 @@ impl SuiSuiViewApp {
         #[cfg(target_os = "windows")]
         app.start_default_app_hint_check();
         external_open::spawn_startup_cleanup();
-        BookmarkThumbnails::spawn_pending_cleanup_recovery(app.store.fork_for_background());
+        // Through the thumbnail worker, so the cleanup is ordered with its
+        // thumbnail writes.
+        let store = app.store.fork_for_background();
+        app.ensure_bookmark_thumbnails().recover_pending_cleanup(store);
         perf::record_app_new(app_started);
         app
     }

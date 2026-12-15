@@ -56,6 +56,7 @@ pub(super) fn run_thumbnail_worker(
         ThumbnailWorkerState::with_controls(cleanup_generation.clone(), shutdown_requested.clone());
     let mut requests = VecDeque::<QueuedThumbnailRequest>::new();
     let mut pending_forget: Option<(StateStore, u64)> = None;
+    let mut pending_recovery: Option<StateStore> = None;
     let mut shutting_down = false;
 
     loop {
@@ -74,6 +75,9 @@ pub(super) fn run_thumbnail_worker(
                 }),
                 Ok(BookmarkThumbnailCommand::ForgetRemoved { store, generation }) => {
                     pending_forget = Some((*store, generation));
+                }
+                Ok(BookmarkThumbnailCommand::RecoverPendingCleanup { store }) => {
+                    pending_recovery = Some(*store);
                 }
                 Ok(BookmarkThumbnailCommand::EvictSource { path, done }) => {
                     worker.evict_source(&path);
@@ -101,7 +105,15 @@ pub(super) fn run_thumbnail_worker(
         }
 
         if shutting_down || shutdown_requested.load(Ordering::Acquire) {
+            // A recovery not yet run keeps its marker for the next launch.
             break;
+        }
+
+        // On this thread, between thumbnail writes: a thumbnail written
+        // before it belongs to a bookmark already in `store`.
+        if let Some(store) = pending_recovery.take() {
+            recover_pending_cleanup(&store);
+            continue;
         }
 
         let Some(request) = requests.pop_front() else {
@@ -117,6 +129,9 @@ pub(super) fn run_thumbnail_worker(
                 }),
                 Ok(BookmarkThumbnailCommand::ForgetRemoved { store, generation }) => {
                     pending_forget = Some((*store, generation));
+                }
+                Ok(BookmarkThumbnailCommand::RecoverPendingCleanup { store }) => {
+                    pending_recovery = Some(*store);
                 }
                 Ok(BookmarkThumbnailCommand::EvictSource { path, done }) => {
                     worker.evict_source(&path);
@@ -171,7 +186,7 @@ pub(super) fn run_thumbnail_worker(
     }
 }
 
-pub(super) fn recover_pending_cleanup(store: &StateStore) -> bool {
+fn recover_pending_cleanup(store: &StateStore) -> bool {
     if !has_pending_thumbnail_prune() {
         return false;
     }

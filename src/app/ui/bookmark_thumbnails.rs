@@ -1,7 +1,5 @@
 use super::bookmark_thumbnail_cache::mark_thumbnail_prune_pending;
-use super::bookmark_thumbnail_worker::{
-    recover_pending_cleanup, run_thumbnail_worker, thumbnail_source, ThumbnailSource,
-};
+use super::bookmark_thumbnail_worker::{run_thumbnail_worker, thumbnail_source, ThumbnailSource};
 use crate::core::perf_trace::{self, PerfField};
 use crate::core::source::SharedSource;
 use crate::core::state::{PageBookmarkEntry, StateStore};
@@ -72,6 +70,13 @@ pub(super) enum BookmarkThumbnailCommand {
     ForgetRemoved {
         store: Box<StateStore>,
         generation: u64,
+    },
+    /// Finish a cleanup an earlier run left pending (its marker file says
+    /// so), with the bookmarks `store` holds when the worker gets to it. Run
+    /// by the worker so it cannot delete a thumbnail the worker writes for a
+    /// bookmark added meanwhile.
+    RecoverPendingCleanup {
+        store: Box<StateStore>,
     },
     /// Drop any open `SharedSource` handle cached or queued for `path` so a
     /// pending file delete on Windows does not see a lingering open handle.
@@ -151,14 +156,16 @@ impl BookmarkThumbnails {
         }
     }
 
-    /// Runs a deferred disk-cache cleanup off the UI thread when a previous
-    /// run exited before finishing one. Normal launches exit after a single
-    /// marker-file check without touching SQLite or scanning the cache folder.
-    pub(in crate::app) fn spawn_pending_cleanup_recovery(store: StateStore) {
-        let _ = thread::Builder::new()
-            .name("suisuiview-bookmark-thumb-recover".to_owned())
-            .spawn(move || {
-                recover_pending_cleanup(&store);
+    /// Has the worker finish a disk-cache cleanup that a previous run exited
+    /// before finishing, in order with its thumbnail writes. Normal launches
+    /// cost the worker a single marker-file check, without touching SQLite
+    /// or scanning the cache folder.
+    pub(in crate::app) fn recover_pending_cleanup(&self, store: StateStore) {
+        // A worker that is gone leaves the marker for the next launch.
+        let _ = self
+            .command_tx
+            .send(BookmarkThumbnailCommand::RecoverPendingCleanup {
+                store: Box::new(store),
             });
     }
 
@@ -779,6 +786,140 @@ mod tests {
             !entry.path_for_test().is_file(),
             "in-flight decode must not resurrect a deleted bookmark's PNG"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_cleanup_recovery_runs_in_order_with_thumbnail_writes() {
+        use super::super::bookmark_thumbnail_cache::{
+            has_pending_thumbnail_prune, lock_test_thumbnail_cache, mark_thumbnail_prune_pending,
+            store_cached_thumbnail, BookmarkThumbnailDiskEntry,
+        };
+        use super::BookmarkThumbnails;
+        let _cache_guard = lock_test_thumbnail_cache();
+        use crate::core::source::{BookSource, SourceError};
+        use crate::core::state::StateStore;
+        use crate::core::worker::DecodeOptions;
+        use crossbeam_channel::{bounded, Receiver, Sender};
+        use egui::{Color32, ColorImage};
+        use std::path::Path;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        // Holds the worker busy; fails instead of decoding, so writes nothing.
+        struct GatedSource {
+            entered: Sender<()>,
+            release: Receiver<()>,
+        }
+        impl BookSource for GatedSource {
+            fn title(&self) -> &str {
+                "gated"
+            }
+            fn source_path(&self) -> &Path {
+                Path::new("synthetic-recover-gate")
+            }
+            fn book_id(&self) -> &str {
+                "recover-gate"
+            }
+            fn page_count(&self) -> usize {
+                1
+            }
+            fn page_name(&self, _: usize) -> Option<&str> {
+                Some("001.png")
+            }
+            fn read_page(&self, _: usize) -> Result<Vec<u8>, SourceError> {
+                let _ = self.entered.send(());
+                let _ = self.release.recv_timeout(Duration::from_secs(2));
+                Err(SourceError::Unsupported("gate".into()))
+            }
+        }
+        struct PngBook(Vec<u8>);
+        impl BookSource for PngBook {
+            fn title(&self) -> &str {
+                "png"
+            }
+            fn source_path(&self) -> &Path {
+                Path::new("synthetic-recover-book")
+            }
+            fn book_id(&self) -> &str {
+                "recover-book"
+            }
+            fn page_count(&self) -> usize {
+                2
+            }
+            fn page_name(&self, index: usize) -> Option<&str> {
+                ["001.png", "002.png"].get(index).copied()
+            }
+            fn read_page(&self, _: usize) -> Result<Vec<u8>, SourceError> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let dir = unique_test_dir("recover-in-order");
+        let mut store = StateStore::open_in(&dir);
+        let book_path = dir.join("book-recover");
+        let book_text = book_path.to_str().unwrap();
+        let book = "recover-book";
+        store.ensure_book_record_shell(book, "Recover", 2).unwrap();
+        // Left over by a cleanup the previous run did not finish.
+        let orphan_key = BookmarkThumbnailKey::new("recover-orphan", Some(book_text), 0, None);
+        let orphan = BookmarkThumbnailDiskEntry::new(bookmark_thumbnail_cache_key(&orphan_key));
+        store_cached_thumbnail(&orphan, &ColorImage::new([1, 1], vec![Color32::RED]), false)
+            .unwrap();
+        mark_thumbnail_prune_pending();
+
+        let (entered_tx, entered_rx) = bounded(1);
+        let (release_tx, release_rx) = bounded(1);
+        let mut worker = BookmarkThumbnails::new(egui::Context::default());
+        worker.prewarm(
+            Some(Arc::new(GatedSource {
+                entered: entered_tx,
+                release: release_rx,
+            })),
+            "recover-gate",
+            None,
+            0,
+            None,
+            DecodeOptions::default(),
+        );
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.recover_pending_cleanup(store.fork_for_background());
+        // A bookmark added after the recovery was asked for, whose thumbnail
+        // the worker writes after the recovery runs.
+        store
+            .toggle_page_bookmark(book, &book_path, 1, "new", Some("002.png".into()))
+            .unwrap();
+        worker.prewarm(
+            Some(Arc::new(PngBook(sample_png_bytes()))),
+            book,
+            Some(book_text),
+            1,
+            Some("002.png"),
+            DecodeOptions::default(),
+        );
+        let added_key = BookmarkThumbnailKey::new(book, Some(book_text), 1, Some("002.png"));
+        let added = BookmarkThumbnailDiskEntry::new(bookmark_thumbnail_cache_key(&added_key));
+
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            orphan.path_for_test().is_file(),
+            "the recovery waits behind the worker's thumbnail work instead of racing it"
+        );
+        release_tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline
+            && (orphan.path_for_test().is_file() || !added.path_for_test().is_file())
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!orphan.path_for_test().is_file(), "the orphan is removed");
+        assert!(
+            added.path_for_test().is_file(),
+            "the new bookmark's thumbnail survives"
+        );
+        assert!(!has_pending_thumbnail_prune());
+        assert!(worker.request_shutdown());
+        let _ = std::fs::remove_file(added.path_for_test());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
