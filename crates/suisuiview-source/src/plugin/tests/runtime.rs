@@ -176,6 +176,49 @@ fn stored_settings_are_checked_against_the_schema() {
 }
 
 #[test]
+fn an_older_settings_save_that_gets_the_lock_late_writes_nothing() {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    let root = temp_test_dir("runtime-settings-order");
+    let mut plugin = manifest(
+        "synth",
+        "1.0.0",
+        json!([{ "id": "file", "extensions": ["synthbook"] }]),
+    );
+    plugin["contributes"]["settings"] = json!([
+        { "key": "variant", "type": "enum", "title": "Variant",
+          "options": [{ "value": "a", "title": "A" }, { "value": "b", "title": "B" }], "default": "a" }
+    ]);
+    install(&root, plugin);
+    let registry = PluginRegistry::scan(&root);
+    let plugin = registry.get("synth").unwrap();
+    let values = |variant: &str| json!({ "variant": variant }).as_object().unwrap().clone();
+
+    static LATEST: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+    let older = runtime::begin_settings_save(&LATEST, "synth");
+    let newer = runtime::begin_settings_save(&LATEST, "synth");
+    let other_plugin = runtime::begin_settings_save(&LATEST, "other");
+
+    // The lock went to the newer save first.
+    let written =
+        runtime::write_settings_if_latest(&LATEST, "synth", newer, Some(plugin), &values("b"));
+    assert_eq!(written, Some(Ok(())));
+    let skipped =
+        runtime::write_settings_if_latest(&LATEST, "synth", older, Some(plugin), &values("a"));
+    assert_eq!(skipped, None);
+    let stored: Value =
+        serde_json::from_slice(&fs::read(plugin.dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(stored, json!({ "variant": "b" }));
+    // Another plugin's saves are tracked on their own.
+    assert_eq!(
+        runtime::write_settings_if_latest(&LATEST, "other", other_plugin, None, &values("a")),
+        Some(Err("plugin \"other\" is not installed".to_owned()))
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn manifests_and_settings_saved_with_a_utf8_bom_still_load() {
     // Notepad and Windows PowerShell 5.1 can save JSON with a UTF-8 BOM.
     let root = temp_test_dir("runtime-bom");

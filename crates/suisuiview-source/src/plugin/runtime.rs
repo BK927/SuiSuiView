@@ -11,9 +11,9 @@ use super::manifest::{LocalizedText, SourceContribution, SourceKind};
 use super::protocol::InitializeParams;
 use super::registry::{default_plugins_dir, InstalledPlugin, PluginRegistry};
 use serde_json::{Map, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 use suisuiview_foundation::formats::{
@@ -58,6 +58,9 @@ static TRANSITION: Mutex<()> = Mutex::new(());
 /// Serializes background per-plugin settings writes and the follow-up rescan so
 /// rapid edits never race or publish an older snapshot last.
 static SETTINGS_SAVE_LOCK: Mutex<()> = Mutex::new(());
+/// The latest settings save asked for, per plugin (`write_settings_if_latest`).
+static LATEST_SETTINGS_SAVE: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+static NEXT_SETTINGS_SAVE: AtomicU64 = AtomicU64::new(1);
 /// Set by `shutdown_current` so an in-flight background rescan cannot install a
 /// fresh runtime after app exit has already begun.
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
@@ -152,26 +155,61 @@ pub fn save_settings_in_background(
     values: Map<String, Value>,
     done: impl FnOnce(Result<(), String>) + Send + 'static,
 ) {
+    let revision = begin_settings_save(&LATEST_SETTINGS_SAVE, &plugin_id);
     let _ = std::thread::Builder::new()
         .name("suisuiview-plugin-settings".to_owned())
         .spawn(move || {
             let _save_guard = lock(&SETTINGS_SAVE_LOCK);
             let plugin = current().and_then(|runtime| runtime.plugin(&plugin_id).cloned());
-            let result = match plugin {
-                Some(plugin) => super::settings::save(
-                    &plugin.dir,
-                    &plugin.manifest.contributes.settings,
-                    &values,
-                )
-                .map(|_| ())
-                .map_err(|error| error.to_string()),
-                None => Err(format!("plugin \"{plugin_id}\" is not installed")),
+            let Some(result) = write_settings_if_latest(
+                &LATEST_SETTINGS_SAVE,
+                &plugin_id,
+                revision,
+                plugin.as_ref(),
+                &values,
+            ) else {
+                // A later save of this plugin's settings writes its own values.
+                done(Ok(()));
+                return;
             };
             if result.is_ok() {
                 rescan_now();
             }
             done(result);
         });
+}
+
+/// Records a new settings save of `plugin_id` as its latest and returns its
+/// revision.
+pub(crate) fn begin_settings_save(latest: &Mutex<BTreeMap<String, u64>>, plugin_id: &str) -> u64 {
+    let mut latest = lock(latest);
+    let revision = NEXT_SETTINGS_SAVE.fetch_add(1, Ordering::AcqRel);
+    latest.insert(plugin_id.to_owned(), revision);
+    revision
+}
+
+/// Writes `values` as the plugin's settings, unless a save of them asked for
+/// after `revision` exists (`None` then). Saves wait on `SETTINGS_SAVE_LOCK`,
+/// whose waiters are not served in order, so an older save can get it after
+/// a newer one has written.
+pub(crate) fn write_settings_if_latest(
+    latest: &Mutex<BTreeMap<String, u64>>,
+    plugin_id: &str,
+    revision: u64,
+    plugin: Option<&InstalledPlugin>,
+    values: &Map<String, Value>,
+) -> Option<Result<(), String>> {
+    if lock(latest).get(plugin_id) != Some(&revision) {
+        return None;
+    }
+    Some(match plugin {
+        Some(plugin) => {
+            super::settings::save(&plugin.dir, &plugin.manifest.contributes.settings, values)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+        None => Err(format!("plugin \"{plugin_id}\" is not installed")),
+    })
 }
 
 /// Blocking rescan and install; retired hosts are shut down before returning.
