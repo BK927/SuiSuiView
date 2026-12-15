@@ -428,6 +428,7 @@ impl SuiSuiViewApp {
         let previous_gpu_effect_mode = self.settings.gpu_effect_mode;
         let previous_wgpu_upscale_method = self.settings.wgpu_upscale_method;
         let previous_renderer_mode = self.settings.renderer_mode;
+        let previous_top_bar_compare = self.settings.top_bar_items.compare;
         let mut textures_invalidated = false;
 
         self.settings = settings;
@@ -435,7 +436,11 @@ impl SuiSuiViewApp {
             .settings
             .view_adjustments
             .effects(self.session.effects.transform);
-        if !self.settings.top_bar_items.compare && self.debug_compare.enabled {
+        if compare_closes_with_top_bar_item(
+            previous_top_bar_compare,
+            self.settings.top_bar_items.compare,
+        ) && self.debug_compare.enabled
+        {
             self.set_debug_compare_enabled(false);
         }
         self.refresh_single_instance_listener();
@@ -720,4 +725,26 @@ pub(in crate::app) fn info_icon(ui: &mut egui::Ui, help: &str) {
     )
     .on_hover_text(help)
     .on_hover_cursor(egui::CursorIcon::Help);
+}
+
+/// Whether a settings change closes an open compare view: only when the user
+/// turns the top-bar compare item off. Compare is also opened from the scaler
+/// dropdown with the item off (the default), and unrelated settings changes such
+/// as picking another upscaler there must leave it open.
+fn compare_closes_with_top_bar_item(previous: bool, next: bool) -> bool {
+    previous && !next
+}
+
+#[cfg(test)]
+mod compare_toggle_tests {
+    use super::compare_closes_with_top_bar_item;
+
+    #[test]
+    fn only_turning_the_top_bar_item_off_closes_compare() {
+        assert!(compare_closes_with_top_bar_item(true, false));
+        // Item off by default: an unrelated settings change keeps compare open.
+        assert!(!compare_closes_with_top_bar_item(false, false));
+        assert!(!compare_closes_with_top_bar_item(true, true));
+        assert!(!compare_closes_with_top_bar_item(false, true));
+    }
 }
