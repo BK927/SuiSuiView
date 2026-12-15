@@ -19,6 +19,7 @@ use crate::core::worker::{
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
 use egui::{self, ColorImage, TextureHandle, TextureOptions};
 use std::collections::{HashMap, HashSet};
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -278,10 +279,11 @@ impl AnimationWorker {
                             if generation != worker_generation.load(Ordering::Acquire) {
                                 continue;
                             }
-                            let decoded = source
-                                .read_page(page_index)
-                                .ok()
-                                .and_then(|bytes| {
+                            // A reader or decoder panic on one malformed file
+                            // reports "not animated" instead of ending this
+                            // thread, and with it playback for the session.
+                            let decoded = panic::catch_unwind(AssertUnwindSafe(|| {
+                                source.read_page(page_index).ok().and_then(|bytes| {
                                     if generation != worker_generation.load(Ordering::Acquire) {
                                         return None;
                                     }
@@ -293,7 +295,9 @@ impl AnimationWorker {
                                     .ok()
                                     .flatten()
                                 })
-                                .map(Arc::new);
+                            }))
+                            .unwrap_or(None)
+                            .map(Arc::new);
                             if generation != worker_generation.load(Ordering::Acquire) {
                                 continue;
                             }
@@ -328,15 +332,21 @@ impl AnimationWorker {
                             {
                                 continue;
                             }
-                            let mut image = color_image_within_texture_limit(
-                                &pixels,
-                                [width, height],
-                                max_side,
-                                downscale_filter,
-                            );
-                            if effects != ViewEffects::default() {
-                                image = apply_effects_to_image(&image, effects);
-                            }
+                            let Ok(image) = panic::catch_unwind(AssertUnwindSafe(|| {
+                                let image = color_image_within_texture_limit(
+                                    &pixels,
+                                    [width, height],
+                                    max_side,
+                                    downscale_filter,
+                                );
+                                if effects != ViewEffects::default() {
+                                    apply_effects_to_image(&image, effects)
+                                } else {
+                                    image
+                                }
+                            })) else {
+                                continue;
+                            };
                             if generation != worker_generation.load(Ordering::Acquire)
                                 || effects_revision
                                     != worker_effects_revision.load(Ordering::Acquire)
@@ -572,6 +582,21 @@ impl SuiSuiViewApp {
         self.animation_worker.as_ref()
     }
 
+    /// A send fails only when the worker thread has ended; drop it so the next
+    /// request starts a fresh one instead of failing for the whole session,
+    /// and ask again for whatever the stopped thread left unanswered.
+    fn discard_stopped_animation_worker(&mut self) {
+        self.animation_worker = None;
+        let entries = &mut self.session.animations.entries;
+        entries.retain(|_, entry| !matches!(entry, PageAnimationEntry::Loading(_)));
+        for entry in entries.values_mut() {
+            if let PageAnimationEntry::Ready(anim) = entry {
+                anim.pending_reload = None;
+                anim.pending_render = None;
+            }
+        }
+    }
+
     fn drain_animation_events(&mut self, ctx: &egui::Context) {
         let (events, active_effects_revision): (Vec<AnimationEvent>, u64) =
             match self.animation_worker.as_ref() {
@@ -763,6 +788,8 @@ impl SuiSuiViewApp {
                             .animations
                             .entries
                             .insert(page_id, PageAnimationEntry::Loading(needed_key));
+                    } else {
+                        self.discard_stopped_animation_worker();
                     }
                 }
             }
@@ -802,6 +829,8 @@ impl SuiSuiViewApp {
                         {
                             anim.pending_reload = Some(needed_key);
                         }
+                    } else {
+                        self.discard_stopped_animation_worker();
                     }
                 }
             }
@@ -905,6 +934,7 @@ impl SuiSuiViewApp {
                 false
             };
             if !queued {
+                self.discard_stopped_animation_worker();
                 if let Some(PageAnimationEntry::Ready(anim)) =
                     self.session.animations.entries.get_mut(&page_id)
                 {
@@ -1027,6 +1057,96 @@ mod tests {
         assert!(anim.tick(t0 + Duration::from_millis(90)).is_none());
         assert_eq!(anim.frame_index, 1);
         assert!(anim.finished);
+    }
+
+    struct OnePageBook {
+        path: std::path::PathBuf,
+        page: Option<Vec<u8>>,
+    }
+
+    impl crate::core::source::BookSource for OnePageBook {
+        fn title(&self) -> &str {
+            "book"
+        }
+        fn source_path(&self) -> &std::path::Path {
+            &self.path
+        }
+        fn book_id(&self) -> &str {
+            "animation-worker-test"
+        }
+        fn page_count(&self) -> usize {
+            1
+        }
+        fn page_name(&self, _index: usize) -> Option<&str> {
+            Some("page.gif")
+        }
+        fn read_page(&self, _index: usize) -> Result<Vec<u8>, crate::core::source::SourceError> {
+            match &self.page {
+                Some(bytes) => Ok(bytes.clone()),
+                None => panic!("synthetic page reader panic"),
+            }
+        }
+    }
+
+    fn two_frame_gif() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let palette = [255, 0, 0, 0, 0, 255];
+            let mut encoder = gif::Encoder::new(&mut bytes, 4, 4, &palette).unwrap();
+            for i in 0..2u8 {
+                let frame = gif::Frame::from_indexed_pixels(4, 4, vec![i; 16], None);
+                encoder.write_frame(&frame).unwrap();
+            }
+        }
+        bytes
+    }
+
+    fn next_loaded(worker: &AnimationWorker) -> (PageId, Option<Arc<DecodedAnimation>>) {
+        match worker
+            .rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("animation worker answered")
+        {
+            AnimationEvent::Loaded {
+                page_id, decoded, ..
+            } => (page_id, decoded),
+            AnimationEvent::FrameRendered { .. } => panic!("expected a load result"),
+        }
+    }
+
+    #[test]
+    fn worker_survives_a_panicking_page_and_keeps_serving() {
+        let worker = AnimationWorker::try_new(egui::Context::default(), 1).expect("spawn worker");
+        let book = |page| -> SharedSource {
+            Arc::new(OnePageBook {
+                path: std::path::PathBuf::from("book.cbz"),
+                page,
+            })
+        };
+
+        assert!(worker.enqueue_load(
+            1,
+            PageId(0),
+            test_decode_key(),
+            book(None),
+            0,
+            DecodeOptions::default(),
+        ));
+        let (page_id, decoded) = next_loaded(&worker);
+        assert_eq!(page_id, PageId(0));
+        assert!(decoded.is_none());
+
+        assert!(worker.enqueue_load(
+            1,
+            PageId(1),
+            test_decode_key(),
+            book(Some(two_frame_gif())),
+            0,
+            DecodeOptions::default(),
+        ));
+        let (page_id, decoded) = next_loaded(&worker);
+        assert_eq!(page_id, PageId(1));
+        assert_eq!(decoded.expect("animation decoded").frames.len(), 2);
     }
 
     #[test]
