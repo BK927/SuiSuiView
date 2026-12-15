@@ -395,6 +395,8 @@ impl SuiSuiViewApp {
             self.visible_page_count(),
             self.worker_options(),
         );
+        // The delete cancelled the strip's prescan of this book.
+        self.kick_strip_dim_scan();
         true
     }
 }

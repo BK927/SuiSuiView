@@ -3073,6 +3073,7 @@ mod tests {
         names: Vec<String>,
         open: Arc<std::sync::atomic::AtomicBool>,
         reads: Arc<std::sync::atomic::AtomicUsize>,
+        prefix_reads: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl GatedFolderBook {
@@ -3082,6 +3083,7 @@ mod tests {
                 names: (0..pages).map(|page| format!("{page:03}.png")).collect(),
                 open: Arc::new(std::sync::atomic::AtomicBool::new(open)),
                 reads: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                prefix_reads: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             })
         }
 
@@ -3094,8 +3096,14 @@ mod tests {
             }
         }
 
+        /// Page reads of any kind, counted when they start.
         fn reads(&self) -> usize {
             self.reads.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        /// Header reads, which only the strip prescan makes here.
+        fn prefix_reads(&self) -> usize {
+            self.prefix_reads.load(std::sync::atomic::Ordering::SeqCst)
         }
     }
 
@@ -3129,6 +3137,8 @@ mod tests {
             _index: usize,
             _max_bytes: usize,
         ) -> Result<Vec<u8>, crate::core::source::SourceError> {
+            self.prefix_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.wait_open();
             let mut png = std::io::Cursor::new(Vec::new());
             image::RgbaImage::new(2, 3)
@@ -3190,6 +3200,37 @@ mod tests {
             "busy workers are left to the delete thread"
         );
         book.open.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_page_delete_restarts_the_strip_prescan() {
+        let dir = temp_test_dir("delete-failure-prescan");
+        let (mut app, _ctx, _) = strip_test_app(&dir, "failure-prescan", 4, false);
+        let book = GatedFolderBook::new(&dir, 4, true);
+        app.session.source = Some(book.clone());
+        app.session.open_origin = Some(super::OpenOrigin::Folder);
+        app.session.current_page = 1;
+        app.kick_strip_dim_scan();
+        assert!(wait_until(|| book.prefix_reads() == 4));
+
+        // The page file was never written, so the delete fails and the book
+        // stays open.
+        let plan = app.current_delete_after_plan().expect("delete plan");
+        assert!(!plan.target.exists());
+        app.execute_delete_plan(DeleteMode::Permanent, plan);
+        assert!(wait_until(|| {
+            app.poll_delete_job();
+            !app.delete_in_progress()
+        }));
+        assert!(app.session.source.is_some());
+
+        assert!(
+            wait_until(|| book.prefix_reads() == 8),
+            "the strip must prescan the book again, read {} page headers",
+            book.prefix_reads()
+        );
         drop(app);
         let _ = fs::remove_dir_all(&dir);
     }

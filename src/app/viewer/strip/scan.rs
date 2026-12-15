@@ -263,11 +263,13 @@ impl SuiSuiViewApp {
     }
 
     /// Cancels the prescan (see `StripDimScanWorker::cancel`); the receiver
-    /// confirms the worker let go of the book.
+    /// confirms the worker let go of the book. The book may be scanned again:
+    /// a delete that fails keeps reading it.
     pub(in crate::app) fn cancel_strip_dim_scan(
         &mut self,
         deadline: Instant,
     ) -> Option<Receiver<()>> {
+        self.session.strip_dim_scan_started = false;
         self.strip_dim_scan_generation = self.strip_dim_scan_generation.wrapping_add(1);
         let worker = self.strip_dim_scan.as_ref()?;
         worker.cancel(self.strip_dim_scan_generation, deadline)
