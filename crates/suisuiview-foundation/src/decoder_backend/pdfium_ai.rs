@@ -1,6 +1,6 @@
 use super::{ensure_backend_rgba_budget, is_pdf_signature, DecodedRgba};
-use pdfium_render::prelude::{PdfPage, PdfRenderConfig, Pdfium};
-use std::sync::OnceLock;
+use crate::pdfium::app_local_pdfium;
+use pdfium_render::prelude::{PdfPage, PdfRenderConfig};
 
 const MAX_AI_RENDER_LONG_EDGE: u32 = 4096;
 
@@ -31,24 +31,6 @@ pub fn decode_pdfium_ai(bytes: &[u8], target_long_edge: u32) -> Result<DecodedRg
         .map_err(|error| format!("failed to convert PDFium bitmap to image: {error}"))?
         .into_rgba8();
     DecodedRgba::new(image.width(), image.height(), image.into_raw())
-}
-
-fn app_local_pdfium() -> Result<Pdfium, String> {
-    static PDFIUM: OnceLock<Result<Pdfium, String>> = OnceLock::new();
-    PDFIUM
-        .get_or_init(|| {
-            let exe_path = std::env::current_exe()
-                .map_err(|error| format!("failed to locate current executable: {error}"))?;
-            let exe_dir = exe_path
-                .parent()
-                .ok_or_else(|| "current executable has no containing directory".to_owned())?;
-            let library_path = Pdfium::pdfium_platform_library_name_at_path(exe_dir);
-            let bindings = Pdfium::bind_to_library(library_path).map_err(|error| {
-                format!("PDFium library was not found next to the executable: {error}")
-            })?;
-            Ok(Pdfium::new(bindings))
-        })
-        .clone()
 }
 
 fn ai_render_dimensions(page: &PdfPage<'_>, target_long_edge: u32) -> Result<(i32, i32), String> {

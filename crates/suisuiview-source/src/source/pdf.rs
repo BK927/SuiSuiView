@@ -11,11 +11,12 @@ use super::{
     PageReadSourceKind, SourceError,
 };
 use blake3::Hasher;
-use pdfium_render::prelude::{PdfDocument, PdfPage, PdfRenderConfig, Pdfium};
+use pdfium_render::prelude::{PdfDocument, PdfPage, PdfRenderConfig};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
+use suisuiview_foundation::pdfium::app_local_pdfium;
 
 const PDF_SIGNATURE: &[u8; 5] = b"%PDF-";
 const MAX_PDF_BOOK_BYTES: u64 = 512 * 1024 * 1024;
@@ -177,27 +178,6 @@ impl BookSource for PdfSource {
     }
 }
 
-fn app_local_pdfium() -> Result<&'static Pdfium, String> {
-    static PDFIUM: OnceLock<Result<&'static Pdfium, String>> = OnceLock::new();
-    PDFIUM
-        .get_or_init(|| {
-            let exe_path = std::env::current_exe()
-                .map_err(|error| format!("failed to locate current executable: {error}"))?;
-            let exe_dir = exe_path
-                .parent()
-                .ok_or_else(|| "current executable has no containing directory".to_owned())?;
-            let library_path = Pdfium::pdfium_platform_library_name_at_path(exe_dir);
-            let bindings = Pdfium::bind_to_library(&library_path).map_err(|error| {
-                format!(
-                    "PDF reading requires pdfium.dll next to the executable ({}): {error}",
-                    library_path.display()
-                )
-            })?;
-            Ok(Box::leak(Box::new(Pdfium::new(bindings))))
-        })
-        .clone()
-}
-
 fn pdf_render_dimensions(page: &PdfPage<'_>, target_long_edge: u32) -> Result<(i32, i32), String> {
     let source_width = page.width().value.max(1.0);
     let source_height = page.height().value.max(1.0);
@@ -312,6 +292,7 @@ fn encode_rgba_over_white_as_bmp(width: u32, height: u32, rgba: &[u8]) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pdfium_render::prelude::Pdfium;
 
     #[test]
     fn pdf_signature_and_book_id_work_deterministically() {
