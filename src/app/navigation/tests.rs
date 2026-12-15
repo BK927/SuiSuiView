@@ -2,11 +2,12 @@ use super::super::QueuedPageTurns;
 use super::{
     forced_smart_move, plain_forward_step, push_queued_page_turn, should_open_edge_prompt,
     skip_missing_target, toggled_double_mode, zoom_motion_active, EdgePrompt, ForcedSmartMove,
-    MAX_QUEUED_PAGE_TURNS, ZOOM_SETTLE_MS,
+    MissingPageProbe, MAX_QUEUED_PAGE_TURNS, ZOOM_SETTLE_MS,
 };
 use crate::app::ViewMode;
 use crate::core::state::ReadingDirection;
 use crate::core::worker::NavigationDirection;
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -129,10 +130,21 @@ fn backward_step(page: usize, _dir: NavigationDirection) -> Option<usize> {
     (page > 0).then(|| page - 1)
 }
 
+fn folder_present() -> bool {
+    true
+}
+
 #[test]
 fn skip_missing_returns_start_when_present() {
-    let target = skip_missing_target(5, NavigationDirection::Forward, |_| true, forward_step, 10);
-    assert_eq!(target, Some(5));
+    let target = skip_missing_target(
+        5,
+        NavigationDirection::Forward,
+        |_| true,
+        || unreachable!("a present page needs no folder check"),
+        forward_step,
+        10,
+    );
+    assert_eq!(target, MissingPageProbe::Found(5));
 }
 
 #[test]
@@ -141,10 +153,11 @@ fn skip_missing_slides_over_single_gap_forward() {
         3,
         NavigationDirection::Forward,
         |i| i != 3,
+        folder_present,
         forward_step,
         10,
     );
-    assert_eq!(target, Some(4));
+    assert_eq!(target, MissingPageProbe::Found(4));
 }
 
 #[test]
@@ -153,22 +166,24 @@ fn skip_missing_slides_over_run_forward() {
         2,
         NavigationDirection::Forward,
         |i| i >= 6,
+        folder_present,
         forward_step,
         10,
     );
-    assert_eq!(target, Some(6));
+    assert_eq!(target, MissingPageProbe::Found(6));
 }
 
 #[test]
-fn skip_missing_all_forward_gone_returns_none() {
+fn skip_missing_all_forward_gone_reaches_the_edge() {
     let target = skip_missing_target(
-        0,
+        7,
         NavigationDirection::Forward,
         |_| false,
+        folder_present,
         forward_step,
         100,
     );
-    assert_eq!(target, None);
+    assert_eq!(target, MissingPageProbe::Edge);
 }
 
 #[test]
@@ -177,22 +192,53 @@ fn skip_missing_backward_hits_boundary() {
         3,
         NavigationDirection::Backward,
         |_| false,
+        folder_present,
         backward_step,
         100,
     );
-    assert_eq!(target, None);
+    assert_eq!(target, MissingPageProbe::Edge);
 }
 
 #[test]
-fn skip_missing_respects_max_steps() {
+fn skip_missing_gives_up_after_max_steps() {
+    let checks = Cell::new(0);
     let target = skip_missing_target(
         0,
         NavigationDirection::Forward,
-        |_| false,
+        |_| {
+            checks.set(checks.get() + 1);
+            false
+        },
+        folder_present,
         |page, _dir| Some(page + 1),
         4,
     );
-    assert_eq!(target, None);
+    assert_eq!(target, MissingPageProbe::Unresolved);
+    assert_eq!(checks.get(), 5, "the target and at most four more pages");
+}
+
+#[test]
+fn skip_missing_checks_the_folder_once_when_it_is_gone() {
+    // A thousand-page book on a drive that went away: one page check and one
+    // folder check, not a thousand failing checks on the UI thread.
+    let checks = Cell::new(0);
+    let folder_checks = Cell::new(0);
+    let target = skip_missing_target(
+        3,
+        NavigationDirection::Forward,
+        |_| {
+            checks.set(checks.get() + 1);
+            false
+        },
+        || {
+            folder_checks.set(folder_checks.get() + 1);
+            false
+        },
+        |page, _dir| (page < 999).then_some(page + 1),
+        super::MISSING_PAGE_PROBE_LIMIT,
+    );
+    assert_eq!(target, MissingPageProbe::Unresolved);
+    assert_eq!((checks.get(), folder_checks.get()), (1, 1));
 }
 
 #[test]

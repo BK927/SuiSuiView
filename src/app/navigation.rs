@@ -73,16 +73,18 @@ impl SuiSuiViewApp {
     /// is stale, so kick off an off-thread rebuild.
     fn navigate_to_page_turn_target(&mut self, target: usize, direction: NavigationDirection) {
         match self.skip_missing_page_target(target, direction) {
-            Some(resolved) => {
+            MissingPageProbe::Found(resolved) => {
                 if resolved != target {
                     self.request_folder_refresh();
                 }
                 self.set_page(resolved, direction);
             }
-            None => {
+            MissingPageProbe::Edge => {
                 self.request_folder_refresh();
                 self.handle_edge_page(direction);
             }
+            // The page stays; the refreshed snapshot says where pages are.
+            MissingPageProbe::Unresolved => self.request_folder_refresh(),
         }
     }
 
@@ -176,31 +178,38 @@ impl SuiSuiViewApp {
 
     /// Folder pages can vanish underneath the open snapshot (external delete),
     /// including those of a single image, which opens as a book of its folder's
-    /// images. For user-driven turns, slide over missing files in the same
-    /// direction — this is the responsive half of the vanish handling: the
-    /// caller (`navigate_to_page_turn_target`) also requests an off-thread
+    /// images. For user-driven turns, slide over a few missing files in the
+    /// same direction — this is the responsive half of the vanish handling:
+    /// the caller (`navigate_to_page_turn_target`) also requests an off-thread
     /// snapshot refresh (`request_folder_refresh`) that converges the page list,
-    /// count, and position by page identity. Other origins return the target
-    /// unchanged (archive and plugin pages cannot individually vanish).
+    /// count, and position by page identity. The checks run on the UI thread,
+    /// so when the book's folder itself is gone (an unplugged drive, a lost
+    /// share) or more than `MISSING_PAGE_PROBE_LIMIT` pages in a row are, the
+    /// probe gives up and leaves it to the refresh. Other origins return the
+    /// target unchanged (archive and plugin pages cannot individually vanish).
     fn skip_missing_page_target(
         &self,
         target: usize,
         direction: NavigationDirection,
-    ) -> Option<usize> {
+    ) -> MissingPageProbe {
         if !super::refresh::book_tracks_folder_files(self.session.open_origin) {
-            return Some(target);
+            return MissingPageProbe::Found(target);
         }
-        let source = self.session.source.as_ref()?;
+        let Some(source) = self.session.source.as_ref() else {
+            return MissingPageProbe::Edge;
+        };
         let page_count = source.page_count();
         // `target` was already placed by the view mode's spread step; if that
         // file vanished, probe one page at a time so a 2-page step cannot jump
-        // past a surviving page at `target + 1` (e.g., the final page).
+        // past a surviving page beside it (`target + 1` going forward,
+        // `target - 1` going backward; e.g., the final page).
         skip_missing_target(
             target,
             direction,
             |i| source.page_file_path(i).is_some_and(|p| p.exists()),
+            || source.source_path().is_dir(),
             |page, dir| single_page_step(page, dir, page_count),
-            page_count,
+            MISSING_PAGE_PROBE_LIMIT,
         )
     }
 
@@ -852,28 +861,49 @@ fn single_page_step(
     }
 }
 
-/// Walks `step` from `start` in `direction` until `exists(candidate)` holds,
-/// bounded by `max_steps`. Returns the first existing candidate, or `None`
-/// when the boundary (`step` returns `None`) or the bound is reached.
+/// Pages past a vanished one that a page turn checks on the UI thread; a
+/// longer run of missing files is left to the off-thread snapshot refresh.
+const MISSING_PAGE_PROBE_LIMIT: usize = 4;
+
+/// Where a page turn lands when its target's file may be gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MissingPageProbe {
+    /// The first page from the target on whose file is there.
+    Found(usize),
+    /// Every page from the target to the book's edge is gone.
+    Edge,
+    /// The probe gave up: the folder is gone, or the bound was reached.
+    Unresolved,
+}
+
+/// Walks `step` from `start` in `direction` until `exists(candidate)` holds.
+/// When `start` is missing, `folder_exists` is asked once first, and at most
+/// `max_steps` further candidates are checked.
 fn skip_missing_target(
     start: usize,
     direction: NavigationDirection,
     exists: impl Fn(usize) -> bool,
+    folder_exists: impl FnOnce() -> bool,
     step: impl Fn(usize, NavigationDirection) -> Option<usize>,
     max_steps: usize,
-) -> Option<usize> {
-    let mut current = start;
-    let mut examined = 0;
-    loop {
-        if exists(current) {
-            return Some(current);
-        }
-        if examined >= max_steps {
-            return None;
-        }
-        current = step(current, direction)?;
-        examined += 1;
+) -> MissingPageProbe {
+    if exists(start) {
+        return MissingPageProbe::Found(start);
     }
+    if !folder_exists() {
+        return MissingPageProbe::Unresolved;
+    }
+    let mut current = start;
+    for _ in 0..max_steps {
+        let Some(next) = step(current, direction) else {
+            return MissingPageProbe::Edge;
+        };
+        if exists(next) {
+            return MissingPageProbe::Found(next);
+        }
+        current = next;
+    }
+    MissingPageProbe::Unresolved
 }
 
 #[cfg(test)]
