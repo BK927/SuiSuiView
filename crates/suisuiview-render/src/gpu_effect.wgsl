@@ -645,8 +645,9 @@ fn downscale_effect_sample_1d_x(coord: vec2<f32>, method: u32) -> vec4<f32> {
     let support = downscale_filter_support(method);
     // Keep full filter support up to 16 source px per side (33 taps max), which
     // covers Lanczos3 exactly through 5.33x, Mitchell through 8x, Hamming through 16x.
+    // Past the cap only the tap window shrinks: the kernel stays stretched by the
+    // full scale so its cutoff keeps tracking the target's Nyquist frequency.
     let radius_x = min(support * scale_x, 16.0);
-    let weight_scale_x = radius_x / max(support, 0.5);
     let start_x = i32(ceil(coord.x - radius_x));
     let end_x = i32(floor(coord.x + radius_x));
     let row_y = i32(round(coord.y));
@@ -657,7 +658,7 @@ fn downscale_effect_sample_1d_x(coord: vec2<f32>, method: u32) -> vec4<f32> {
     var total = 0.0;
     for (var xx = start_x; xx <= end_x; xx = xx + 1) {
         let dx = f32(xx) - coord.x;
-        let weight = downscale_filter_weight(method, dx / weight_scale_x);
+        let weight = downscale_filter_weight(method, dx / scale_x);
         if weight != 0.0 {
             let tap = effect_pixel_clamped(xx, row_y);
             var rgb = tap.rgb;
@@ -684,7 +685,6 @@ fn downscale_effect_sample_1d_y(coord: vec2<f32>, method: u32) -> vec4<f32> {
     let scale_y = max(f32(params.source_output.w) / max(params.display.w, 1.0), 1.0);
     let support = downscale_filter_support(method);
     let radius_y = min(support * scale_y, 16.0);
-    let weight_scale_y = radius_y / max(support, 0.5);
     let start_y = i32(ceil(coord.y - radius_y));
     let end_y = i32(floor(coord.y + radius_y));
     let col_x = i32(round(coord.x));
@@ -695,7 +695,7 @@ fn downscale_effect_sample_1d_y(coord: vec2<f32>, method: u32) -> vec4<f32> {
     var total = 0.0;
     for (var yy = start_y; yy <= end_y; yy = yy + 1) {
         let dy = f32(yy) - coord.y;
-        let weight = downscale_filter_weight(method, dy / weight_scale_y);
+        let weight = downscale_filter_weight(method, dy / scale_y);
         if weight != 0.0 {
             let tap = effect_pixel_clamped(col_x, yy);
             var rgb = tap.rgb;
@@ -732,16 +732,18 @@ fn downscale_effect_sample(coord: vec2<f32>, method: u32) -> vec4<f32> {
         return downscale_effect_sample_1d_y(coord, method);
     }
 
-    // 2D fallback (used only by direct single-pass callers or oversized intermediates):
-    // derive kernel scale from the FULL target `display.zw`, keep symmetric ceil/floor
-    // tap bounds, preserve full filter lobe shape when capped, and premultiply alpha.
+    // 2D fallback (direct single-pass draws, and separable steps whose 1D scratch
+    // does not fit): derive the kernel scale from the FULL target `display.zw`, keep
+    // symmetric ceil/floor tap bounds, and premultiply alpha. The tap window is capped
+    // at 4 source px per side (9x9 taps), but the kernel is always stretched by the
+    // full scale: past the cap it is truncated, never narrowed, because a narrowed
+    // kernel cuts off above the target's Nyquist frequency and aliases (moire on
+    // screentone). Lanczos3 keeps its full support through 1.33x.
     let scale_x = max(f32(params.source_output.z) / max(params.display.z, 1.0), 1.0);
     let scale_y = max(f32(params.source_output.w) / max(params.display.w, 1.0), 1.0);
     let support = downscale_filter_support(method);
     let radius_x = min(support * scale_x, 4.0);
     let radius_y = min(support * scale_y, 4.0);
-    let weight_scale_x = radius_x / max(support, 0.5);
-    let weight_scale_y = radius_y / max(support, 0.5);
     let start_x = i32(ceil(coord.x - radius_x));
     let end_x = i32(floor(coord.x + radius_x));
     let start_y = i32(ceil(coord.y - radius_y));
@@ -753,11 +755,11 @@ fn downscale_effect_sample(coord: vec2<f32>, method: u32) -> vec4<f32> {
     var total = 0.0;
     for (var yy = start_y; yy <= end_y; yy = yy + 1) {
         let dy = f32(yy) - coord.y;
-        let wy = downscale_filter_weight(method, dy / weight_scale_y);
+        let wy = downscale_filter_weight(method, dy / scale_y);
         if wy != 0.0 {
             for (var xx = start_x; xx <= end_x; xx = xx + 1) {
                 let dx = f32(xx) - coord.x;
-                let wx = downscale_filter_weight(method, dx / weight_scale_x);
+                let wx = downscale_filter_weight(method, dx / scale_x);
                 let weight = wx * wy;
                 if weight != 0.0 {
                     let tap = effect_pixel_clamped(xx, yy);

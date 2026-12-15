@@ -1188,7 +1188,9 @@ fn record_wgpu_upscale_method_render(
 /// downscale output (matches `EASU_FULL_CACHE_MAX_BYTES`: covers 4K+ displays
 /// and clipped webtoon strips while bounding VRAM).
 pub(super) const DOWNSCALE_FULL_CACHE_MAX_BYTES: usize = 96 * 1024 * 1024;
-/// Upper bound on the transient 1D separable axis scratch texture.
+/// Upper bound on the transient 1D separable axis scratch texture. A step whose
+/// scratch would be larger runs the 2D single-pass filter instead; its 4px tap
+/// window truncates wide kernels but keeps their full-scale cutoff.
 const DOWNSCALE_AXIS_MAX_BYTES: usize = 96 * 1024 * 1024;
 /// Ratios above 4x run coarse non-ringing pre-halving so the final separable
 /// 1D pass stays strictly within the shader's 16px exact support cap (Lanczos3
