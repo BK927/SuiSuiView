@@ -19,6 +19,7 @@ fn full_rect(size: [u32; 2]) -> GpuDisplayRect {
 
 /// Prepare one draw of the fixture's page at `display` into a fresh encoder and
 /// return both, so a test can inspect the pools before submitting.
+#[allow(clippy::too_many_arguments)]
 fn prepare_frame(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -145,7 +146,7 @@ fn grating_rgba(size: [usize; 2]) -> Vec<u8> {
         .collect();
     let mut rgba = vec![255u8; width * height * 4];
     for (y, line) in rgba.chunks_exact_mut(width * 4).enumerate() {
-        for (x, pixel) in line.chunks_exact_mut(4).enumerate() {
+        for (x, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let value = ((0.5 + column[x] + row[y]) * 255.0).round() as u8;
             pixel[..3].fill(value);
         }
@@ -375,7 +376,7 @@ fn draws_in_motion_allocate_nothing_and_settle_into_the_cache() {
                     [width, 1440],
                 );
                 assert!(
-                    pixels.chunks_exact(4).any(|pixel| pixel[3] != 0),
+                    pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0),
                     "{source_size:?} at width {width}: the moving page must still draw"
                 );
             }
