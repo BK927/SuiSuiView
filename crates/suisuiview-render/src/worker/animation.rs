@@ -24,9 +24,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use suisuiview_state::state::CpuScaleFilter;
 
-/// Memory budget for a single decoded animation's RGBA frames (64 MiB).
+/// Memory budget for a single decoded animation's RGBA frames (64 MiB). Frames
+/// are decoded small enough that the whole animation fits.
 pub const MAX_ANIMATION_MEMORY_BYTES: usize = 64 * 1024 * 1024;
-/// Upper bound on decoded frames per animation.
+/// Upper bound on frames per animation; longer ones stay a still first frame.
 pub const MAX_ANIMATION_FRAMES: usize = 600;
 /// Cap decoded animation frame dimensions so 4K multi-frame animations fit the
 /// memory budget cleanly.
@@ -61,11 +62,12 @@ pub struct DecodedAnimation {
     pub frames: Vec<AnimatedFrame>,
     pub loop_count: AnimationLoopCount,
     pub total_bytes: usize,
-    pub truncated: bool,
 }
 
-/// Fast header-only check for multi-frame GIF, Animated WebP, and APNG.
-/// Returns `None` in O(1) for ordinary static images without decoding pixels.
+/// Fast check for multi-frame GIF, Animated WebP, and APNG that never decodes
+/// pixels. WebP needs only its header and PNG only the chunks before `IDAT`,
+/// but a static GIF is walked block by block to its end (skipping image data,
+/// no LZW decoding), because a second frame could follow anywhere.
 pub fn detect_animated_format(bytes: &[u8]) -> Option<AnimatedFormat> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return is_animated_png_header(bytes).then_some(AnimatedFormat::Apng);
@@ -79,9 +81,8 @@ pub fn detect_animated_format(bytes: &[u8]) -> Option<AnimatedFormat> {
     None
 }
 
-/// Decode all frames (up to [`MAX_ANIMATION_MEMORY_BYTES`] and
-/// [`MAX_ANIMATION_FRAMES`]) of an animated GIF, Animated WebP, or APNG using
-/// default decode options.
+/// Decode every frame of an animated GIF, Animated WebP, or APNG using
+/// default decode options; see [`decode_animation_frames_with_options`].
 pub fn decode_animation_frames(
     bytes: &[u8],
     target_long_edge: u32,
@@ -89,20 +90,60 @@ pub fn decode_animation_frames(
     decode_animation_frames_with_options(bytes, target_long_edge, DecodeOptions::default())
 }
 
-/// Decode all frames (up to [`MAX_ANIMATION_MEMORY_BYTES`] and
-/// [`MAX_ANIMATION_FRAMES`]) of an animated GIF, Animated WebP, or APNG,
-/// honoring embedded ICC profile and EXIF orientation settings from `options`.
+/// Decode every frame of an animated GIF, Animated WebP, or APNG, honoring
+/// embedded ICC profile and EXIF orientation settings from `options`.
 ///
-/// Returns `Ok(None)` if the image is not animated or contains fewer than 2
-/// decoded frames.
+/// Frames are decoded at most at `target_long_edge`, and smaller when needed
+/// so all of them fit [`MAX_ANIMATION_MEMORY_BYTES`]: a long animation plays
+/// whole at a lower resolution rather than looping only its beginning.
+///
+/// Returns `Ok(None)` (the page stays a still first frame) if the image is not
+/// animated, decodes fewer than 2 frames, or has more than
+/// [`MAX_ANIMATION_FRAMES`] frames.
 pub fn decode_animation_frames_with_options(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
 ) -> Result<Option<DecodedAnimation>, PageError> {
+    decode_animation_frames_until(bytes, target_long_edge, options, &|| false)
+}
+
+/// [`decode_animation_frames_with_options`] that checks `is_cancelled` before
+/// each frame and returns `Ok(None)` as soon as it reports true, so a decode
+/// nobody needs any more stops within one frame.
+pub fn decode_animation_frames_until(
+    bytes: &[u8],
+    target_long_edge: u32,
+    options: DecodeOptions,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<Option<DecodedAnimation>, PageError> {
+    decode_animation_frames_within(
+        bytes,
+        target_long_edge,
+        options,
+        MAX_ANIMATION_MEMORY_BYTES,
+        is_cancelled,
+    )
+}
+
+fn decode_animation_frames_within(
+    bytes: &[u8],
+    target_long_edge: u32,
+    options: DecodeOptions,
+    memory_budget: usize,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<Option<DecodedAnimation>, PageError> {
     let Some(format) = detect_animated_format(bytes) else {
         return Ok(None);
     };
+    let frame_count = match format {
+        AnimatedFormat::Gif => count_gif_frames(bytes, MAX_ANIMATION_FRAMES + 1),
+        AnimatedFormat::Webp => count_webp_frames(bytes),
+        AnimatedFormat::Apng => apng_frame_count(bytes).map_or(0, |count| count as usize),
+    };
+    if frame_count > MAX_ANIMATION_FRAMES {
+        return Ok(None);
+    }
     let capped_target = target_long_edge.clamp(256, MAX_ANIMATION_LONG_EDGE);
     let metadata = if format == AnimatedFormat::Gif {
         Default::default()
@@ -131,6 +172,9 @@ pub fn decode_animation_frames_with_options(
         downscale_filter: options.cpu_downscale_filter,
         icc_transform: icc_transform.as_ref(),
         orientation,
+        frame_count,
+        memory_budget,
+        is_cancelled,
     };
     match format {
         AnimatedFormat::Gif => decode_gif_animation(bytes, capped_target, frame_post),
@@ -144,6 +188,30 @@ struct FramePostProcess<'a> {
     downscale_filter: CpuScaleFilter,
     icc_transform: Option<&'a Transform<u8, u8>>,
     orientation: Option<Orientation>,
+    /// Frames the container declares (0 when unknown); sizes the frames.
+    frame_count: usize,
+    memory_budget: usize,
+    is_cancelled: &'a dyn Fn() -> bool,
+}
+
+/// The largest size at or below `width`×`height`, same aspect, at which
+/// `frame_count` RGBA frames fit `memory_budget`; `None` if none does.
+fn fit_frames_in_budget(
+    width: u32,
+    height: u32,
+    frame_count: usize,
+    memory_budget: usize,
+) -> Option<(u32, u32)> {
+    let frame_budget = memory_budget / frame_count.max(1);
+    let frame_bytes = |w: u32, h: u32| (w as usize) * (h as usize) * 4;
+    let full = frame_bytes(width, height);
+    if full <= frame_budget {
+        return Some((width, height));
+    }
+    let scale = (frame_budget as f64 / full as f64).sqrt();
+    let fitted_w = ((f64::from(width) * scale).floor() as u32).max(1);
+    let fitted_h = ((f64::from(height) * scale).floor() as u32).max(1);
+    (frame_bytes(fitted_w, fitted_h) <= frame_budget).then_some((fitted_w, fitted_h))
 }
 
 /// Normalize frame delay following browser/viewer conventions:
@@ -258,14 +326,22 @@ fn collect_frames<'a>(
     iter: image::Frames<'a>,
 ) -> Result<Option<DecodedAnimation>, PageError> {
     let (display_w, display_h) = display_dimensions(orig_w, orig_h, target_long_edge)?;
+    let Some((display_w, display_h)) =
+        fit_frames_in_budget(display_w, display_h, post.frame_count, post.memory_budget)
+    else {
+        return Ok(None);
+    };
     let mut frames = Vec::new();
     let mut total_bytes = 0usize;
-    let mut truncated = false;
 
     for frame_result in iter {
+        if (post.is_cancelled)() {
+            return Ok(None);
+        }
+        // Past either cap the container under-declared its frames; a loop of
+        // only the first part would be wrong, so the page stays still.
         if frames.len() >= MAX_ANIMATION_FRAMES {
-            truncated = true;
-            break;
+            return Ok(None);
         }
         let frame = frame_result.map_err(|e| e.to_string())?;
         let (numer_ms, denom_ms) = frame.delay().numer_denom_ms();
@@ -287,10 +363,8 @@ fn collect_frames<'a>(
             None => (display_w as usize, display_h as usize, raw),
         };
         let frame_bytes = raw.len();
-        if !frames.is_empty() && total_bytes.saturating_add(frame_bytes) > MAX_ANIMATION_MEMORY_BYTES
-        {
-            truncated = true;
-            break;
+        if total_bytes.saturating_add(frame_bytes) > post.memory_budget {
+            return Ok(None);
         }
         total_bytes = total_bytes.saturating_add(frame_bytes);
         frames.push(AnimatedFrame {
@@ -319,11 +393,15 @@ fn collect_frames<'a>(
         frames,
         loop_count,
         total_bytes,
-        truncated,
     }))
 }
 
 fn is_animated_png_header(bytes: &[u8]) -> bool {
+    apng_frame_count(bytes).is_some_and(|num_frames| num_frames > 1)
+}
+
+/// `num_frames` from the `acTL` chunk, which APNG requires before `IDAT`.
+fn apng_frame_count(bytes: &[u8]) -> Option<u32> {
     let mut pos = 8usize;
     while pos + 12 <= bytes.len() {
         let len = u32::from_be_bytes([
@@ -334,11 +412,9 @@ fn is_animated_png_header(bytes: &[u8]) -> bool {
         ]) as usize;
         let chunk_type = &bytes[pos + 4..pos + 8];
         let data_start = pos + 8;
-        let Some(next_pos) = data_start.checked_add(len).and_then(|p| p.checked_add(4)) else {
-            return false;
-        };
+        let next_pos = data_start.checked_add(len).and_then(|p| p.checked_add(4))?;
         if next_pos > bytes.len() {
-            return false;
+            return None;
         }
         if chunk_type == b"acTL" && len >= 8 {
             let num_frames = u32::from_be_bytes([
@@ -347,15 +423,15 @@ fn is_animated_png_header(bytes: &[u8]) -> bool {
                 bytes[data_start + 2],
                 bytes[data_start + 3],
             ]);
-            return num_frames > 1;
+            return Some(num_frames);
         }
         // Per APNG spec, acTL must appear before the first IDAT chunk.
         if chunk_type == b"IDAT" || chunk_type == b"IEND" {
-            return false;
+            return None;
         }
         pos = next_pos;
     }
-    false
+    None
 }
 
 fn is_animated_webp_header(bytes: &[u8]) -> bool {
@@ -365,17 +441,21 @@ fn is_animated_webp_header(bytes: &[u8]) -> bool {
 }
 
 fn is_animated_gif_header(bytes: &[u8]) -> bool {
-    // Walk GIF logical screen + blocks without LZW decoding; return true as
-    // soon as a second Image Descriptor (0x2C) is seen.
+    count_gif_frames(bytes, 2) >= 2
+}
+
+/// Count GIF Image Descriptors (frames), stopping at `stop_at`, by walking the
+/// logical screen and blocks without LZW decoding.
+fn count_gif_frames(bytes: &[u8], stop_at: usize) -> usize {
     if bytes.len() < 13 {
-        return false;
+        return 0;
     }
     let packed = bytes[10];
     let mut pos = 13usize;
     if (packed & 0x80) != 0 {
         let gct_entries = 1usize << ((packed & 0x07) + 1);
         let Some(after_gct) = pos.checked_add(gct_entries * 3) else {
-            return false;
+            return 0;
         };
         pos = after_gct;
     }
@@ -395,8 +475,8 @@ fn is_animated_gif_header(bytes: &[u8]) -> bool {
             // Image Descriptor
             0x2C => {
                 image_count += 1;
-                if image_count >= 2 {
-                    return true;
+                if image_count >= stop_at {
+                    return image_count;
                 }
                 if pos + 10 > bytes.len() {
                     break;
@@ -421,7 +501,7 @@ fn is_animated_gif_header(bytes: &[u8]) -> bool {
             _ => break,
         }
     }
-    false
+    image_count
 }
 
 fn skip_gif_sub_blocks(bytes: &[u8], mut pos: usize) -> usize {
@@ -467,35 +547,39 @@ fn apng_loop_count(bytes: &[u8]) -> AnimationLoopCount {
     }
 }
 
-fn webp_loop_count(bytes: &[u8]) -> AnimationLoopCount {
+/// The top-level chunks of a RIFF WebP file as (FourCC, payload), ending at
+/// the first chunk that runs past the data.
+fn webp_chunks(bytes: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     let mut pos = 12usize;
-    while pos + 8 <= bytes.len() {
-        let fourcc = &bytes[pos..pos + 4];
-        let size = u32::from_le_bytes([
-            bytes[pos + 4],
-            bytes[pos + 5],
-            bytes[pos + 6],
-            bytes[pos + 7],
-        ]) as usize;
+    std::iter::from_fn(move || {
+        let header = bytes.get(pos..pos.checked_add(8)?)?;
+        let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
         let data_start = pos + 8;
-        let padded_size = size.saturating_add(size & 1);
-        let Some(next_pos) = data_start.checked_add(padded_size) else {
-            break;
-        };
-        if data_start + size > bytes.len() {
-            break;
-        }
-        if fourcc == b"ANIM" && size >= 6 {
-            let count = u16::from_le_bytes([bytes[data_start + 4], bytes[data_start + 5]]);
-            return if count == 0 {
-                AnimationLoopCount::Infinite
-            } else {
-                AnimationLoopCount::Finite(u32::from(count))
-            };
-        }
-        pos = next_pos;
+        let data_end = data_start
+            .checked_add(size)
+            .filter(|&end| end <= bytes.len())?;
+        pos = data_end.saturating_add(size & 1);
+        Some((&header[..4], &bytes[data_start..data_end]))
+    })
+}
+
+fn webp_loop_count(bytes: &[u8]) -> AnimationLoopCount {
+    let Some((_, anim)) =
+        webp_chunks(bytes).find(|(fourcc, data)| *fourcc == b"ANIM" && data.len() >= 6)
+    else {
+        return AnimationLoopCount::Infinite;
+    };
+    match u16::from_le_bytes([anim[4], anim[5]]) {
+        0 => AnimationLoopCount::Infinite,
+        count => AnimationLoopCount::Finite(u32::from(count)),
     }
-    AnimationLoopCount::Infinite
+}
+
+/// Animated WebP frames: one `ANMF` chunk each.
+fn count_webp_frames(bytes: &[u8]) -> usize {
+    webp_chunks(bytes)
+        .filter(|(fourcc, _)| *fourcc == b"ANMF")
+        .count()
 }
 
 #[cfg(test)]
@@ -680,6 +764,123 @@ mod tests {
             anim.frames[0].pixels.as_slice(),
             anim.frames[1].pixels.as_slice()
         );
+    }
+
+    fn square_gif(side: u16, frame_count: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let palette = [255, 0, 0, 0, 0, 255];
+            let mut encoder = gif::Encoder::new(&mut bytes, side, side, &palette).unwrap();
+            encoder.set_repeat(gif::Repeat::Infinite).unwrap();
+            let pixels = usize::from(side) * usize::from(side);
+            for i in 0..frame_count {
+                let frame =
+                    gif::Frame::from_indexed_pixels(side, side, vec![(i % 2) as u8; pixels], None);
+                encoder.write_frame(&frame).unwrap();
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn frame_counts_come_from_the_container() {
+        assert_eq!(count_gif_frames(&square_gif(4, 7), usize::MAX), 7);
+        assert_eq!(count_gif_frames(&square_gif(4, 7), 3), 3);
+        assert_eq!(count_webp_frames(&synthetic_animated_webp(0)), 2);
+        assert_eq!(apng_frame_count(&synthetic_apng(5, 0)), Some(5));
+    }
+
+    #[test]
+    fn long_animation_shrinks_to_fit_the_budget_instead_of_looping_its_start() {
+        // At full size only 10 of the 40 frames fit this budget.
+        let budget = 10 * 64 * 64 * 4;
+        let bytes = square_gif(64, 40);
+        let never_cancelled = || false;
+        let anim = decode_animation_frames_within(
+            &bytes,
+            1024,
+            DecodeOptions::default(),
+            budget,
+            &never_cancelled,
+        )
+        .expect("decode gif")
+        .expect("should be animated");
+        assert_eq!(anim.frames.len(), 40);
+        assert!(
+            anim.total_bytes <= budget,
+            "{} > {budget}",
+            anim.total_bytes
+        );
+        let (width, height) = (anim.frames[0].width, anim.frames[0].height);
+        assert_eq!(width, height);
+        assert!((30..64).contains(&width), "frame side {width}");
+        assert_eq!((anim.original_width, anim.original_height), (64, 64));
+
+        // Within budget: full size, unchanged.
+        let anim = decode_animation_frames(&square_gif(64, 4), 1024)
+            .expect("decode gif")
+            .expect("should be animated");
+        assert_eq!((anim.frames[0].width, anim.frames[0].height), (64, 64));
+    }
+
+    #[test]
+    fn cancelled_decode_stops_before_the_next_frame() {
+        let checks = std::cell::Cell::new(0usize);
+        let cancel_after_three_frames = || {
+            checks.set(checks.get() + 1);
+            checks.get() > 3
+        };
+        let result = decode_animation_frames_until(
+            &square_gif(16, 50),
+            1024,
+            DecodeOptions::default(),
+            &cancel_after_three_frames,
+        )
+        .expect("decode gif");
+        assert!(result.is_none());
+        assert_eq!(checks.get(), 4);
+    }
+
+    #[test]
+    fn animation_over_the_frame_cap_stays_a_still_page() {
+        let bytes = square_gif(2, MAX_ANIMATION_FRAMES + 1);
+        assert_eq!(detect_animated_format(&bytes), Some(AnimatedFormat::Gif));
+        assert!(decode_animation_frames(&bytes, 1024)
+            .expect("decode gif")
+            .is_none());
+        let at_cap = decode_animation_frames(&square_gif(2, MAX_ANIMATION_FRAMES), 1024)
+            .expect("decode gif")
+            .expect("should be animated");
+        assert_eq!(at_cap.frames.len(), MAX_ANIMATION_FRAMES);
+    }
+
+    #[test]
+    fn fitting_keeps_aspect_and_never_exceeds_the_budget() {
+        assert_eq!(
+            fit_frames_in_budget(800, 600, 1, usize::MAX),
+            Some((800, 600))
+        );
+        let budget = MAX_ANIMATION_MEMORY_BYTES;
+        for (w, h, count) in [
+            (800, 800, 120),
+            (2048, 1152, 600),
+            (2048, 1, 600),
+            (1, 2048, 37),
+        ] {
+            let (fw, fh) = fit_frames_in_budget(w, h, count, budget).expect("fits");
+            assert!(fw <= w && fh <= h);
+            assert!(
+                fw as usize * fh as usize * 4 * count <= budget,
+                "{w}x{h}x{count}"
+            );
+        }
+        // The reported case: 800x800 with 120 frames plays every frame.
+        assert_eq!(
+            fit_frames_in_budget(800, 800, 120, budget),
+            Some((373, 373))
+        );
+        assert_eq!(fit_frames_in_budget(4, 4, 10, 100), Some((1, 1)));
+        assert_eq!(fit_frames_in_budget(4, 4, 10, 30), None);
     }
 
     #[test]

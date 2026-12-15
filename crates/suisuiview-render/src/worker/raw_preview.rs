@@ -2,10 +2,13 @@
 //!
 //! When Windows WIC does not have a RAW codec installed (or fails on a camera
 //! model), most camera RAW files still carry a camera-rendered JPEG preview
-//! inside the container (TIFF/EXIF IFD or SubIFD in DNG/CR2/NEF/ARW/ORF/PEF/
-//! RW2, header offset in Fuji RAF, `PRVW`/`THMB` box in Canon CR3). We extract
+//! inside the container (TIFF/EXIF IFD or SubIFD in DNG/CR2/NEF/ARW/PEF/RW2,
+//! header offset in Fuji RAF, `PRVW`/`THMB` box in Canon CR3). We extract
 //! the largest valid embedded JPEG in memory with strict bounds checks and
 //! decode it through the existing JPEG pipeline.
+//!
+//! Maker notes are not parsed. Olympus ORF keeps its preview there, so an ORF
+//! yields only a JPEG it happens to carry in an ordinary IFD, if any.
 
 use super::image_crate::prepare_image_with_image_crate_and_icc;
 use super::metadata::{apply_exif_orientation_to_page, read_image_metadata};
@@ -27,9 +30,14 @@ const MAX_SUB_IFDS_PER_TAG: usize = 16;
 const MAX_CR3_DEPTH: usize = 6;
 const MAX_CR3_BOXES: usize = 512;
 
-/// Canon CR3 `uuid` container holding `PRVW` / `THMB` preview boxes.
+/// Canon CR3 `uuid` inside `moov` holding the metadata boxes and the `THMB`
+/// thumbnail (160x120).
 const CANON_CR3_PREVIEW_UUID: [u8; 16] = [
     0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0, 0x81, 0x11, 0xf4, 0xce, 0x46, 0x2b, 0x6a, 0x48,
+];
+/// Canon CR3 top-level `uuid` holding the `PRVW` preview (about 1620x1080).
+const CANON_CR3_PRVW_UUID: [u8; 16] = [
+    0xea, 0xf4, 0x2b, 0x5e, 0x1c, 0x98, 0x4b, 0x88, 0xb9, 0xfb, 0xb7, 0xdc, 0x40, 0x6e, 0x4d, 0x16,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,17 +214,24 @@ fn scan_cr3_boxes<'a>(
         let payload_start = pos + header_len;
         if box_type == b"moov" {
             scan_cr3_boxes(bytes, payload_start, box_end, depth + 1, visited_boxes, best);
-        } else if box_type == b"uuid"
-            && bytes.get(payload_start..payload_start + 16) == Some(CANON_CR3_PREVIEW_UUID.as_slice())
-        {
-            scan_cr3_boxes(
-                bytes,
-                payload_start + 16,
-                box_end,
-                depth + 1,
-                visited_boxes,
-                best,
-            );
+        } else if box_type == b"uuid" {
+            let uuid = bytes.get(payload_start..payload_start + 16);
+            let after_uuid = payload_start + 16;
+            let children_start = if uuid == Some(CANON_CR3_PREVIEW_UUID.as_slice()) {
+                Some(after_uuid)
+            } else if uuid == Some(CANON_CR3_PRVW_UUID.as_slice()) {
+                // Two int32u ("0 1") come between the UUID and the PRVW box.
+                if bytes.get(after_uuid + 4..after_uuid + 8) == Some(b"PRVW".as_slice()) {
+                    Some(after_uuid)
+                } else {
+                    Some(after_uuid + 8)
+                }
+            } else {
+                None
+            };
+            if let Some(start) = children_start {
+                scan_cr3_boxes(bytes, start, box_end, depth + 1, visited_boxes, best);
+            }
         } else if box_type == b"PRVW" || box_type == b"THMB" {
             if let Some(payload) = bytes.get(payload_start..box_end) {
                 if let Some(jpeg) = find_jpeg_in_cr3_preview_box(payload) {
@@ -581,39 +596,82 @@ mod tests {
         assert_eq!(extracted.jpeg, jpeg.as_slice());
     }
 
+    fn iso_box(box_type: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + payload.len());
+        out.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+        out.extend_from_slice(box_type);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    /// `THMB` (version 0) / `PRVW` box: a 16-byte header of sizes and
+    /// dimensions, then the JPEG.
+    fn cr3_jpeg_box(box_type: &[u8; 4], jpeg: &[u8], width: u16, height: u16) -> Vec<u8> {
+        let mut payload = Vec::new();
+        if box_type == b"THMB" {
+            payload.extend_from_slice(&[0, 0, 0, 0]); // version, flags
+            payload.extend_from_slice(&width.to_be_bytes());
+            payload.extend_from_slice(&height.to_be_bytes());
+            payload.extend_from_slice(&(jpeg.len() as u32).to_be_bytes());
+            payload.extend_from_slice(&[0, 1, 0, 0]);
+        } else {
+            payload.extend_from_slice(&[0, 0, 0, 0, 0, 1]);
+            payload.extend_from_slice(&width.to_be_bytes());
+            payload.extend_from_slice(&height.to_be_bytes());
+            payload.extend_from_slice(&[0, 1]);
+            payload.extend_from_slice(&(jpeg.len() as u32).to_be_bytes());
+        }
+        payload.extend_from_slice(jpeg);
+        iso_box(box_type, &payload)
+    }
+
+    fn uuid_box(uuid: &[u8; 16], body: &[u8]) -> Vec<u8> {
+        let mut payload = uuid.to_vec();
+        payload.extend_from_slice(body);
+        iso_box(b"uuid", &payload)
+    }
+
     #[test]
-    fn canon_cr3_extracts_prvw_box_jpeg() {
-        let jpeg = sample_jpeg(80, 60, [220, 60, 110]);
-        let mut prvw = Vec::new();
-        let prvw_size = (8 + 16 + jpeg.len()) as u32;
-        prvw.extend_from_slice(&prvw_size.to_be_bytes());
-        prvw.extend_from_slice(b"PRVW");
-        prvw.extend_from_slice(&[0u8; 16]);
-        prvw.extend_from_slice(&jpeg);
+    fn canon_cr3_prefers_top_level_prvw_over_moov_thumbnail() {
+        // Real CR3 layout: THMB in the Canon uuid inside moov, PRVW in a
+        // top-level uuid after two int32u ("0 1").
+        let thumbnail = sample_jpeg(16, 12, [40, 40, 40]);
+        let preview = sample_jpeg(160, 108, [220, 60, 110]);
+        assert!(preview.len() > thumbnail.len());
 
-        let mut uuid = Vec::new();
-        let uuid_size = (8 + 16 + prvw.len()) as u32;
-        uuid.extend_from_slice(&uuid_size.to_be_bytes());
-        uuid.extend_from_slice(b"uuid");
-        uuid.extend_from_slice(&CANON_CR3_PREVIEW_UUID);
-        uuid.extend_from_slice(&prvw);
+        let mut canon_meta = iso_box(b"CNCV", b"CanonCR3_001/00.09.00/00.00.00");
+        canon_meta.extend_from_slice(&cr3_jpeg_box(b"THMB", &thumbnail, 16, 12));
+        let mut moov = uuid_box(&CANON_CR3_PREVIEW_UUID, &canon_meta);
+        moov.extend_from_slice(&iso_box(b"mvhd", &[0; 100]));
 
-        let mut moov = Vec::new();
-        let moov_size = (8 + uuid.len()) as u32;
-        moov.extend_from_slice(&moov_size.to_be_bytes());
-        moov.extend_from_slice(b"moov");
-        moov.extend_from_slice(&uuid);
+        let mut prvw_body = vec![0, 0, 0, 0, 0, 0, 0, 1];
+        prvw_body.extend_from_slice(&cr3_jpeg_box(b"PRVW", &preview, 160, 108));
 
-        let mut cr3 = Vec::new();
-        cr3.extend_from_slice(&16u32.to_be_bytes());
-        cr3.extend_from_slice(b"ftypcrx \0\0\0\0");
-        cr3.extend_from_slice(&moov);
+        let mut cr3 = iso_box(b"ftyp", b"crx \0\0\0\x01crx isom");
+        cr3.extend_from_slice(&iso_box(b"moov", &moov));
+        cr3.extend_from_slice(&uuid_box(
+            &[
+                0xbe, 0x7a, 0xcf, 0xcb, 0x97, 0xa9, 0x42, 0xe8, 0x9c, 0x71, 0x99, 0x94, 0x91, 0xe3,
+                0xaf, 0xac,
+            ],
+            b"<?xpacket begin?>",
+        ));
+        cr3.extend_from_slice(&uuid_box(&CANON_CR3_PRVW_UUID, &prvw_body));
+        cr3.extend_from_slice(&iso_box(b"mdat", &[0; 64]));
 
         assert_eq!(
             decoder_backend::detect_format(&cr3),
             Some(decoder_backend::DecoderFormat::CameraRaw)
         );
         let extracted = extract_camera_raw_preview(&cr3).expect("extract CR3 preview");
-        assert_eq!(extracted.jpeg, jpeg.as_slice());
+        assert_eq!(extracted.jpeg, preview.as_slice());
+
+        // A file without the PRVW box still yields the thumbnail.
+        let thumb_only_len = cr3.len()
+            - iso_box(b"mdat", &[0; 64]).len()
+            - uuid_box(&CANON_CR3_PRVW_UUID, &prvw_body).len();
+        let extracted =
+            extract_camera_raw_preview(&cr3[..thumb_only_len]).expect("extract CR3 thumbnail");
+        assert_eq!(extracted.jpeg, thumbnail.as_slice());
     }
 }

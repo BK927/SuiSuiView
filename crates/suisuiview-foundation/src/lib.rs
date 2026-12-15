@@ -13,5 +13,7 @@ pub mod generation_info;
 pub mod i18n;
 pub mod monitor_color;
 pub mod natural;
+#[cfg(any(feature = "format-pdf", feature = "native-ai"))]
+pub mod pdfium;
 pub mod perf_trace;
 pub mod stall_trace;

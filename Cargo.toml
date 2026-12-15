@@ -25,9 +25,10 @@ format-jxl = ["suisuiview-foundation/format-jxl", "suisuiview-render/format-jxl"
 # SVG/SVGZ pages (resvg/usvg/tiny-skia). Text uses installed system fonts;
 # no fonts are bundled.
 format-svg = ["suisuiview-foundation/format-svg", "suisuiview-render/format-svg"]
-# HEIC/HEIF, JPEG XR and camera RAW through the user's Windows Imaging
-# Component codecs; nothing is bundled. One feature: the three share one
-# decoder and no library, and which codecs exist is known only at run time.
+# HEIC/HEIF, JPEG XR, camera RAW and (without native-avif) AVIF through the
+# user's Windows Imaging Component codecs; nothing is bundled. One feature:
+# they share one decoder and no library, and which codecs exist is known only
+# at run time.
 format-wic = ["suisuiview-foundation/format-wic", "suisuiview-render/format-wic"]
 native-webp = ["dep:webp", "suisuiview-foundation/native-webp", "suisuiview-render/native-webp"]
 native-avif = ["suisuiview-foundation/native-avif", "suisuiview-render/native-avif"]

@@ -32,9 +32,9 @@ impl FormatDescriptor {
 }
 
 /// Whether this build decodes the system-codec formats (HEIC/HEIF, JPEG XR,
-/// camera RAW) through Windows Imaging Component (`format-wic`). Nothing is
-/// bundled: whether the user's Windows has the codec shows only when a page
-/// decodes.
+/// camera RAW) through Windows Imaging Component (`format-wic`), and AVIF too
+/// unless `native-avif` decodes it. Nothing is bundled: whether the user's
+/// Windows has the codec shows only when a page decodes.
 pub const WIC_DECODE: bool = cfg!(all(windows, feature = "format-wic"));
 
 /// Lists the file extensions (lowercase, with the dot) of the Windows image
@@ -162,7 +162,8 @@ fn lists_extension(installed: &[String], extension: &str) -> bool {
 }
 
 /// HEIC/HEIF, JPEG XR and camera RAW: formats only the user's Windows codecs
-/// decode, in any build.
+/// decode, in any build. Not AVIF: default builds also decode it through
+/// Windows codecs, but `native-avif` builds decode it themselves.
 pub fn is_system_codec_extension(extension: &str) -> bool {
     descriptor_for_extension(extension)
         .is_some_and(|descriptor| descriptor.policy == FormatPolicy::SystemCodecOnly)
@@ -342,12 +343,67 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     },
 ];
 
+/// What the Open dialog offers. PDF books and AI pages need PDFium, which only
+/// `format-pdf` and `native-ai` builds load.
 pub const OPENABLE_FILE_EXTENSIONS: &[&str] = &[
-    "zip", "cbz", "7z", "cb7", "rar", "cbr", "pdf", "jpg", "jpeg", "jpe", "jfif", "png", "apng",
-    "webp", "bmp", "dib", "gif", "tif", "tiff", "tga", "pnm", "pbm", "pgm", "ppm", "ico", "qoi",
-    "dds", "exr", "hdr", "rgbe", "avif", "psd", "clip", "ai", "jxl", "svg", "svgz", "heic",
-    "heif", "hif", "jxr", "wdp", "hdp", "dng", "cr2", "cr3", "crw", "nef", "nrw", "orf", "rw2",
-    "pef", "sr2", "arw", "raf", "raw",
+    "zip",
+    "cbz",
+    "7z",
+    "cb7",
+    "rar",
+    "cbr",
+    #[cfg(feature = "format-pdf")]
+    "pdf",
+    "jpg",
+    "jpeg",
+    "jpe",
+    "jfif",
+    "png",
+    "apng",
+    "webp",
+    "bmp",
+    "dib",
+    "gif",
+    "tif",
+    "tiff",
+    "tga",
+    "pnm",
+    "pbm",
+    "pgm",
+    "ppm",
+    "ico",
+    "qoi",
+    "dds",
+    "exr",
+    "hdr",
+    "rgbe",
+    "avif",
+    "psd",
+    "clip",
+    #[cfg(feature = "native-ai")]
+    "ai",
+    "jxl",
+    "svg",
+    "svgz",
+    "heic",
+    "heif",
+    "hif",
+    "jxr",
+    "wdp",
+    "hdp",
+    "dng",
+    "cr2",
+    "cr3",
+    "crw",
+    "nef",
+    "nrw",
+    "orf",
+    "rw2",
+    "pef",
+    "sr2",
+    "arw",
+    "raf",
+    "raw",
 ];
 
 /// Archive containers the core opens itself (`source.rs`). They are not in
@@ -714,6 +770,14 @@ mod tests {
         for extension in ["jpg", "jxl", "zip", "rar"] {
             assert!(!super::is_system_codec_extension(extension), "{extension}");
         }
+    }
+
+    #[test]
+    fn open_dialog_offers_pdf_and_ai_only_with_pdfium() {
+        let offers = |extension| super::OPENABLE_FILE_EXTENSIONS.contains(&extension);
+        assert_eq!(offers("pdf"), cfg!(feature = "format-pdf"));
+        assert_eq!(offers("ai"), cfg!(feature = "native-ai"));
+        assert!(offers("cbz") && offers("clip") && offers("jxl"));
     }
 
     #[test]

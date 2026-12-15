@@ -12,16 +12,18 @@ format-7z = []
 format-jxl = []
 # Marks SVG pages decodable (the renderer is in suisuiview-render).
 format-svg = []
-# Marks HEIC/HEIF, JPEG XR and camera RAW pages decodable through Windows
-# Imaging Component (the decoder is in suisuiview-render).
+# Marks HEIC/HEIF, JPEG XR, camera RAW and (without native-avif) AVIF pages
+# decodable through Windows Imaging Component (the decoder is in
+# suisuiview-render).
 format-wic = []
 native-webp = ["dep:webp"]
 native-avif = ["dep:libavif"]
 native-ai = ["dep:pdfium-render"]
 # RAR/CBR books open through the archive worker (suisuiview-source).
 format-rar = []
-# PDF books open through app-local PDFium (suisuiview-source).
-format-pdf = []
+# PDF books open through app-local PDFium (suisuiview-source); the one
+# process-wide binding lives here, shared with `native-ai`.
+format-pdf = ["dep:pdfium-render"]
 perf-dev = []
 perf-diagnostics = []
 stall-diagnostics = []
