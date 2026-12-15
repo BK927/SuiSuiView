@@ -248,6 +248,87 @@ fn a_retired_runtime_refuses_to_spawn_new_hosts() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A runtime serving one fake plugin whose process is already running.
+fn runtime_with_running_fake() -> (
+    Arc<PluginRuntime>,
+    Arc<crate::plugin::host::PluginHost>,
+    super::fake::FakeStats,
+) {
+    use crate::plugin::host::{HostConfig, PluginHost};
+    use crate::plugin::protocol::InitializeParams;
+
+    let (launcher, stats) = super::fake::FakeLauncher::new(super::fake::echo);
+    let params = InitializeParams::new("en-US", Vec::new(), serde_json::Map::new());
+    let host = Arc::new(PluginHost::new(
+        Box::new(launcher),
+        params,
+        HostConfig::default(),
+    ));
+    let runtime = Arc::new(PluginRuntime::unscanned(Language::EnUs));
+    runtime.insert_host("fake", Arc::clone(&host));
+    assert!(!runtime.has_running_host());
+    host.start().unwrap();
+    assert!(runtime.has_running_host());
+    (runtime, host, stats)
+}
+
+#[test]
+fn an_idle_plugin_is_stopped_without_the_ui_drawing_a_frame() {
+    use crate::plugin::host::PluginStatus;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    static REAPER: AtomicBool = AtomicBool::new(false);
+    let (runtime, host, stats) = runtime_with_running_fake();
+    let watched = Arc::clone(&runtime);
+    assert!(runtime::start_idle_reaper(
+        &REAPER,
+        move || Some(Arc::clone(&watched)),
+        Duration::ZERO,
+        Duration::from_millis(10),
+    ));
+    // One reaper at a time.
+    assert!(!runtime::start_idle_reaper(
+        &REAPER,
+        || None,
+        Duration::ZERO,
+        Duration::from_millis(10),
+    ));
+
+    // Nothing else calls in: no frame, no request.
+    let long = Duration::from_secs(5);
+    assert!(super::wait_for(long, || host.status() != PluginStatus::Running));
+    assert!(
+        super::wait_for(long, || !REAPER.load(Ordering::Acquire)),
+        "with no plugin process left the reaper ends"
+    );
+    assert!(!runtime.has_running_host());
+    assert_eq!(stats.launches(), 1);
+}
+
+#[test]
+fn the_idle_reaper_leaves_a_recently_used_plugin_running() {
+    use crate::plugin::host::PluginStatus;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    static REAPER: AtomicBool = AtomicBool::new(false);
+    let (runtime, host, _) = runtime_with_running_fake();
+    let watched = Arc::clone(&runtime);
+    assert!(runtime::start_idle_reaper(
+        &REAPER,
+        move || Some(Arc::clone(&watched)),
+        Duration::from_secs(300),
+        Duration::from_millis(5),
+    ));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(host.status(), PluginStatus::Running);
+    assert!(REAPER.load(Ordering::Acquire));
+
+    host.stop();
+    assert!(super::wait_for(Duration::from_secs(5), || !REAPER.load(Ordering::Acquire)));
+}
+
 #[test]
 fn windows_codec_formats_reach_a_plugin_only_without_the_codec() {
     let root = temp_test_dir("runtime-system-codec");

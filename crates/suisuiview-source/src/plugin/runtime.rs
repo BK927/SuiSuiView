@@ -6,7 +6,7 @@
 //! hosts of plugins that stay enabled and unchanged, so open books keep
 //! reading, and returns the others for shutdown off the UI thread.
 
-use super::host::{HostConfig, PluginHost};
+use super::host::{HostConfig, PluginHost, PluginStatus};
 use super::manifest::{LocalizedText, SourceContribution, SourceKind};
 use super::protocol::InitializeParams;
 use super::registry::{default_plugins_dir, InstalledPlugin, PluginRegistry};
@@ -15,7 +15,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use suisuiview_foundation::formats::{
     descriptor_for_extension, is_system_codec_extension, start_system_codec_probe,
 };
@@ -61,10 +61,10 @@ static SETTINGS_SAVE_LOCK: Mutex<()> = Mutex::new(());
 /// Set by `shutdown_current` so an in-flight background rescan cannot install a
 /// fresh runtime after app exit has already begun.
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
-/// How often `maybe_stop_idle_hosts` checks running plugins from the UI loop.
+/// How often the idle reaper checks running plugins.
 const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(30);
-static LAST_IDLE_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
-static IDLE_STOP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+/// Set while the idle reaper thread runs (see `maybe_stop_idle_hosts`).
+static IDLE_REAPER_RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// The installed runtime, if any. Never blocks on I/O.
 pub fn current() -> Option<Arc<PluginRuntime>> {
@@ -237,46 +237,72 @@ fn shutdown_hosts(hosts: Vec<Arc<PluginHost>>) {
     });
 }
 
-/// Periodically stop plugin hosts that have been idle for `idle_for`.
-/// UI-safe: throttled to `IDLE_POLL_INTERVAL`, does no I/O on the calling
-/// thread, and stops idle hosts on a background thread.
+/// Make sure plugin processes that stay quiet for `idle_for` are stopped,
+/// whether or not the window draws frames. UI-safe and cheap: takes short
+/// locks and does no I/O, so the UI loop calls it every frame. While a
+/// plugin process runs, a background thread checks every
+/// `IDLE_POLL_INTERVAL`, stops the hosts idle that long, and ends once no
+/// process runs; with none running there is no thread and nothing to wake.
 pub fn maybe_stop_idle_hosts(idle_for: Duration) {
-    if SHUTDOWN.load(Ordering::Acquire) || IDLE_STOP_IN_FLIGHT.load(Ordering::Acquire) {
+    if SHUTDOWN.load(Ordering::Acquire) || IDLE_REAPER_RUNNING.load(Ordering::Acquire) {
         return;
     }
-    let now = Instant::now();
-    {
-        let mut last = lock(&LAST_IDLE_CHECK);
-        if last.is_some_and(|checked| now.saturating_duration_since(checked) < IDLE_POLL_INTERVAL) {
-            return;
-        }
-        *last = Some(now);
-    }
-    let Some(runtime) = current() else {
-        return;
-    };
-    let idle = runtime.idle_hosts(idle_for);
-    if idle.is_empty() {
+    if !current().is_some_and(|runtime| runtime.has_running_host()) {
         return;
     }
-    if IDLE_STOP_IN_FLIGHT.swap(true, Ordering::AcqRel) {
-        return;
+    start_idle_reaper(&IDLE_REAPER_RUNNING, current, idle_for, IDLE_POLL_INTERVAL);
+}
+
+/// Starts the idle reaper unless one runs (`running` says so). `runtime`
+/// gives the runtime to watch at each check.
+pub(crate) fn start_idle_reaper(
+    running: &'static AtomicBool,
+    runtime: impl Fn() -> Option<Arc<PluginRuntime>> + Send + 'static,
+    idle_for: Duration,
+    poll: Duration,
+) -> bool {
+    if running.swap(true, Ordering::AcqRel) {
+        return false;
     }
     let spawned = std::thread::Builder::new()
         .name("suisuiview-plugin-idle-stop".to_owned())
-        .spawn(move || {
-            struct ResetGuard;
-            impl Drop for ResetGuard {
-                fn drop(&mut self) {
-                    IDLE_STOP_IN_FLIGHT.store(false, Ordering::Release);
-                }
-            }
-            let _reset = ResetGuard;
-            stop_idle_hosts(idle, idle_for);
-        });
+        .spawn(move || run_idle_reaper(running, runtime, idle_for, poll));
     if spawned.is_err() {
-        IDLE_STOP_IN_FLIGHT.store(false, Ordering::Release);
+        running.store(false, Ordering::Release);
+        return false;
     }
+    true
+}
+
+fn run_idle_reaper(
+    running: &'static AtomicBool,
+    runtime: impl Fn() -> Option<Arc<PluginRuntime>>,
+    idle_for: Duration,
+    poll: Duration,
+) {
+    let still_running = || {
+        !SHUTDOWN.load(Ordering::Acquire)
+            && runtime().is_some_and(|runtime| runtime.has_running_host())
+    };
+    loop {
+        std::thread::sleep(poll);
+        if SHUTDOWN.load(Ordering::Acquire) {
+            break;
+        }
+        if let Some(current) = runtime() {
+            stop_idle_hosts(current.idle_hosts(idle_for), idle_for);
+        }
+        if still_running() {
+            continue;
+        }
+        running.store(false, Ordering::Release);
+        // A plugin may have started between the check and the store; keep
+        // watching it unless the UI loop already started another reaper.
+        if !still_running() || running.swap(true, Ordering::AcqRel) {
+            return;
+        }
+    }
+    running.store(false, Ordering::Release);
 }
 
 fn stop_idle_hosts(hosts: Vec<Arc<PluginHost>>, idle_for: Duration) {
@@ -507,6 +533,14 @@ impl PluginRuntime {
     /// The host if one was created; never creates one (for status display).
     pub fn existing_host(&self, plugin_id: &str) -> Option<Arc<PluginHost>> {
         lock(&self.hosts).get(plugin_id).cloned()
+    }
+
+    /// Whether any host has a live plugin process. UI-safe: takes only short
+    /// locks and never blocks on I/O.
+    pub fn has_running_host(&self) -> bool {
+        lock(&self.hosts)
+            .values()
+            .any(|host| host.status() == PluginStatus::Running)
     }
 
     /// Live hosts that have been quiet for at least `idle_for`. UI-safe: takes
