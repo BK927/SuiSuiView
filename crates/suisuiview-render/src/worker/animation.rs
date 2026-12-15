@@ -412,9 +412,7 @@ fn apng_frame_count(bytes: &[u8]) -> Option<u32> {
         ]) as usize;
         let chunk_type = &bytes[pos + 4..pos + 8];
         let data_start = pos + 8;
-        let Some(next_pos) = data_start.checked_add(len).and_then(|p| p.checked_add(4)) else {
-            return None;
-        };
+        let next_pos = data_start.checked_add(len).and_then(|p| p.checked_add(4))?;
         if next_pos > bytes.len() {
             return None;
         }
