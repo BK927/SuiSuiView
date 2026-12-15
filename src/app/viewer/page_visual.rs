@@ -44,7 +44,22 @@ impl SuiSuiViewApp {
             .decoded_pages
             .peek(&best_key)
             .is_some_and(|page| page.is_animated);
-        if !use_wgsl_effects && !is_animated {
+        if is_animated {
+            let page = self
+                .session
+                .decoded_pages
+                .get(&best_key)
+                .cloned()
+                .expect("best page key should exist in decoded cache");
+            if let Some(visual) = self.animated_page_visual(ctx, index, best_key, &page) {
+                return visual;
+            }
+            // No playing frame yet (frames loading, failed to decode, or the
+            // first one still rendering): the page is an ordinary static page
+            // until then, so it must hit the texture cache below instead of
+            // re-uploading every pass.
+        }
+        if !use_wgsl_effects {
             if let Some(texture) = self
                 .session
                 .textures
@@ -81,11 +96,6 @@ impl SuiSuiViewApp {
             .get(&best_key)
             .cloned()
             .expect("best page key should exist in decoded cache");
-        if page.is_animated {
-            if let Some(visual) = self.animated_page_visual(ctx, index, best_key, &page) {
-                return visual;
-            }
-        }
         if use_wgsl_effects {
             let (wgpu_upscale_method, wgpu_upscale_origin) =
                 self.book_aware_wgpu_upscale_method(self.active_wgpu_upscale_method());
@@ -267,3 +277,7 @@ impl SuiSuiViewApp {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "page_visual_tests.rs"]
+mod tests;
