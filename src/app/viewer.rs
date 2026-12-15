@@ -582,6 +582,7 @@ impl SuiSuiViewApp {
                     active_wgsl,
                     deband,
                     target_intent,
+                    max_side,
                 );
                 let live_auto_upscale = active_wgsl
                     && wgpu_upscale_origin == UpscaleDecisionOrigin::AutoDefault

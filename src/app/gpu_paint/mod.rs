@@ -81,6 +81,22 @@ pub(crate) fn gpu_pool_bytes_live() -> (usize, usize, usize) {
     )
 }
 
+/// Whether `method` is a real-time SR model whose 2x output for a page of
+/// `source_size` would exceed the device's `max_side` texture limit. Such pages
+/// skip SR and are drawn with basic (bilinear) interpolation: the SR models have
+/// no FSR fallback. Shared by the paint path and the scale badge so the badge
+/// names what is drawn.
+pub(in crate::app) fn realtime_sr_exceeds_texture_limit(
+    method: WgpuUpscaleMethod,
+    source_size: [usize; 2],
+    max_side: usize,
+) -> bool {
+    RealtimeSrResources::is_supported(method)
+        && RealtimeSrResources::output_size(method, source_size)
+            .iter()
+            .any(|&side| side > max_side)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct GpuPaintSourceKey {
     pub(super) book: u64,

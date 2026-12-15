@@ -100,6 +100,16 @@ pub(in crate::app::ui) fn resolve_upscale_status_badge(
             status_line: i18n.with_vars("topbar.scale.status_upscale", &[("method", summary)]),
         };
     }
+    if let WgpuScaleState::SrExceedsTextureLimit { method } = view.wgpu_scale {
+        return UpscaleStatusBadge {
+            kind: UpscaleBadgeKind::Neutral,
+            chip_text: summary,
+            status_line: i18n.with_vars(
+                "topbar.scale.status_sr_texture_limit",
+                &[("method", method.label().to_owned())],
+            ),
+        };
+    }
     if let WgpuScaleState::Downscale(method) = view.wgpu_scale {
         let method_label = method.label().to_owned();
         return UpscaleStatusBadge {
@@ -117,7 +127,9 @@ pub(in crate::app::ui) fn resolve_upscale_status_badge(
         match view.wgpu_scale {
             WgpuScaleState::Native => "topbar.scale.status_native",
             WgpuScaleState::Mixed | WgpuScaleState::Inactive => "topbar.scale.status_basic",
-            WgpuScaleState::Upscale { .. } | WgpuScaleState::Downscale(_) => unreachable!(),
+            WgpuScaleState::Upscale { .. }
+            | WgpuScaleState::SrExceedsTextureLimit { .. }
+            | WgpuScaleState::Downscale(_) => unreachable!(),
         }
     };
     UpscaleStatusBadge {
@@ -429,7 +441,9 @@ fn compact_prepare_scale_state_label(state: PrepareScaleState) -> Option<String>
 fn compact_wgpu_scale_state_label(state: WgpuScaleState, i18n: I18n) -> Option<String> {
     match state {
         WgpuScaleState::Inactive | WgpuScaleState::Native => None,
-        WgpuScaleState::Mixed => Some("Bilinear".to_owned()),
+        WgpuScaleState::Mixed | WgpuScaleState::SrExceedsTextureLimit { .. } => {
+            Some("Bilinear".to_owned())
+        }
         WgpuScaleState::Upscale {
             method,
             origin,
@@ -751,6 +765,26 @@ mod tests {
         );
         assert_eq!(inspection.kind, UpscaleBadgeKind::Neutral);
         assert!(inspection.status_line.contains("Original / Manual"));
+
+        // An SR model whose output exceeds the texture limit is drawn with basic
+        // interpolation: the badge must not claim the model is active.
+        let skipped_view = test_view_state(
+            PrepareScaleState::Native,
+            WgpuScaleState::SrExceedsTextureLimit {
+                method: WgpuUpscaleMethod::Cunny4x12Soft,
+            },
+        );
+        let skipped = resolve_upscale_status_badge(
+            Some(&skipped_view),
+            &settings,
+            FitMode::FitWidth,
+            false,
+            i18n,
+        );
+        assert_eq!(skipped.kind, UpscaleBadgeKind::Neutral);
+        assert_eq!(skipped.chip_text, "Bilinear");
+        assert!(skipped.status_line.contains("texture limit"));
+        assert!(!skipped.status_line.contains("GPU upscale active"));
 
         settings.renderer_mode = RendererMode::LowMemoryGlow;
         let wgpu_off = resolve_upscale_status_badge(

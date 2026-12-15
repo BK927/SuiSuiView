@@ -1,6 +1,6 @@
 use super::pools::{
-    downscale_intermediate_texture_key, easu_cache_plan, fits_texture_limit, mip_level_count,
-    mip_size, mipmap_intermediate_texture_key, source_texture_content_key, GpuDrawState,
+    downscale_intermediate_texture_key, easu_cache_plan, mip_level_count, mip_size,
+    mipmap_intermediate_texture_key, source_texture_content_key, GpuDrawState,
     GpuIntermediateTexture,
 };
 use super::{GpuDisplayRect, GpuPaintResources, GpuPaintSourceKey};
@@ -139,12 +139,20 @@ impl GpuPaintResources {
         let effective_downscaler = scale_plan.effective_downscale_method;
         let source_content_key =
             source_texture_content_key(source_key, source_size, output_size, effects, deband);
-        if self.request_background_refine
+        // A real-time SR output above the device's texture limit cannot be
+        // allocated, so such pages skip SR and background refinement. The SR
+        // models have no RCAS fallback id, so the single pass at the end draws
+        // them with basic (bilinear) interpolation; the scale badge says so too
+        // (`CurrentViewState::from_gpu`).
+        let sr_exceeds_texture_limit = super::realtime_sr_exceeds_texture_limit(
+            effective_upscaler,
+            source_size,
+            device.limits().max_texture_dimension_2d as usize,
+        );
+        if sr_exceeds_texture_limit {
+            self.display_scale_capture.sr_texture_limit(slot_id);
+        } else if self.request_background_refine
             && crate::app::realtime_sr::background::BackgroundRefiner::supports(effective_upscaler)
-            && fits_texture_limit(
-                device,
-                RealtimeSrResources::output_size(effective_upscaler, source_size),
-            )
         {
             self.enqueue_background_refine(
                 device,
@@ -164,14 +172,7 @@ impl GpuPaintResources {
             );
             effective_upscaler = WgpuUpscaleMethod::WgslFsr1EasuRcas;
             self.display_scale_capture.fallback(slot_id, true);
-        } else if RealtimeSrResources::is_supported(effective_upscaler)
-            && fits_texture_limit(
-                device,
-                RealtimeSrResources::output_size(effective_upscaler, source_size),
-            )
-        {
-            // A real-time SR output above the device's texture limit cannot
-            // be allocated; such pages take the FSR1 path below instead.
+        } else if RealtimeSrResources::is_supported(effective_upscaler) {
             if let Some(draw_state) = self.prepare_realtime_sr_draw_state(
                 device,
                 queue,

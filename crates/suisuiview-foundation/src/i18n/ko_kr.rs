@@ -606,6 +606,7 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("topbar.scale.status_inspection", "원본·수동 배율 · 직접 검사 표시 중"),
     ("topbar.scale.status_native", "1:1 원본 크기 · 추가 확대·축소 없음"),
     ("topbar.scale.status_basic", "기본 보간 표시 중"),
+    ("topbar.scale.status_sr_texture_limit", "기본 보간 표시 중 · {method} 결과가 GPU 텍스처 한도를 넘음"),
     ("topbar.scale.open_compare", "A/B 비교"),
     ("topbar.scale.close_compare", "비교 닫기"),
     (
@@ -624,6 +625,7 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("topbar.scale.reason.upscale", "화면 확대 · 축소 없음"),
     ("topbar.scale.reason.background_fallback", "배경 보정 대기 중 빠른 표시"),
     ("topbar.scale.reason.sr_pending_fallback", "SR 준비 중 기본 보간 표시"),
+    ("topbar.scale.reason.sr_texture_limit", "SR 결과가 GPU 텍스처 한도를 넘어 기본 보간 표시"),
     ("top_bar.scaler.origin.probe", "AUTO: 이 책의 라운드트립 측정으로 선택됨"),
     ("top_bar.scaler.origin.auto", "AUTO 기본값"),
     (

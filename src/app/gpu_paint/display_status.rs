@@ -22,6 +22,7 @@ pub(in crate::app) enum DisplayScaleReason {
     Upscale,
     BackgroundFallback,
     SrPendingFallback,
+    SrTextureLimit,
 }
 
 impl DisplayScaleReason {
@@ -37,6 +38,7 @@ impl DisplayScaleReason {
             Self::Upscale => "topbar.scale.reason.upscale",
             Self::BackgroundFallback => "topbar.scale.reason.background_fallback",
             Self::SrPendingFallback => "topbar.scale.reason.sr_pending_fallback",
+            Self::SrTextureLimit => "topbar.scale.reason.sr_texture_limit",
         }
     }
 }
@@ -172,6 +174,18 @@ impl DisplayScaleCapture {
                 } else {
                     DisplayScaleReason::SrPendingFallback
                 },
+            };
+        }
+    }
+
+    /// The plan picked a real-time SR model, but its output exceeds the texture
+    /// limit, so the page is drawn with basic interpolation.
+    pub(super) fn sr_texture_limit(&mut self, slot: u64) {
+        if let Some(entry) = self.entry(slot) {
+            entry.actual = ActualDisplayScale {
+                downscale: None,
+                upscaler: WgpuUpscaleMethod::None,
+                reason: DisplayScaleReason::SrTextureLimit,
             };
         }
     }
