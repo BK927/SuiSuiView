@@ -100,11 +100,92 @@ fn scan_loads_valid_plugins_and_reports_the_rest() {
     assert_eq!((plugin.id(), source.kind()), ("remote", SourceKind::Remote));
 
     let launcher = registry.get("good.ace").unwrap().launcher();
-    assert_eq!(launcher.program, root.join("good.ace").join("plugin.exe"));
+    assert_eq!(
+        launcher.program,
+        fs::canonicalize(root.join("good.ace").join("plugin.exe")).unwrap()
+    );
     assert_eq!(launcher.args, ["--stdio"]);
     assert_eq!(launcher.current_dir, root.join("good.ace"));
 
     let _ = fs::remove_dir_all(&root);
+}
+
+fn command_plugin(root: &Path, id: &str, command: &str, files: &[&str]) {
+    let mut plugin = manifest(id, json!([{ "id": "x", "extensions": [id] }]));
+    plugin["command"] = json!(command);
+    install(root, id, &plugin.to_string(), false);
+    for file in files {
+        fs::write(root.join(id).join(file), b"").unwrap();
+    }
+}
+
+#[test]
+fn the_launched_program_is_the_file_the_scan_checked() {
+    let root = temp_test_dir("registry-launch-path");
+    command_plugin(&root, "batch", "run.cmd", &["run.cmd"]);
+    command_plugin(&root, "shadowed", "run.cmd", &["run.cmd", "run.cmd.exe"]);
+    let registry = PluginRegistry::scan(&root);
+    assert!(registry.problems().is_empty(), "{:?}", registry.problems());
+
+    let program = |id: &str| registry.get(id).unwrap().launcher().program;
+    assert_eq!(
+        program("batch"),
+        fs::canonicalize(root.join("batch").join("run.cmd")).unwrap()
+    );
+    // Windows starts `run.cmd.exe` for a command `run.cmd` when it exists,
+    // so that is the file checked and launched.
+    let shadowed = if cfg!(windows) {
+        "run.cmd.exe"
+    } else {
+        "run.cmd"
+    };
+    assert_eq!(
+        program("shadowed"),
+        fs::canonicalize(root.join("shadowed").join(shadowed)).unwrap()
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_program_that_appears_after_the_scan_does_not_launch_instead() {
+    use crate::plugin::transport::Launcher;
+
+    let root = temp_test_dir("registry-late-substitute");
+    command_plugin(&root, "batch", "run.cmd", &["run.cmd"]);
+    let registry = PluginRegistry::scan(&root);
+    let launcher = registry.get("batch").unwrap().launcher();
+    fs::write(root.join("batch").join("run.cmd.exe"), b"").unwrap();
+
+    let error = launcher.launch().err().expect("the launch is refused");
+    assert!(error.to_string().contains("rescan"), "{error}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_unresolvable_command_is_not_reported_as_outside_the_directory() {
+    use crate::plugin::registry::program_inside_dir;
+    use std::io::{Error, ErrorKind};
+    use std::path::PathBuf;
+
+    let invalid = |reason: ProblemReason| match reason {
+        ProblemReason::Manifest(ManifestError::Invalid(detail)) => detail,
+        other => panic!("{other:?}"),
+    };
+    let dir = PathBuf::from("plugins").join("x");
+    let denied = program_inside_dir(
+        Ok(dir.clone()),
+        Err(Error::from(ErrorKind::PermissionDenied)),
+    )
+    .unwrap_err();
+    assert!(invalid(denied).contains("could not be resolved"));
+    let outside =
+        program_inside_dir(Ok(dir.clone()), Ok(PathBuf::from("elsewhere/run.exe"))).unwrap_err();
+    assert!(invalid(outside).contains("outside the plugin directory"));
+    assert_eq!(
+        program_inside_dir(Ok(dir.clone()), Ok(dir.join("run.exe"))).unwrap(),
+        dir.join("run.exe")
+    );
 }
 
 #[test]

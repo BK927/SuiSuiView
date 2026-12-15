@@ -8,7 +8,7 @@
 use super::manifest::{
     ManifestError, PluginManifest, SourceContribution, MANIFEST_FILE_NAME, MAX_MANIFEST_BYTES,
 };
-use super::transport::CommandLauncher;
+use super::transport::{exe_substitute, CommandLauncher};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
@@ -33,6 +33,10 @@ pub struct InstalledPlugin {
     /// Effective setting values read with the manifest (`settings.rs`), so
     /// starting a plugin reads no file.
     pub settings: serde_json::Map<String, serde_json::Value>,
+    /// The executable the scan checked lies inside `dir`, links resolved,
+    /// and the one launched: the command, or `<command>.exe` where Windows
+    /// would start that instead.
+    pub program: PathBuf,
 }
 
 impl InstalledPlugin {
@@ -42,7 +46,7 @@ impl InstalledPlugin {
 
     pub fn launcher(&self) -> CommandLauncher {
         CommandLauncher {
-            program: self.manifest.command_path(&self.dir),
+            program: self.program.clone(),
             args: self.manifest.args.iter().map(Into::into).collect(),
             current_dir: self.dir.clone(),
         }
@@ -220,25 +224,37 @@ fn load_plugin(dir_name: &str, dir: &Path) -> Result<InstalledPlugin, ProblemRea
     if !command_path.is_file() {
         return Err(ProblemReason::MissingCommand);
     }
-    if !command_stays_inside_dir(dir, &command_path) {
-        return Err(ProblemReason::Manifest(ManifestError::Invalid(
-            "\"command\" resolves outside the plugin directory".into(),
-        )));
-    }
+    // What a launch of the command starts.
+    let launched = exe_substitute(&command_path).unwrap_or(command_path);
+    let program = program_inside_dir(fs::canonicalize(dir), fs::canonicalize(&launched))?;
     let settings = super::settings::load(dir, &manifest.contributes.settings);
     Ok(InstalledPlugin {
         dir: dir.to_path_buf(),
         manifest,
         settings,
+        program,
     })
 }
 
-fn command_stays_inside_dir(dir: &Path, command_path: &Path) -> bool {
-    let (Ok(canon_dir), Ok(canon_cmd)) = (fs::canonicalize(dir), fs::canonicalize(command_path))
-    else {
-        return false;
+/// The resolved program, if it lies inside the resolved plugin directory.
+pub(crate) fn program_inside_dir(
+    canonical_dir: std::io::Result<PathBuf>,
+    canonical_program: std::io::Result<PathBuf>,
+) -> Result<PathBuf, ProblemReason> {
+    let unresolvable = |error: std::io::Error| {
+        ProblemReason::Manifest(ManifestError::Invalid(format!(
+            "\"command\" could not be resolved: {}",
+            error.kind()
+        )))
     };
-    canon_cmd.starts_with(&canon_dir)
+    let canonical_dir = canonical_dir.map_err(unresolvable)?;
+    let program = canonical_program.map_err(unresolvable)?;
+    if !program.starts_with(&canonical_dir) {
+        return Err(ProblemReason::Manifest(ManifestError::Invalid(
+            "\"command\" resolves outside the plugin directory".into(),
+        )));
+    }
+    Ok(program)
 }
 
 fn read_manifest(path: &Path) -> Result<Vec<u8>, ProblemReason> {

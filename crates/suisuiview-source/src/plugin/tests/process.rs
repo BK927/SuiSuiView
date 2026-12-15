@@ -49,3 +49,38 @@ fn a_process_that_prints_text_is_a_protocol_error() {
     let error = request(&host);
     assert!(matches!(error, PluginError::Protocol(_)), "{error:?}");
 }
+
+/// A scanned plugin starts from its resolved (`\\?\`) path, batch files
+/// included.
+#[test]
+fn a_scanned_batch_plugin_starts_from_its_resolved_path() {
+    use crate::plugin::registry::PluginRegistry;
+    use serde_json::json;
+
+    let root = super::temp_test_dir("process-scanned-batch");
+    let dir = root.join("batch");
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = json!({
+        "id": "batch", "name": "batch", "version": "1.0.0", "protocol": "1",
+        "command": "run.cmd",
+        "contributes": { "sources": [{ "id": "x", "extensions": ["batchbook"] }] }
+    });
+    std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+    std::fs::write(dir.join("run.cmd"), "@echo not a frame\r\n").unwrap();
+    let registry = PluginRegistry::scan(&root);
+    let plugin = registry.get("batch").expect("the plugin loads");
+    assert!(plugin.program.is_absolute());
+
+    let config = HostConfig {
+        handshake_timeout: Duration::from_secs(10),
+        restart_backoff: Duration::ZERO,
+        ..HostConfig::default()
+    };
+    let params = InitializeParams::new("en-US", Vec::new(), serde_json::Map::new());
+    let host = PluginHost::new(Box::new(plugin.launcher()), params, config);
+    // It ran: its output is not a frame.
+    let error = request(&host);
+    assert!(matches!(error, PluginError::Protocol(_)), "{error:?}");
+    host.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+}

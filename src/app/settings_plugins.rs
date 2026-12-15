@@ -611,6 +611,7 @@ mod tests {
             dir: std::env::temp_dir(),
             manifest,
             settings,
+            program: std::env::temp_dir().join("demo.exe"),
         };
         let ctx = egui::Context::default();
         let i18n = I18n::from_language(Language::KoKr);

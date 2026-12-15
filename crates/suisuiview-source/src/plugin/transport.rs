@@ -3,9 +3,7 @@
 
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
-#[cfg(windows)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 pub struct LaunchedPlugin {
@@ -37,6 +35,14 @@ pub struct CommandLauncher {
 
 impl Launcher for CommandLauncher {
     fn launch(&self) -> io::Result<LaunchedPlugin> {
+        // The plugin scan checked `program`; never let Windows start another
+        // file in its place.
+        if exe_substitute(&self.program).is_some() {
+            return Err(io::Error::other(
+                "a program named like the plugin command plus .exe appeared next to it; \
+                 rescan the plugins",
+            ));
+        }
         let mut command = Command::new(&self.program);
         command
             .args(&self.args)
@@ -44,6 +50,27 @@ impl Launcher for CommandLauncher {
             .stderr(Stdio::piped());
         launch_contained(&mut command, ProcessLimits::default())
     }
+}
+
+/// The file Windows starts instead of `program`, if any: for a program path
+/// that does not end in `.exe`, `std::process::Command` first tries
+/// `<program>.exe` and starts that when anything by that name exists.
+pub(crate) fn exe_substitute(program: &Path) -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let bytes = program.as_os_str().as_encoded_bytes();
+    let has_exe_suffix = bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".exe");
+    if has_exe_suffix {
+        return None;
+    }
+    let mut substitute = program.as_os_str().to_owned();
+    substitute.push(".exe");
+    let substitute = PathBuf::from(substitute);
+    // Like the lookup, without following a link.
+    std::fs::symlink_metadata(&substitute)
+        .is_ok()
+        .then_some(substitute)
 }
 
 /// Job Object limits beyond kill-on-close, for a process that reads
