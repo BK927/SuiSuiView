@@ -129,9 +129,9 @@ impl GpuPaintResources {
         );
         // The source bind group handed in here is the debanded fp16 intermediate
         // whenever a deband pre-pass ran, so a draw that samples it directly (the
-        // single-pass fall-through, or a pyramid that ends up doing no work) must
-        // still dither the final quantization. A raw Off-deband source is bit-exact
-        // 8-bit and stays undithered.
+        // single-pass fall-through at the end) must still dither the final
+        // quantization. A raw Off-deband source is bit-exact 8-bit and stays
+        // undithered.
         let source_is_intermediate = debanded.is_some();
         self.display_scale_capture
             .resolve(slot_id, scale_plan, output_size, display_rect);
@@ -293,10 +293,11 @@ impl GpuPaintResources {
         }
 
         // While a zoom gesture is in motion the display size changes every frame, so
-        // the content-keyed quality downscale (pyramid or single-pass) would re-render
-        // at a fresh key each tick. Route a true downscale through the hardware mip
-        // chain instead: C1 caches the chain per content, so per-frame cost collapses to
-        // one trilinear sample. `prepare_hardware_mipmap_draw_state` samples with the
+        // the quality downscale, whose separable output is cached per display size
+        // (after pyramid pre-halving above 4x), would re-render at a fresh key each
+        // tick. Route a true downscale through the hardware mip chain instead: C1
+        // caches the chain per content, so per-frame cost collapses to one
+        // trilinear sample. `prepare_hardware_mipmap_draw_state` samples with the
         // full display rect (offset + full size), so a clipped rect is handled fine.
         // Only `Downscale` qualifies — `Native`/`Mixed`/`Upscale` are left to their own
         // paths, and realtime-SR/EASU have already returned above (they carry an
