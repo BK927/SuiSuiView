@@ -48,16 +48,24 @@ def sql(msi: Path, query: str) -> None:
     subprocess.run(['msibuild', str(msi), '-q', query], check=True)
 
 
+NON_TABBABLE_CONTROL_TYPES = frozenset({'Text', 'Line', 'Bitmap', 'Icon', 'GroupBox', 'ProgressBar'})
+
+
 def add_ui(product):
     # First-party UI: no WiX UI extension, DLL or third-party artwork is bundled.
     ui = node(product, 'UI', Id='SuiSuiViewUI')
     node(ui, 'TextStyle', Id='Normal', FaceName='Segoe UI', Size='9')
     node(ui, 'Property', Id='DefaultUIFont', Value='Normal')
-    def dialog(name, message, button, event, value, before=()):
+    def dialog(name, message, button, event, value, before=(), cancel=True, extra_controls=()):
+        # wixl 0.106 sets Dialog.Control_First to the first child <Control>,
+        # while chaining Control.Control_Next only across interactive controls.
+        # Placing interactive controls ahead of the static Text control keeps
+        # Control_First inside the Control_Next loop and avoids MSI error 2834.
         d = node(ui, 'Dialog', Id=name, Width=370, Height=180, Title='SuiSuiView Setup')
-        node(d, 'Control', Id='Message', Type='Text', X=20, Y=25, Width=330, Height=80, Text=message)
-        c = node(d, 'Control', Id='Continue', Type='PushButton', X=260, Y=145, Width=90, Height=20,
-                 Text=button, Default='yes')
+        attrs = {'Text': button, 'Default': 'yes'}
+        if cancel:
+            attrs['Cancel'] = 'yes'
+        c = node(d, 'Control', Id='Continue', Type='PushButton', X=260, Y=145, Width=90, Height=20, **attrs)
         # Events run in Order, so actions listed in `before` run ahead of the
         # one that closes the dialog. wixl reads the Condition attribute; the
         # text keeps the WiX v3 form.
@@ -66,24 +74,31 @@ def add_ui(product):
                  Condition=condition).text = condition
         last = {'Order': len(before) + 1} if before else {}
         node(c, 'Publish', Event=event, Value=value, **last).text = '1'
+        for add_extra in extra_controls:
+            add_extra(d)
+        node(d, 'Control', Id='Message', Type='Text', X=20, Y=25, Width=330, Height=80, Text=message)
         return d
-    d = dialog('WelcomeDlg', 'Install or repair SuiSuiView for your Windows account.\n\n'
-               'No administrator access is required. Existing default apps are preserved.\n'
-               'This free build has no automatic updater.', 'Install / Repair', 'EndDialog', 'Return')
-    c = node(d, 'Control', Id='Cancel', Type='PushButton', X=160, Y=145, Width=90, Height=20,
-             Text='Cancel', Cancel='yes')
-    node(c, 'Publish', Event='EndDialog', Value='Exit').text = '1'
+    def add_cancel_button(d):
+        c = node(d, 'Control', Id='Cancel', Type='PushButton', X=160, Y=145, Width=90, Height=20,
+                 Text='Cancel', Cancel='yes')
+        node(c, 'Publish', Event='EndDialog', Value='Exit').text = '1'
+    dialog('WelcomeDlg', 'Install or repair SuiSuiView for your Windows account.\n\n'
+           'No administrator access is required. Existing default apps are preserved.\n'
+           'This free build has no automatic updater.', 'Install / Repair', 'EndDialog', 'Return',
+           cancel=False, extra_controls=(add_cancel_button,))
     # Setup never changes default apps; Windows lets only the user choose
     # them. The unchecked box offers the Settings page where that happens.
     checked = f'{OPEN_DEFAULT_APPS_PROPERTY} = "1"'
-    d = dialog('ExitDlg', 'SuiSuiView setup completed. Open SuiSuiView from the Start menu.\n\n'
-               'SuiSuiView is now in Open with. Windows lets only you choose default apps:\n'
-               'select SuiSuiView in Windows Default Apps to open your images with it.',
-               'Finish', 'EndDialog', 'Return',
-               before=[(SET_EXPLORER_ACTION, checked), (OPEN_DEFAULT_APPS_ACTION, checked)])
-    node(d, 'Control', Id='OpenDefaultApps', Type='CheckBox', X=20, Y=112, Width=330, Height=17,
-         Property=OPEN_DEFAULT_APPS_PROPERTY, CheckBoxValue='1',
-         Text='Open Windows Default Apps after setup')
+    def add_default_apps_box(d):
+        node(d, 'Control', Id='OpenDefaultApps', Type='CheckBox', X=20, Y=112, Width=330, Height=17,
+             Property=OPEN_DEFAULT_APPS_PROPERTY, CheckBoxValue='1',
+             Text='Open Windows Default Apps after setup')
+    dialog('ExitDlg', 'SuiSuiView setup completed. Open SuiSuiView from the Start menu.\n\n'
+           'SuiSuiView is now in Open with. Windows lets only you choose default apps:\n'
+           'select SuiSuiView in Windows Default Apps to open your images with it.',
+           'Finish', 'EndDialog', 'Return',
+           before=[(SET_EXPLORER_ACTION, checked), (OPEN_DEFAULT_APPS_ACTION, checked)],
+           extra_controls=(add_default_apps_box,))
     dialog('ErrorDlg', 'Setup did not complete. No successful installation is claimed.\n'
            'Use the Windows Installer log to diagnose the failure.', 'Close', 'EndDialog', 'Return')
     dialog('CancelDlg', 'Setup was cancelled.', 'Close', 'EndDialog', 'Return')
@@ -92,6 +107,89 @@ def add_ui(product):
     node(seq, 'Show', Dialog='ExitDlg', OnExit='success').text = 'NOT REMOVE'
     node(seq, 'Show', Dialog='ErrorDlg', OnExit='error').text = '1'
     node(seq, 'Show', Dialog='CancelDlg', OnExit='cancel').text = '1'
+
+
+def parse_idt(text: str) -> list[dict[str, str]]:
+    """Parse `msiinfo export` IDT text into row dictionaries."""
+    lines = text.splitlines()
+    if len(lines) < 3:
+        raise RuntimeError('Malformed IDT export: missing header')
+    columns = lines[0].split('\t')
+    expected_tabs = len(columns) - 1
+    rows: list[dict[str, str]] = []
+    buf = ''
+    for line in lines[3:]:
+        if not buf and not line:
+            continue
+        buf = line if not buf else buf + '\n' + line
+        tabs = buf.count('\t')
+        if tabs < expected_tabs:
+            continue
+        if tabs > expected_tabs:
+            raise RuntimeError(f'Malformed IDT row: expected {len(columns)} columns')
+        rows.append(dict(zip(columns, buf.split('\t'))))
+        buf = ''
+    if buf:
+        raise RuntimeError('Malformed IDT export: truncated row')
+    return rows
+
+
+def validate_ui_tables(dialogs: list[dict[str, str]], controls: list[dict[str, str]]) -> None:
+    """Enforce Windows Installer ICE20/ICE23 dialog focus and Control_Next invariants."""
+    if not dialogs:
+        raise RuntimeError('MSI defines no UI dialogs')
+    by_dialog: dict[str, dict[str, dict[str, str]]] = {}
+    for row in controls:
+        by_dialog.setdefault(row['Dialog_'], {})[row['Control']] = row
+    for dlg in dialogs:
+        name = dlg['Dialog']
+        dlg_controls = by_dialog.get(name, {})
+        first = dlg.get('Control_First', '')
+        default = dlg.get('Control_Default', '')
+        cancel = dlg.get('Control_Cancel', '')
+        for field, cid in (('Control_First', first), ('Control_Default', default), ('Control_Cancel', cancel)):
+            if not cid or cid not in dlg_controls:
+                raise RuntimeError(f'Dialog {name} has missing or unknown {field}: {cid!r}')
+        if dlg_controls[first]['Type'] in NON_TABBABLE_CONTROL_TYPES:
+            raise RuntimeError(f'Dialog {name} Control_First {first!r} is non-interactive ({dlg_controls[first]["Type"]})')
+        if dlg_controls[default]['Type'] != 'PushButton':
+            raise RuntimeError(f'Dialog {name} Control_Default {default!r} must be a PushButton')
+        if dlg_controls[cancel]['Type'] != 'PushButton':
+            raise RuntimeError(f'Dialog {name} Control_Cancel {cancel!r} must be a PushButton')
+        interactive = {cid for cid, row in dlg_controls.items()
+                       if row['Type'] not in NON_TABBABLE_CONTROL_TYPES}
+        linked = {cid: row['Control_Next'] for cid, row in dlg_controls.items() if row.get('Control_Next')}
+        for cid, nxt in linked.items():
+            if cid not in interactive:
+                raise RuntimeError(f'Dialog {name} non-interactive control {cid!r} has Control_Next={nxt!r}')
+            if nxt not in interactive:
+                raise RuntimeError(f'Dialog {name} control {cid!r} has invalid Control_Next={nxt!r}')
+        if len(interactive) > 1:
+            if set(linked) != interactive:
+                raise RuntimeError(
+                    f'Dialog {name} has interactive controls missing Control_Next: {sorted(interactive - set(linked))}'
+                )
+            cur = first
+            seen: set[str] = set()
+            while cur not in seen:
+                seen.add(cur)
+                cur = linked[cur]
+            if cur != first or seen != interactive:
+                raise RuntimeError(
+                    f'Dialog {name} Control_Next pointers do not form a single loop through {first!r}'
+                )
+        else:
+            if linked and linked != {first: first}:
+                raise RuntimeError(f'Dialog {name} single-control Control_Next is invalid: {linked!r}')
+
+
+def export_table(msi: Path, table: str) -> list[dict[str, str]]:
+    raw = subprocess.check_output(['msiinfo', 'export', str(msi), table])
+    return parse_idt(raw.decode('utf-8'))
+
+
+def verify_ui_dialogs(msi: Path) -> None:
+    validate_ui_tables(export_table(msi, 'Dialog'), export_table(msi, 'Control'))
 
 
 def make_xml(payload: Path, manifest: dict, version: str, destination: Path, cleanup_dll: Path = Path('msi-cleanup.dll')) -> tuple[str, list[tuple[str, str]]]:
@@ -263,6 +361,9 @@ def build(payload: Path, associations: dict, version: str, output: Path, cleanup
             "('TestRollbackFailure', 19, 'Intentional disposable-runner rollback test')")
         sql(output, 'INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES '
             "('TestRollbackFailure', 'NOT Installed', 6499)")
+    # Validate UI dialog focus/tab-loop tables before extraction so wixl
+    # Control_First / Control_Next regressions (MSI error 2834) fail fast.
+    verify_ui_dialogs(output)
     # Extracting the MSI and comparing every payload byte catches missing CAB
     # entries and accidental harvest omissions before the Windows install job.
     with tempfile.TemporaryDirectory(prefix='msi-extract-', dir=output.parent) as temp:

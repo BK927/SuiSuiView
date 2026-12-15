@@ -125,6 +125,171 @@ function Assert-Unregistered([string]$ProductCode) {
         throw "Windows Installer retained a removed or failed product: $ProductCode"
     }
 }
+function Assert-MsiUiDialogs([string]$MsiPath) {
+    $nonTabbable = @('Text', 'Line', 'Bitmap', 'Icon', 'GroupBox', 'ProgressBar')
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $db = $installer.OpenDatabase($MsiPath, 0)
+    function Get-RecordString($Record, [int]$Index) {
+        [string]$Record.GetType().InvokeMember('StringData', 'GetProperty', $null, $Record, ([object[]]@($Index)))
+    }
+    $dialogs = @()
+    $dv = $db.OpenView('SELECT `Dialog`, `Attributes`, `Control_First`, `Control_Default`, `Control_Cancel` FROM `Dialog`')
+    [void]$dv.Execute()
+    try {
+        while ($row = $dv.Fetch()) {
+            $dialogs += @{
+                name = Get-RecordString $row 1
+                attributes = [int](Get-RecordString $row 2)
+                first = Get-RecordString $row 3
+                default = Get-RecordString $row 4
+                cancel = Get-RecordString $row 5
+            }
+        }
+    } finally { [void]$dv.Close() }
+    if ($dialogs.Count -eq 0) { throw 'MSI defines no UI dialogs' }
+
+    $controlsByDialog = @{}
+    $cv = $db.OpenView('SELECT `Dialog_`, `Control`, `Type`, `Control_Next` FROM `Control`')
+    [void]$cv.Execute()
+    try {
+        while ($row = $cv.Fetch()) {
+            $dlgName = Get-RecordString $row 1
+            if (-not $controlsByDialog.ContainsKey($dlgName)) { $controlsByDialog[$dlgName] = @{} }
+            $controlsByDialog[$dlgName][(Get-RecordString $row 2)] = @{
+                type = Get-RecordString $row 3
+                next = Get-RecordString $row 4
+            }
+        }
+    } finally { [void]$cv.Close() }
+    [void][Runtime.InteropServices.Marshal]::ReleaseComObject($db)
+    [void][Runtime.InteropServices.Marshal]::ReleaseComObject($installer)
+
+    foreach ($dlg in $dialogs) {
+        $name = $dlg.name
+        if (-not $controlsByDialog.ContainsKey($name)) { throw "Dialog $name has no controls" }
+        $controls = $controlsByDialog[$name]
+        foreach ($field in @('first', 'default', 'cancel')) {
+            $cid = $dlg[$field]
+            if (-not $cid -or -not $controls.ContainsKey($cid)) {
+                throw "Dialog $name has missing or unknown Control_$field ('$cid')"
+            }
+        }
+        if ($nonTabbable -contains $controls[$dlg.first].type) {
+            throw "Dialog $name Control_First '$($dlg.first)' is non-interactive ($($controls[$dlg.first].type))"
+        }
+        if ($controls[$dlg.default].type -ne 'PushButton') { throw "Dialog $name Control_Default must be a PushButton" }
+        if ($controls[$dlg.cancel].type -ne 'PushButton') { throw "Dialog $name Control_Cancel must be a PushButton" }
+        $interactive = @($controls.Keys | Where-Object { $nonTabbable -notcontains $controls[$_].type })
+        $linked = @{}
+        foreach ($cid in $controls.Keys) {
+            $nxt = $controls[$cid].next
+            if ($nxt) {
+                if ($interactive -notcontains $cid) { throw "Dialog $name non-interactive control '$cid' has Control_Next='$nxt'" }
+                if ($interactive -notcontains $nxt) { throw "Dialog $name control '$cid' points to non-interactive or unknown Control_Next='$nxt'" }
+                $linked[$cid] = $nxt
+            }
+        }
+        if ($interactive.Count -gt 1) {
+            if ($linked.Count -ne $interactive.Count) {
+                throw "Dialog $name has interactive controls without Control_Next"
+            }
+            $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+            $cur = $dlg.first
+            while (-not $seen.Contains($cur)) {
+                [void]$seen.Add($cur)
+                $cur = $linked[$cur]
+            }
+            if ($cur -ne $dlg.first -or $seen.Count -ne $interactive.Count) {
+                throw "Dialog $name Control_Next pointers do not form a single loop through '$($dlg.first)'"
+            }
+        } elseif ($linked.Count -gt 0 -and (-not ($linked.Count -eq 1 -and $linked[$dlg.first] -eq $dlg.first))) {
+            throw "Dialog $name single-control Control_Next is invalid"
+        }
+    }
+
+    if (-not ('SsvMsiUiPreview' -as [type])) {
+        Add-Type @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class SsvMsiUiPreview {
+    public delegate int ExternalUiHandler(IntPtr ctx, uint msgType, [MarshalAs(UnmanagedType.LPWStr)] string msg);
+    [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+    public static extern uint MsiOpenDatabaseW(string path, IntPtr persist, out uint hdb);
+    [DllImport("msi.dll")]
+    public static extern uint MsiDatabaseCommit(uint hdb);
+    [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+    public static extern uint MsiDatabaseOpenViewW(uint hdb, string query, out uint hview);
+    [DllImport("msi.dll")]
+    public static extern uint MsiViewExecute(uint hview, uint hrec);
+    [DllImport("msi.dll")]
+    public static extern uint MsiEnableUIPreview(uint hdb, out uint hprev);
+    [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+    public static extern uint MsiPreviewDialogW(uint hprev, string dlg);
+    [DllImport("msi.dll")]
+    public static extern uint MsiCloseHandle(uint h);
+    [DllImport("msi.dll")]
+    public static extern uint MsiSetInternalUI(uint level, IntPtr phWnd);
+    [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr MsiSetExternalUIW(ExternalUiHandler handler, uint filter, IntPtr ctx);
+    public static List<string> Messages = new List<string>();
+    public static ExternalUiHandler Handler = (ctx, msgType, msg) => { Messages.Add(msg ?? ""); return 1; };
+}
+"@
+    }
+    $previewCopy = Join-Path $env:TEMP ('ui-preview-' + [Guid]::NewGuid().ToString('N') + '.msi')
+    Copy-Item -LiteralPath $MsiPath -Destination $previewCopy -Force
+    [uint32]$hEdit = 0
+    [uint32]$hDb = 0
+    [uint32]$hPrev = 0
+    try {
+        # Clear msidbDialogAttributesVisible (bit 1) on the disposable copy so
+        # real Windows Installer dialog initialization runs without flashing UI.
+        $rc = [SsvMsiUiPreview]::MsiOpenDatabaseW($previewCopy, [IntPtr]2, [ref]$hEdit)
+        if ($rc -ne 0) { throw "MsiOpenDatabaseW(DIRECT) failed: $rc" }
+        foreach ($dlg in $dialogs) {
+            $hidden = $dlg.attributes -band (-bnot 1)
+            $escaped = $dlg.name.Replace("'", "''")
+            [uint32]$hv = 0
+            $rc = [SsvMsiUiPreview]::MsiDatabaseOpenViewW($hEdit, "UPDATE ``Dialog`` SET ``Attributes`` = $hidden WHERE ``Dialog`` = '$escaped'", [ref]$hv)
+            if ($rc -ne 0) { throw "MsiDatabaseOpenViewW failed: $rc" }
+            try {
+                $rc = [SsvMsiUiPreview]::MsiViewExecute($hv, 0)
+                if ($rc -ne 0) { throw "MsiViewExecute failed: $rc" }
+            } finally { [void][SsvMsiUiPreview]::MsiCloseHandle($hv) }
+        }
+        $rc = [SsvMsiUiPreview]::MsiDatabaseCommit($hEdit)
+        if ($rc -ne 0) { throw "MsiDatabaseCommit failed: $rc" }
+        [void][SsvMsiUiPreview]::MsiCloseHandle($hEdit)
+        $hEdit = 0
+
+        [void][SsvMsiUiPreview]::MsiSetInternalUI(5, [IntPtr]::Zero)
+        # Capture FatalExit/Error/Warning/User/Info (0x0217) without intercepting ShowDialog.
+        [void][SsvMsiUiPreview]::MsiSetExternalUIW([SsvMsiUiPreview]::Handler, 0x0217, [IntPtr]::Zero)
+        $rc = [SsvMsiUiPreview]::MsiOpenDatabaseW($previewCopy, [IntPtr]::Zero, [ref]$hDb)
+        if ($rc -ne 0) { throw "MsiOpenDatabaseW(READONLY) failed: $rc" }
+        $rc = [SsvMsiUiPreview]::MsiEnableUIPreview($hDb, [ref]$hPrev)
+        if ($rc -ne 0) { throw "MsiEnableUIPreview failed: $rc" }
+        foreach ($dlg in $dialogs) {
+            [SsvMsiUiPreview]::Messages.Clear()
+            $rc = [SsvMsiUiPreview]::MsiPreviewDialogW($hPrev, $dlg.name)
+            [void][SsvMsiUiPreview]::MsiPreviewDialogW($hPrev, $null)
+            $msgs = @([SsvMsiUiPreview]::Messages)
+            $bad = @($msgs | Where-Object { $_ -match 'Error 28\d\d|(?<!\d)1:\s*28\d\d' })
+            if ($rc -ne 0 -or $bad.Count -gt 0) {
+                throw "Windows Installer UI preview failed for dialog $($dlg.name) (rc=$rc): $($msgs -join ' | ')"
+            }
+        }
+    } finally {
+        if ($hPrev -ne 0) { [void][SsvMsiUiPreview]::MsiCloseHandle($hPrev) }
+        if ($hDb -ne 0) { [void][SsvMsiUiPreview]::MsiCloseHandle($hDb) }
+        if ($hEdit -ne 0) { [void][SsvMsiUiPreview]::MsiCloseHandle($hEdit) }
+        [void][SsvMsiUiPreview]::MsiSetExternalUIW($null, 0, [IntPtr]::Zero)
+        [void][SsvMsiUiPreview]::MsiSetInternalUI(2, [IntPtr]::Zero)
+        Remove-Item -LiteralPath $previewCopy -Force -ErrorAction SilentlyContinue
+    }
+    return @($dialogs | ForEach-Object { $_.name })
+}
 function Assert-Payload {
     if (Test-Path -LiteralPath (Join-Path $installDir 'msi-test-marker.txt')) { throw 'An upgrade/rollback left the test fixture marker' }
     $extract = Join-Path $Artifacts 'zip-payload'
@@ -152,6 +317,10 @@ try {
     $openWith = 'HKCU:\Software\Classes\.png\OpenWithProgids'
     New-Item -Path $openWith -Force | Out-Null
     New-ItemProperty -LiteralPath $openWith -Name 'SuiSuiView.Portable.CITest.png' -Value '' | Out-Null
+
+    $verifiedDialogs = @(Assert-MsiUiDialogs $candidate)
+    $result.ui_dialogs_verified = $true
+    $result.verified_dialogs = $verifiedDialogs
 
     $versions = Get-Content -LiteralPath (Join-Path $fixtures 'versions.json') -Raw | ConvertFrom-Json
     Invoke-Msi 'install-older' @('/i', "`"$(Join-Path $fixtures 'older.msi')`"")
