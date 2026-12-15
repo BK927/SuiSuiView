@@ -340,6 +340,7 @@ impl CallbackTrait for GpuEffectCallback {
             ],
         );
         queue.submit(Some(prepare_encoder.finish()));
+        resources.release_frame_transients();
         Vec::new()
     }
 
@@ -388,6 +389,11 @@ struct GpuPaintResources {
     draw_state_intermediate_bytes: usize,
     intermediate_textures: LruCache<u64, Arc<GpuIntermediateTexture>>,
     intermediate_texture_bytes: usize,
+    /// Uncached scratch textures (separable axis passes, pyramid stages) that the
+    /// current prepare's commands read or write. Held only until the encoder that
+    /// recorded them is submitted (see `release_frame_transients`), never by a draw
+    /// state, so they are not resident while idle.
+    frame_transients: Vec<Arc<GpuIntermediateTexture>>,
     // Current pool caps, restated by the app on every paint. Seeded with the built-in constants so
     // eviction is well-defined even before the first `prepare` publishes the settings-derived caps.
     source_texture_budget_bytes: usize,
@@ -475,6 +481,8 @@ fn viewport_rect(rect: Rect, screen_descriptor: &ScreenDescriptor) -> GpuDisplay
     }
 }
 
+#[cfg(test)]
+mod downscale_cache_tests;
 #[cfg(test)]
 mod linear_downscale_tests;
 #[cfg(test)]

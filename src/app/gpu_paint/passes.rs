@@ -639,7 +639,6 @@ impl GpuPaintResources {
                     final_intermediate,
                     display_rect,
                     opacity,
-                    Vec::new(),
                 );
             }
         }
@@ -703,6 +702,9 @@ impl GpuPaintResources {
             final_intermediate.rendered.store(true, Ordering::Relaxed);
         }
 
+        // The draw samples only the final; the axis and stage scratch textures are
+        // needed just until this frame's commands are submitted.
+        self.frame_transients.extend(transient_pins);
         self.finish_cached_downscale_composite(
             device,
             queue,
@@ -710,11 +712,16 @@ impl GpuPaintResources {
             final_intermediate,
             display_rect,
             opacity,
-            transient_pins,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Drop the scratch textures held for the commands recorded so far. Call once
+    /// the encoder that recorded them has been submitted or handed to egui; wgpu
+    /// keeps a resource alive for as long as recorded commands still use it.
+    pub(super) fn release_frame_transients(&mut self) {
+        self.frame_transients.clear();
+    }
+
     fn finish_cached_downscale_composite(
         &mut self,
         device: &wgpu::Device,
@@ -723,7 +730,6 @@ impl GpuPaintResources {
         final_intermediate: Arc<GpuIntermediateTexture>,
         display_rect: GpuDisplayRect,
         opacity: f32,
-        mut pins: Vec<Arc<GpuIntermediateTexture>>,
     ) -> GpuDrawState {
         let params = params_for_effects_with_display(
             final_intermediate.size,
@@ -738,11 +744,15 @@ impl GpuPaintResources {
             opacity,
         );
         let bind_group = final_intermediate.bind_group.clone();
-        pins.push(final_intermediate);
         // Final composite samples the fp16 downscale intermediate -> dither on.
         let (params_buffer, params_bind_group) =
             self.recycle_params_pair(device, queue, slot_id, self.final_composite_params(params));
-        GpuDrawState::new(bind_group, params_buffer, params_bind_group, pins)
+        GpuDrawState::new(
+            bind_group,
+            params_buffer,
+            params_bind_group,
+            vec![final_intermediate],
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -117,6 +117,7 @@ impl GpuPaintResources {
             draw_state_intermediate_bytes: 0,
             intermediate_textures: LruCache::unbounded(),
             intermediate_texture_bytes: 0,
+            frame_transients: Vec::new(),
             source_texture_budget_bytes: GPU_SOURCE_TEXTURE_BUDGET_BYTES,
             intermediate_texture_budget_bytes: GPU_INTERMEDIATE_TEXTURE_BUDGET_BYTES,
             current_pass: 0,
