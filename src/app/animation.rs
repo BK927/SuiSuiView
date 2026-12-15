@@ -1003,7 +1003,6 @@ mod tests {
             frames,
             loop_count,
             total_bytes,
-            truncated: false,
         })
     }
 
