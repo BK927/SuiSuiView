@@ -1,14 +1,10 @@
 //! Drives the catalog view and thumbnail cache against a fake plugin served
 //! through the process-wide runtime. One test owns the global runtime.
 
-#[path = "../../../crates/suisuiview-source/src/plugin/tests/fake.rs"]
-#[allow(dead_code)]
-mod fake;
-
 use super::thumbnails::{Thumbnail, ThumbnailCache, ThumbnailKey};
 use super::{paint_thumbnail, show_row, CatalogPanel, CatalogView, ROW_HEIGHT};
+use crate::app::test_plugin_fake::fake;
 use crate::core::i18n::{I18n, Language};
-use crate::core::plugin; // for `fake`
 use crate::core::plugin::catalog::CatalogItem;
 use crate::core::plugin::host::{HostConfig, PluginHost};
 use crate::core::plugin::locator::RemoteBookLocation;

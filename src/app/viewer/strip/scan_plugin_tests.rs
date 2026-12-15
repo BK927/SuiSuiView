@@ -1,17 +1,12 @@
 //! The strip prescan against a fake plugin book whose plugin does not
 //! implement the optional `source/readPrefix`.
 
-#[path = "../../../../crates/suisuiview-source/src/plugin/tests/fake.rs"]
-#[allow(dead_code)]
-mod fake;
-
 use super::scan_pages;
-use crate::core::plugin; // for `fake`
+use crate::app::test_plugin_fake::fake::{serve, FakeIo, FakeLauncher};
 use crate::core::plugin::host::{HostConfig, PluginHost};
 use crate::core::plugin::protocol::{method, InitializeParams, METHOD_NOT_FOUND};
 use crate::core::source::plugin::PluginBookSource;
 use crate::core::source::BookSource;
-use fake::{serve, FakeIo, FakeLauncher};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;

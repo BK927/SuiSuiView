@@ -1,4 +1,4 @@
-//! Plugin tests. The app's catalog tests also compile `fake` by path.
+//! Plugin tests. The app's tests also compile `fake` by path.
 
 mod book_source;
 pub(crate) mod catalog;

@@ -70,6 +70,8 @@ pub(crate) mod win32_host;
 mod window;
 pub(crate) mod winit_host;
 mod worker_events;
+#[cfg(test)]
+mod test_plugin_fake;
 
 #[cfg(test)]
 use crate::core::effects::{apply_effects_to_image, transformed_page_size, ViewEffects};

@@ -2,8 +2,9 @@
 //! real OS pipes, so the host's reader, writer and stderr threads see the same
 //! streams as with a child process.
 //!
-//! The app's catalog tests compile this file too (`#[path]`), so it reaches the
-//! plugin API through the including module's `plugin` import.
+//! The app's tests compile this file too (`#[path]`, once, in
+//! `src/app/test_plugin_fake.rs`), so it reaches the plugin API through the
+//! including module's `plugin` import.
 
 use super::plugin::protocol::{
     self, encode_frame, encode_json_frame, read_frame_body, read_frame_header,
