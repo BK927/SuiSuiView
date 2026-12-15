@@ -342,12 +342,67 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     },
 ];
 
+/// What the Open dialog offers. PDF books and AI pages need PDFium, which only
+/// `format-pdf` and `native-ai` builds load.
 pub const OPENABLE_FILE_EXTENSIONS: &[&str] = &[
-    "zip", "cbz", "7z", "cb7", "rar", "cbr", "pdf", "jpg", "jpeg", "jpe", "jfif", "png", "apng",
-    "webp", "bmp", "dib", "gif", "tif", "tiff", "tga", "pnm", "pbm", "pgm", "ppm", "ico", "qoi",
-    "dds", "exr", "hdr", "rgbe", "avif", "psd", "clip", "ai", "jxl", "svg", "svgz", "heic",
-    "heif", "hif", "jxr", "wdp", "hdp", "dng", "cr2", "cr3", "crw", "nef", "nrw", "orf", "rw2",
-    "pef", "sr2", "arw", "raf", "raw",
+    "zip",
+    "cbz",
+    "7z",
+    "cb7",
+    "rar",
+    "cbr",
+    #[cfg(feature = "format-pdf")]
+    "pdf",
+    "jpg",
+    "jpeg",
+    "jpe",
+    "jfif",
+    "png",
+    "apng",
+    "webp",
+    "bmp",
+    "dib",
+    "gif",
+    "tif",
+    "tiff",
+    "tga",
+    "pnm",
+    "pbm",
+    "pgm",
+    "ppm",
+    "ico",
+    "qoi",
+    "dds",
+    "exr",
+    "hdr",
+    "rgbe",
+    "avif",
+    "psd",
+    "clip",
+    #[cfg(feature = "native-ai")]
+    "ai",
+    "jxl",
+    "svg",
+    "svgz",
+    "heic",
+    "heif",
+    "hif",
+    "jxr",
+    "wdp",
+    "hdp",
+    "dng",
+    "cr2",
+    "cr3",
+    "crw",
+    "nef",
+    "nrw",
+    "orf",
+    "rw2",
+    "pef",
+    "sr2",
+    "arw",
+    "raf",
+    "raw",
 ];
 
 /// Archive containers the core opens itself (`source.rs`). They are not in
@@ -714,6 +769,14 @@ mod tests {
         for extension in ["jpg", "jxl", "zip", "rar"] {
             assert!(!super::is_system_codec_extension(extension), "{extension}");
         }
+    }
+
+    #[test]
+    fn open_dialog_offers_pdf_and_ai_only_with_pdfium() {
+        let offers = |extension| super::OPENABLE_FILE_EXTENSIONS.contains(&extension);
+        assert_eq!(offers("pdf"), cfg!(feature = "format-pdf"));
+        assert_eq!(offers("ai"), cfg!(feature = "native-ai"));
+        assert!(offers("cbz") && offers("clip") && offers("jxl"));
     }
 
     #[test]
