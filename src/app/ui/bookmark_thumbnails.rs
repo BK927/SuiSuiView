@@ -93,6 +93,9 @@ pub(super) enum BookmarkThumbnailEvent {
         key: BookmarkThumbnailKey,
         reason: BookmarkThumbnailFailure,
     },
+    /// The request was dropped unanswered (its source was evicted for a
+    /// delete), so it may be asked for again.
+    Cancelled { key: BookmarkThumbnailKey },
 }
 
 pub(in crate::app) struct BookmarkThumbnails {
@@ -204,6 +207,9 @@ impl BookmarkThumbnails {
                 BookmarkThumbnailEvent::Failed { key, reason } => {
                     self.inflight.remove(&key);
                     self.failed.insert(key, (Instant::now(), reason));
+                }
+                BookmarkThumbnailEvent::Cancelled { key } => {
+                    self.inflight.remove(&key);
                 }
             }
         }
@@ -775,6 +781,96 @@ mod tests {
             "in-flight decode must not resurrect a deleted bookmark's PNG"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn evicting_a_source_releases_its_queued_requests() {
+        use super::BookmarkThumbnails;
+        use crate::core::source::{BookSource, SourceError};
+        use crate::core::worker::DecodeOptions;
+        use crossbeam_channel::{bounded, Receiver, Sender};
+        use std::path::Path;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        // Holds the worker busy so the requests below stay queued. It fails
+        // instead of decoding, so nothing is written to the disk cache.
+        struct GatedSource {
+            entered: Sender<()>,
+            release: Receiver<()>,
+        }
+        impl BookSource for GatedSource {
+            fn title(&self) -> &str {
+                "gated"
+            }
+            fn source_path(&self) -> &Path {
+                Path::new("synthetic-evict-gate")
+            }
+            fn book_id(&self) -> &str {
+                "evict-gate"
+            }
+            fn page_count(&self) -> usize {
+                1
+            }
+            fn page_name(&self, _: usize) -> Option<&str> {
+                Some("001.png")
+            }
+            fn read_page(&self, _: usize) -> Result<Vec<u8>, SourceError> {
+                let _ = self.entered.send(());
+                let _ = self.release.recv_timeout(Duration::from_secs(2));
+                Err(SourceError::Unsupported("gate".into()))
+            }
+        }
+
+        let (entered_tx, entered_rx) = bounded(1);
+        let (release_tx, release_rx) = bounded(1);
+        let ctx = egui::Context::default();
+        let mut thumbnails = BookmarkThumbnails::new(ctx.clone());
+        thumbnails.prewarm(
+            Some(Arc::new(GatedSource {
+                entered: entered_tx,
+                release: release_rx,
+            })),
+            "evict-gate",
+            None,
+            0,
+            None,
+            DecodeOptions::default(),
+        );
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        // Never opened: the requests are evicted before the worker gets to them.
+        let book = std::env::temp_dir().join("suisuiview-evict-queued-synthetic.cbz");
+        let book_text = book.to_string_lossy().into_owned();
+        for page in 0..3 {
+            let name = format!("{page:03}.png");
+            let state = thumbnails.thumbnail(
+                None,
+                "evict-book",
+                Some(&book_text),
+                page,
+                Some(&name),
+                DecodeOptions::default(),
+            );
+            assert!(matches!(state, super::BookmarkThumbnailState::Loading));
+        }
+        assert_eq!(thumbnails.inflight.len(), 4);
+
+        thumbnails.evict_source_blocking(&book);
+        release_tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !thumbnails.inflight.is_empty() && Instant::now() < deadline {
+            thumbnails.drain(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            thumbnails.inflight.is_empty(),
+            "evicted requests must not stay loading forever: {:?}",
+            thumbnails.inflight
+        );
+        // Only the gate failed; the evicted rows may be asked for again.
+        assert_eq!(thumbnails.failed.len(), 1);
+        assert!(thumbnails.request_shutdown());
     }
 
     #[test]

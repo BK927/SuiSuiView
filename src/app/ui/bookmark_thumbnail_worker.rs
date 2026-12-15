@@ -77,7 +77,7 @@ pub(super) fn run_thumbnail_worker(
                 }
                 Ok(BookmarkThumbnailCommand::EvictSource { path, done }) => {
                     worker.evict_source(&path);
-                    requests.retain(|req| !thumbnail_request_matches_path(req, &path));
+                    cancel_requests_for_path(&mut requests, &path, &event_tx, &ctx);
                     let _ = done.send(());
                 }
                 Ok(BookmarkThumbnailCommand::Shutdown) => {
@@ -120,7 +120,7 @@ pub(super) fn run_thumbnail_worker(
                 }
                 Ok(BookmarkThumbnailCommand::EvictSource { path, done }) => {
                     worker.evict_source(&path);
-                    requests.retain(|req| !thumbnail_request_matches_path(req, &path));
+                    cancel_requests_for_path(&mut requests, &path, &event_tx, &ctx);
                     let _ = done.send(());
                 }
                 Ok(BookmarkThumbnailCommand::Shutdown) | Err(_) => {
@@ -338,6 +338,31 @@ impl ThumbnailWorkerState {
         for key in keys_to_remove {
             self.sources.pop(&key);
         }
+    }
+}
+
+/// Drops the queued requests that would reopen `path` and reports each one,
+/// so the list does not wait on them forever (a spinner repaints every frame)
+/// and asks again the next time it shows the row.
+fn cancel_requests_for_path(
+    requests: &mut VecDeque<QueuedThumbnailRequest>,
+    path: &Path,
+    event_tx: &Sender<BookmarkThumbnailEvent>,
+    ctx: &egui::Context,
+) {
+    let mut cancelled = false;
+    requests.retain(|request| {
+        if !thumbnail_request_matches_path(request, path) {
+            return true;
+        }
+        let _ = event_tx.send(BookmarkThumbnailEvent::Cancelled {
+            key: request.key.clone(),
+        });
+        cancelled = true;
+        false
+    });
+    if cancelled {
+        ctx.request_repaint();
     }
 }
 
