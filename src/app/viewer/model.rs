@@ -306,6 +306,12 @@ pub(in crate::app) enum WgpuScaleState {
         /// needed scale fell below `threshold`; the shown method is then FSR.
         substituted_below: Option<f32>,
     },
+    /// The plan picked the real-time SR model `method`, but its 2x output would
+    /// exceed the GPU texture limit, so the page is drawn with basic (bilinear)
+    /// interpolation instead.
+    SrExceedsTextureLimit {
+        method: WgpuUpscaleMethod,
+    },
     Downscale(WgpuDownscaleMethod),
 }
 
@@ -316,6 +322,10 @@ impl WgpuScaleState {
             Self::Native => "WGPU native-size draw".to_owned(),
             Self::Mixed => "WGPU mixed-axis resize (bilinear)".to_owned(),
             Self::Upscale { method, .. } => format!("WGPU upscale ({})", method.label()),
+            Self::SrExceedsTextureLimit { method } => format!(
+                "WGPU bilinear upscale ({} output exceeds the texture limit)",
+                method.label()
+            ),
             Self::Downscale(method) => format!("WGPU downscale ({})", method.label()),
         }
     }
@@ -420,6 +430,7 @@ impl CurrentViewState {
         active: bool,
         deband: ResolvedDeband,
         target_intent: PreparedTargetIntent,
+        max_texture_side: usize,
     ) -> Self {
         let output_size = output_size_for_effects(image_size, effects);
         let scale_plan = WgpuScalePlan::resolve(
@@ -429,16 +440,30 @@ impl CurrentViewState {
             wgpu_downscale_method,
             fixed_2x_sr_min_scale,
         );
+        let mut wgpu_scale = WgpuScaleState::from_plan(
+            active,
+            scale_plan,
+            wgpu_upscale_origin,
+            fixed_2x_sr_min_scale,
+        );
+        // Report what the paint path draws, not what the plan asked for: an SR
+        // output over the texture limit is skipped (`resolve_draw_state`).
+        if let WgpuScaleState::Upscale { method, .. } = wgpu_scale {
+            if max_texture_side > 0
+                && crate::app::gpu_paint::realtime_sr_exceeds_texture_limit(
+                    method,
+                    image_size,
+                    max_texture_side,
+                )
+            {
+                wgpu_scale = WgpuScaleState::SrExceedsTextureLimit { method };
+            }
+        }
         Self {
             page_index: render.page_index,
             decode_backend: render.decode_backend,
             prepare_scale: render.prepare_scale,
-            wgpu_scale: WgpuScaleState::from_plan(
-                active,
-                scale_plan,
-                wgpu_upscale_origin,
-                fixed_2x_sr_min_scale,
-            ),
+            wgpu_scale,
             glow_kernel: None,
             deband,
             target_intent,
@@ -579,6 +604,56 @@ mod tests {
         ] {
             assert_eq!(ViewMode::from_token(mode.token()), Some(mode));
         }
+    }
+
+    #[test]
+    fn view_state_reports_sr_skipped_above_the_texture_limit() {
+        use super::{
+            CurrentViewState, PageRenderInfo, PrepareScaleState, UpscaleDecisionOrigin,
+            WgpuScaleState,
+        };
+        use crate::core::deband::ResolvedDeband;
+        use crate::core::effects::ViewEffects;
+        use crate::core::state::{WgpuDownscaleMethod, WgpuUpscaleMethod};
+        use crate::core::worker::{DecodeBackend, PreparedTargetIntent};
+
+        // A tall strip page shown at 2x: CuNNy's 2x output (1600x18000) exceeds a
+        // 16384 texture limit, so the page is drawn bilinear, not with CuNNy.
+        let state = |max_texture_side| {
+            CurrentViewState::from_gpu(
+                PageRenderInfo {
+                    page_index: 0,
+                    target_long_edge: 9000,
+                    decode_backend: DecodeBackend::ImageCrate,
+                    prepare_scale: PrepareScaleState::Native,
+                },
+                [800, 9000],
+                ViewEffects::default(),
+                [1600, 18000],
+                WgpuUpscaleMethod::Cunny4x12Soft,
+                UpscaleDecisionOrigin::User,
+                WgpuDownscaleMethod::PyramidLanczos3,
+                1.1,
+                true,
+                ResolvedDeband::Off,
+                PreparedTargetIntent::NormalNavigation,
+                max_texture_side,
+            )
+            .wgpu_scale
+        };
+        assert_eq!(
+            state(16384),
+            WgpuScaleState::SrExceedsTextureLimit {
+                method: WgpuUpscaleMethod::Cunny4x12Soft
+            }
+        );
+        assert!(matches!(
+            state(32768),
+            WgpuScaleState::Upscale {
+                method: WgpuUpscaleMethod::Cunny4x12Soft,
+                ..
+            }
+        ));
     }
 
     #[test]

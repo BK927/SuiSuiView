@@ -368,6 +368,7 @@ impl GpuPaintResources {
                     intent.downscaler,
                     intent.display,
                     intent.opacity,
+                    false,
                     intermediate,
                 );
                 if let Some((inspection, destination, draw_id)) = intent.inspection {
@@ -385,6 +386,9 @@ impl GpuPaintResources {
                     self.insert_draw_state(intent.slot, draw);
                 }
             }
+            // The passes above went into egui's encoder, which egui submits after
+            // this callback; wgpu keeps their scratch textures alive until then.
+            self.release_frame_transients();
         }
         let status = RefineStatus {
             pending: self

@@ -50,6 +50,7 @@ fn prepare_input(
         display([32, 64]),
         1.0,
         false,
+        false,
         ResolvedDeband::Off,
         &egui::Context::default(),
     )

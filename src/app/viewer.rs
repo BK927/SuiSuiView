@@ -207,6 +207,16 @@ impl SuiSuiViewApp {
         let (rect, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         self.last_viewer_size_points = Some(rect.size());
+        let size_px = (rect.size() * ctx.pixels_per_point()).round();
+        if self
+            .session
+            .view_target_settle
+            .observe_viewer_size([size_px.x as u32, size_px.y as u32])
+        {
+            // Pages draw uncached while the size moves; one more frame once it
+            // holds still lets them settle into the GPU quality caches.
+            ctx.request_repaint();
+        }
         self.paint_pending_gpu_original_inspection_cleanup(&painter, rect);
 
         painter.rect_filled(rect, 0.0, ui::theme::VIEWER_BG);
@@ -572,6 +582,7 @@ impl SuiSuiViewApp {
                     active_wgsl,
                     deband,
                     target_intent,
+                    max_side,
                 );
                 let live_auto_upscale = active_wgsl
                     && wgpu_upscale_origin == UpscaleDecisionOrigin::AutoDefault
@@ -599,6 +610,9 @@ impl SuiSuiViewApp {
                         opacity: alpha,
                         deband,
                         zoom_in_motion: self.zoom_in_motion(),
+                        // Transition legs animate their geometry every frame.
+                        size_in_motion: !settled
+                            || self.session.view_target_settle.viewer_resized(),
                     },
                     force_texture_fallback,
                     tint,

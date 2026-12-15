@@ -606,6 +606,7 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("topbar.scale.status_inspection", "Original / Manual zoom · direct display"),
     ("topbar.scale.status_native", "1:1 native size · no scaling needed"),
     ("topbar.scale.status_basic", "Standard interpolation"),
+    ("topbar.scale.status_sr_texture_limit", "Standard interpolation · {method} output would exceed the GPU texture limit"),
     ("topbar.scale.open_compare", "A/B compare"),
     ("topbar.scale.close_compare", "Close compare"),
     (
@@ -624,6 +625,7 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("topbar.scale.reason.upscale", "display upscale; no downscale"),
     ("topbar.scale.reason.background_fallback", "fast display while background refinement is pending"),
     ("topbar.scale.reason.sr_pending_fallback", "basic interpolation while SR is pending"),
+    ("topbar.scale.reason.sr_texture_limit", "basic interpolation; the SR output would exceed the GPU texture limit"),
     (
         "top_bar.scaler.origin.probe",
         "AUTO: chosen by this book's round-trip probe",

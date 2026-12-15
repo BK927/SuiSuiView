@@ -668,9 +668,9 @@ fn render_downscale_smoke(
 }
 
 pub(super) struct DownscaleSmokeFixture {
-    resources: GpuPaintResources,
-    source_key: GpuPaintSourceKey,
-    source_size: [usize; 2],
+    pub(super) resources: GpuPaintResources,
+    pub(super) source_key: GpuPaintSourceKey,
+    pub(super) source_size: [usize; 2],
 }
 
 impl DownscaleSmokeFixture {
@@ -678,7 +678,7 @@ impl DownscaleSmokeFixture {
         self.resources.request_linear_downscale = enabled;
     }
 
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue, source_size: [usize; 2]) -> Self {
+    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue, source_size: [usize; 2]) -> Self {
         let mut resources = GpuPaintResources::new(device, wgpu::TextureFormat::Rgba8Unorm);
         let source_key = GpuPaintSourceKey {
             book: 1,
@@ -802,6 +802,7 @@ pub(super) fn capture_gpu_frame(
         },
         1.0,
         false,
+        false,
         ResolvedDeband::Off,
         &egui::Context::default(),
     );
@@ -811,7 +812,7 @@ pub(super) fn capture_gpu_frame(
 /// Draw `draw_state` with the composite pipeline onto a cleared RGBA8 target,
 /// submit `encoder` (which may already hold the draw state's passes) and
 /// return the tightly packed pixels.
-fn render_draw_state(
+pub(super) fn render_draw_state(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     mut encoder: wgpu::CommandEncoder,
@@ -1005,6 +1006,7 @@ fn intermediates_survive_a_frame_whose_egui_encoder_is_dropped() {
             opacity: 1.0,
             deband: ResolvedDeband::Off,
             zoom_in_motion: false,
+            size_in_motion: false,
             linear_downscale: false,
             background_refine: false,
             inspection: None,
@@ -1195,6 +1197,7 @@ fn wgpu_clipped_downscale_matches_unclipped_slice() {
                 full_size,
             },
             1.0,
+            false,
             false,
             ResolvedDeband::Off,
             &egui::Context::default(),
@@ -1524,6 +1527,7 @@ fn prepare_insert_slot(
             full_size: target_size,
         },
         opacity,
+        false,
         false,
         ResolvedDeband::Off,
         &egui::Context::default(),

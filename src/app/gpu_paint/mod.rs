@@ -81,6 +81,22 @@ pub(crate) fn gpu_pool_bytes_live() -> (usize, usize, usize) {
     )
 }
 
+/// Whether `method` is a real-time SR model whose 2x output for a page of
+/// `source_size` would exceed the device's `max_side` texture limit. Such pages
+/// skip SR and are drawn with basic (bilinear) interpolation: the SR models have
+/// no FSR fallback. Shared by the paint path and the scale badge so the badge
+/// names what is drawn.
+pub(in crate::app) fn realtime_sr_exceeds_texture_limit(
+    method: WgpuUpscaleMethod,
+    source_size: [usize; 2],
+    max_side: usize,
+) -> bool {
+    RealtimeSrResources::is_supported(method)
+        && RealtimeSrResources::output_size(method, source_size)
+            .iter()
+            .any(|&side| side > max_side)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct GpuPaintSourceKey {
     pub(super) book: u64,
@@ -110,6 +126,12 @@ pub(super) struct GpuPaintRequest {
     /// path so a continuous zoom does not re-render the quality downscale at a new
     /// content key every frame.
     pub(super) zoom_in_motion: bool,
+    /// Set while this draw's display size animates or changes from frame to frame
+    /// (a page-turn transition leg, a live window resize). Such a draw renders
+    /// single-pass straight from its source instead of through the EASU and
+    /// quality-downscale caches, whose entries are keyed on the display size and
+    /// would be allocated anew, and evict other pages, on every frame.
+    pub(super) size_in_motion: bool,
     pub(super) linear_downscale: bool,
     pub(super) inspection: Option<GpuInspection>,
 }
@@ -161,6 +183,7 @@ struct GpuEffectCallback {
     opacity: f32,
     deband: ResolvedDeband,
     zoom_in_motion: bool,
+    size_in_motion: bool,
     linear_downscale: bool,
     background_refine: bool,
     inspection: Option<GpuInspection>,
@@ -289,6 +312,7 @@ impl CallbackTrait for GpuEffectCallback {
                 display_rect,
                 self.opacity,
                 self.zoom_in_motion,
+                self.size_in_motion,
                 self.deband,
                 &self.ctx,
             );
@@ -340,6 +364,7 @@ impl CallbackTrait for GpuEffectCallback {
             ],
         );
         queue.submit(Some(prepare_encoder.finish()));
+        resources.release_frame_transients();
         Vec::new()
     }
 
@@ -388,6 +413,11 @@ struct GpuPaintResources {
     draw_state_intermediate_bytes: usize,
     intermediate_textures: LruCache<u64, Arc<GpuIntermediateTexture>>,
     intermediate_texture_bytes: usize,
+    /// Uncached scratch textures (separable axis passes, pyramid stages) that the
+    /// current prepare's commands read or write. Held only until the encoder that
+    /// recorded them is submitted (see `release_frame_transients`), never by a draw
+    /// state, so they are not resident while idle.
+    frame_transients: Vec<Arc<GpuIntermediateTexture>>,
     // Current pool caps, restated by the app on every paint. Seeded with the built-in constants so
     // eviction is well-defined even before the first `prepare` publishes the settings-derived caps.
     source_texture_budget_bytes: usize,
@@ -475,6 +505,8 @@ fn viewport_rect(rect: Rect, screen_descriptor: &ScreenDescriptor) -> GpuDisplay
     }
 }
 
+#[cfg(test)]
+mod downscale_cache_tests;
 #[cfg(test)]
 mod linear_downscale_tests;
 #[cfg(test)]

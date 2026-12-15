@@ -1,6 +1,6 @@
 use super::pools::{
-    downscale_intermediate_texture_key, easu_cache_plan, fits_texture_limit, mip_level_count,
-    mip_size, mipmap_intermediate_texture_key, source_texture_content_key, GpuDrawState,
+    downscale_intermediate_texture_key, easu_cache_plan, mip_level_count, mip_size,
+    mipmap_intermediate_texture_key, source_texture_content_key, GpuDrawState,
     GpuIntermediateTexture,
 };
 use super::{GpuDisplayRect, GpuPaintResources, GpuPaintSourceKey};
@@ -58,6 +58,7 @@ impl GpuPaintResources {
         display_rect: GpuDisplayRect,
         opacity: f32,
         zoom_in_motion: bool,
+        size_in_motion: bool,
         deband: ResolvedDeband,
         ctx: &egui::Context,
     ) -> GpuDrawState {
@@ -85,6 +86,7 @@ impl GpuPaintResources {
             display_rect,
             opacity,
             zoom_in_motion,
+            size_in_motion,
             deband,
             deband_pin.as_ref(),
             ctx,
@@ -113,6 +115,7 @@ impl GpuPaintResources {
         display_rect: GpuDisplayRect,
         opacity: f32,
         zoom_in_motion: bool,
+        size_in_motion: bool,
         deband: ResolvedDeband,
         debanded: Option<&Arc<GpuIntermediateTexture>>,
         ctx: &egui::Context,
@@ -126,9 +129,9 @@ impl GpuPaintResources {
         );
         // The source bind group handed in here is the debanded fp16 intermediate
         // whenever a deband pre-pass ran, so a draw that samples it directly (the
-        // single-pass fall-through, or a pyramid that ends up doing no work) must
-        // still dither the final quantization. A raw Off-deband source is bit-exact
-        // 8-bit and stays undithered.
+        // single-pass fall-through at the end) must still dither the final
+        // quantization. A raw Off-deband source is bit-exact 8-bit and stays
+        // undithered.
         let source_is_intermediate = debanded.is_some();
         self.display_scale_capture
             .resolve(slot_id, scale_plan, output_size, display_rect);
@@ -136,12 +139,20 @@ impl GpuPaintResources {
         let effective_downscaler = scale_plan.effective_downscale_method;
         let source_content_key =
             source_texture_content_key(source_key, source_size, output_size, effects, deband);
-        if self.request_background_refine
+        // A real-time SR output above the device's texture limit cannot be
+        // allocated, so such pages skip SR and background refinement. The SR
+        // models have no RCAS fallback id, so the single pass at the end draws
+        // them with basic (bilinear) interpolation; the scale badge says so too
+        // (`CurrentViewState::from_gpu`).
+        let sr_exceeds_texture_limit = super::realtime_sr_exceeds_texture_limit(
+            effective_upscaler,
+            source_size,
+            device.limits().max_texture_dimension_2d as usize,
+        );
+        if sr_exceeds_texture_limit {
+            self.display_scale_capture.sr_texture_limit(slot_id);
+        } else if self.request_background_refine
             && crate::app::realtime_sr::background::BackgroundRefiner::supports(effective_upscaler)
-            && fits_texture_limit(
-                device,
-                RealtimeSrResources::output_size(effective_upscaler, source_size),
-            )
         {
             self.enqueue_background_refine(
                 device,
@@ -161,14 +172,7 @@ impl GpuPaintResources {
             );
             effective_upscaler = WgpuUpscaleMethod::WgslFsr1EasuRcas;
             self.display_scale_capture.fallback(slot_id, true);
-        } else if RealtimeSrResources::is_supported(effective_upscaler)
-            && fits_texture_limit(
-                device,
-                RealtimeSrResources::output_size(effective_upscaler, source_size),
-            )
-        {
-            // A real-time SR output above the device's texture limit cannot
-            // be allocated; such pages take the FSR1 path below instead.
+        } else if RealtimeSrResources::is_supported(effective_upscaler) {
             if let Some(draw_state) = self.prepare_realtime_sr_draw_state(
                 device,
                 queue,
@@ -182,6 +186,7 @@ impl GpuPaintResources {
                 wgpu_downscale_method,
                 display_rect,
                 opacity,
+                size_in_motion,
                 deband,
                 debanded,
                 ctx,
@@ -190,8 +195,12 @@ impl GpuPaintResources {
             }
             self.display_scale_capture.fallback(slot_id, false);
         }
+        // EASU + RCAS caches its EASU pass at the display size. A draw whose size
+        // moves every frame skips that cache and samples EASU in the single pass
+        // below, unsharpened for the few frames it is in motion.
         if let Some(rcas_method) = effective_upscaler
             .rcas_shader_method_id()
+            .filter(|_| !size_in_motion)
             .filter(|_| super::pools::fits_u32_texture_limit(device, display_rect.visible_size))
         {
             let plan = easu_cache_plan(
@@ -285,10 +294,11 @@ impl GpuPaintResources {
         }
 
         // While a zoom gesture is in motion the display size changes every frame, so
-        // the content-keyed quality downscale (pyramid or single-pass) would re-render
-        // at a fresh key each tick. Route a true downscale through the hardware mip
-        // chain instead: C1 caches the chain per content, so per-frame cost collapses to
-        // one trilinear sample. `prepare_hardware_mipmap_draw_state` samples with the
+        // the quality downscale, whose separable output is cached per display size
+        // (after pyramid pre-halving above 4x), would re-render at a fresh key each
+        // tick. Route a true downscale through the hardware mip chain instead: C1
+        // caches the chain per content, so per-frame cost collapses to one
+        // trilinear sample. `prepare_hardware_mipmap_draw_state` samples with the
         // full display rect (offset + full size), so a clipped rect is handled fine.
         // Only `Downscale` qualifies — `Native`/`Mixed`/`Upscale` are left to their own
         // paths, and realtime-SR/EASU have already returned above (they carry an
@@ -329,7 +339,13 @@ impl GpuPaintResources {
                 opacity,
             );
         }
+        // The quality downscale caches its output at the full display size, so a
+        // draw whose size moves every frame (a page-turn leg, a live resize) would
+        // allocate a fresh final, plus scratch, per frame and evict other pages.
+        // It filters in the single pass below instead; that kernel is exact up to
+        // its 4px tap window (Lanczos3 through 1.33x) and allocates nothing.
         if scale_plan.direction == WgpuScaleDirection::Downscale
+            && !size_in_motion
             && can_use_separable_downscale(
                 device,
                 effective_downscaler,
@@ -409,6 +425,7 @@ impl GpuPaintResources {
         downscaler: WgpuDownscaleMethod,
         display_rect: GpuDisplayRect,
         opacity: f32,
+        size_in_motion: bool,
         deband: ResolvedDeband,
         debanded: Option<&Arc<GpuIntermediateTexture>>,
         ctx: &egui::Context,
@@ -503,6 +520,7 @@ impl GpuPaintResources {
             downscaler,
             display_rect,
             opacity,
+            size_in_motion,
             intermediate,
         ))
     }
@@ -518,6 +536,7 @@ impl GpuPaintResources {
         downscaler: WgpuDownscaleMethod,
         display_rect: GpuDisplayRect,
         opacity: f32,
+        size_in_motion: bool,
         intermediate: Arc<GpuIntermediateTexture>,
     ) -> GpuDrawState {
         let sr_output_size = output_size_for_effects(intermediate.size, effects);
@@ -548,12 +567,16 @@ impl GpuPaintResources {
                 )
                 .with_intermediate_pin(intermediate);
         }
-        if can_use_separable_downscale(
-            device,
-            post_downscaler,
-            sr_output_size,
-            display_rect.full_size,
-        ) {
+        // A size in motion skips the size-keyed downscale cache (see
+        // `resolve_draw_state`) and samples the cached SR output single-pass.
+        if !size_in_motion
+            && can_use_separable_downscale(
+                device,
+                post_downscaler,
+                sr_output_size,
+                display_rect.full_size,
+            )
+        {
             return self
                 .prepare_separable_downscale_draw_state(
                     device,
@@ -639,7 +662,6 @@ impl GpuPaintResources {
                     final_intermediate,
                     display_rect,
                     opacity,
-                    Vec::new(),
                 );
             }
         }
@@ -703,6 +725,9 @@ impl GpuPaintResources {
             final_intermediate.rendered.store(true, Ordering::Relaxed);
         }
 
+        // The draw samples only the final; the axis and stage scratch textures are
+        // needed just until this frame's commands are submitted.
+        self.frame_transients.extend(transient_pins);
         self.finish_cached_downscale_composite(
             device,
             queue,
@@ -710,11 +735,16 @@ impl GpuPaintResources {
             final_intermediate,
             display_rect,
             opacity,
-            transient_pins,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Drop the scratch textures held for the commands recorded so far. Call once
+    /// the encoder that recorded them has been submitted or handed to egui; wgpu
+    /// keeps a resource alive for as long as recorded commands still use it.
+    pub(super) fn release_frame_transients(&mut self) {
+        self.frame_transients.clear();
+    }
+
     fn finish_cached_downscale_composite(
         &mut self,
         device: &wgpu::Device,
@@ -723,7 +753,6 @@ impl GpuPaintResources {
         final_intermediate: Arc<GpuIntermediateTexture>,
         display_rect: GpuDisplayRect,
         opacity: f32,
-        mut pins: Vec<Arc<GpuIntermediateTexture>>,
     ) -> GpuDrawState {
         let params = params_for_effects_with_display(
             final_intermediate.size,
@@ -738,11 +767,15 @@ impl GpuPaintResources {
             opacity,
         );
         let bind_group = final_intermediate.bind_group.clone();
-        pins.push(final_intermediate);
         // Final composite samples the fp16 downscale intermediate -> dither on.
         let (params_buffer, params_bind_group) =
             self.recycle_params_pair(device, queue, slot_id, self.final_composite_params(params));
-        GpuDrawState::new(bind_group, params_buffer, params_bind_group, pins)
+        GpuDrawState::new(
+            bind_group,
+            params_buffer,
+            params_bind_group,
+            vec![final_intermediate],
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1178,7 +1211,9 @@ fn record_wgpu_upscale_method_render(
 /// downscale output (matches `EASU_FULL_CACHE_MAX_BYTES`: covers 4K+ displays
 /// and clipped webtoon strips while bounding VRAM).
 pub(super) const DOWNSCALE_FULL_CACHE_MAX_BYTES: usize = 96 * 1024 * 1024;
-/// Upper bound on the transient 1D separable axis scratch texture.
+/// Upper bound on the transient 1D separable axis scratch texture. A step whose
+/// scratch would be larger runs the 2D single-pass filter instead; its 4px tap
+/// window truncates wide kernels but keeps their full-scale cutoff.
 const DOWNSCALE_AXIS_MAX_BYTES: usize = 96 * 1024 * 1024;
 /// Ratios above 4x run coarse non-ringing pre-halving so the final separable
 /// 1D pass stays strictly within the shader's 16px exact support cap (Lanczos3

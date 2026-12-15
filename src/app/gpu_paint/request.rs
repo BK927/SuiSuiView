@@ -102,6 +102,7 @@ impl SuiSuiViewApp {
             opacity: request.opacity.clamp(0.0, 1.0),
             deband: request.deband,
             zoom_in_motion: request.zoom_in_motion,
+            size_in_motion: request.size_in_motion,
             linear_downscale: request.linear_downscale,
             background_refine: self.settings.background_refine
                 && self.settings.wgpu_upscale_method != WgpuUpscaleMethod::Auto
