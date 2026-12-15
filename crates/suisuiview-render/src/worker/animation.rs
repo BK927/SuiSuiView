@@ -103,7 +103,25 @@ pub fn decode_animation_frames_with_options(
     target_long_edge: u32,
     options: DecodeOptions,
 ) -> Result<Option<DecodedAnimation>, PageError> {
-    decode_animation_frames_within(bytes, target_long_edge, options, MAX_ANIMATION_MEMORY_BYTES)
+    decode_animation_frames_until(bytes, target_long_edge, options, &|| false)
+}
+
+/// [`decode_animation_frames_with_options`] that checks `is_cancelled` before
+/// each frame and returns `Ok(None)` as soon as it reports true, so a decode
+/// nobody needs any more stops within one frame.
+pub fn decode_animation_frames_until(
+    bytes: &[u8],
+    target_long_edge: u32,
+    options: DecodeOptions,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<Option<DecodedAnimation>, PageError> {
+    decode_animation_frames_within(
+        bytes,
+        target_long_edge,
+        options,
+        MAX_ANIMATION_MEMORY_BYTES,
+        is_cancelled,
+    )
 }
 
 fn decode_animation_frames_within(
@@ -111,6 +129,7 @@ fn decode_animation_frames_within(
     target_long_edge: u32,
     options: DecodeOptions,
     memory_budget: usize,
+    is_cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<DecodedAnimation>, PageError> {
     let Some(format) = detect_animated_format(bytes) else {
         return Ok(None);
@@ -153,6 +172,7 @@ fn decode_animation_frames_within(
         orientation,
         frame_count,
         memory_budget,
+        is_cancelled,
     };
     match format {
         AnimatedFormat::Gif => decode_gif_animation(bytes, capped_target, frame_post),
@@ -169,6 +189,7 @@ struct FramePostProcess<'a> {
     /// Frames the container declares (0 when unknown); sizes the frames.
     frame_count: usize,
     memory_budget: usize,
+    is_cancelled: &'a dyn Fn() -> bool,
 }
 
 /// The largest size at or below `width`×`height`, same aspect, at which
@@ -312,6 +333,9 @@ fn collect_frames<'a>(
     let mut total_bytes = 0usize;
 
     for frame_result in iter {
+        if (post.is_cancelled)() {
+            return Ok(None);
+        }
         // Past either cap the container under-declared its frames; a loop of
         // only the first part would be wrong, so the page stays still.
         if frames.len() >= MAX_ANIMATION_FRAMES {
@@ -771,9 +795,16 @@ mod tests {
         // At full size only 10 of the 40 frames fit this budget.
         let budget = 10 * 64 * 64 * 4;
         let bytes = square_gif(64, 40);
-        let anim = decode_animation_frames_within(&bytes, 1024, DecodeOptions::default(), budget)
-            .expect("decode gif")
-            .expect("should be animated");
+        let never_cancelled = || false;
+        let anim = decode_animation_frames_within(
+            &bytes,
+            1024,
+            DecodeOptions::default(),
+            budget,
+            &never_cancelled,
+        )
+        .expect("decode gif")
+        .expect("should be animated");
         assert_eq!(anim.frames.len(), 40);
         assert!(
             anim.total_bytes <= budget,
@@ -790,6 +821,24 @@ mod tests {
             .expect("decode gif")
             .expect("should be animated");
         assert_eq!((anim.frames[0].width, anim.frames[0].height), (64, 64));
+    }
+
+    #[test]
+    fn cancelled_decode_stops_before_the_next_frame() {
+        let checks = std::cell::Cell::new(0usize);
+        let cancel_after_three_frames = || {
+            checks.set(checks.get() + 1);
+            checks.get() > 3
+        };
+        let result = decode_animation_frames_until(
+            &square_gif(16, 50),
+            1024,
+            DecodeOptions::default(),
+            &cancel_after_three_frames,
+        )
+        .expect("decode gif");
+        assert!(result.is_none());
+        assert_eq!(checks.get(), 4);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use crate::core::effects::{apply_effects_to_image, transformed_page_size, ViewEf
 use crate::core::source::{PageId, SharedSource};
 use crate::core::state::CpuScaleFilter;
 use crate::core::worker::{
-    color_image_within_texture_limit, decode_animation_frames_with_options, AnimationLoopCount,
+    color_image_within_texture_limit, decode_animation_frames_until, AnimationLoopCount,
     DecodeOptions, DecodedAnimation, PagePixels, PreparedPage, MAX_ANIMATION_LONG_EDGE,
 };
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
@@ -296,25 +296,33 @@ impl AnimationWorker {
                             page_index,
                             decode_options,
                         } => {
-                            if generation != worker_generation.load(Ordering::Acquire) {
+                            let cancelled =
+                                || generation != worker_generation.load(Ordering::Acquire);
+                            if cancelled() {
                                 continue;
                             }
                             // A reader or decoder panic on one malformed file
                             // reports "not animated" instead of ending this
                             // thread, and with it playback for the session.
-                            let decoded = panic::catch_unwind(AssertUnwindSafe(|| {
-                                source.read_page(page_index).ok().and_then(|bytes| {
-                                    if generation != worker_generation.load(Ordering::Acquire) {
-                                        return None;
-                                    }
-                                    decode_animation_frames_with_options(
-                                        &bytes,
-                                        decode_key.target_long_edge,
-                                        decode_options,
-                                    )
-                                    .ok()
-                                    .flatten()
-                                })
+                            let decoded = panic::catch_unwind(AssertUnwindSafe(move || {
+                                let bytes = source.read_page(page_index).ok();
+                                // Decoding needs only the bytes: let go of the
+                                // book now, so an open archive's file handle is
+                                // not held (and the file kept undeletable) for
+                                // the whole decode.
+                                drop(source);
+                                let bytes = bytes?;
+                                if cancelled() {
+                                    return None;
+                                }
+                                decode_animation_frames_until(
+                                    &bytes,
+                                    decode_key.target_long_edge,
+                                    decode_options,
+                                    &cancelled,
+                                )
+                                .ok()
+                                .flatten()
                             }))
                             .unwrap_or(None)
                             .map(Arc::new);
@@ -1078,6 +1086,7 @@ mod tests {
     struct OnePageBook {
         path: std::path::PathBuf,
         page: Option<Vec<u8>>,
+        reads: Option<Sender<()>>,
     }
 
     impl crate::core::source::BookSource for OnePageBook {
@@ -1097,11 +1106,30 @@ mod tests {
             Some("page.gif")
         }
         fn read_page(&self, _index: usize) -> Result<Vec<u8>, crate::core::source::SourceError> {
+            if let Some(reads) = &self.reads {
+                let _ = reads.send(());
+            }
             match &self.page {
                 Some(bytes) => Ok(bytes.clone()),
                 None => panic!("synthetic page reader panic"),
             }
         }
+    }
+
+    /// Hundreds of 1x1 frames on a 1024x1024 canvas: tiny to build, but each
+    /// frame decodes and resizes the whole canvas, so decoding takes seconds.
+    fn slow_to_decode_gif() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let palette = [255, 0, 0, 0, 0, 255];
+            let mut encoder = gif::Encoder::new(&mut bytes, 1024, 1024, &palette).unwrap();
+            for i in 0..400u16 {
+                let mut frame = gif::Frame::from_indexed_pixels(1, 1, vec![1], None);
+                frame.left = i;
+                encoder.write_frame(&frame).unwrap();
+            }
+        }
+        bytes
     }
 
     fn two_frame_gif() -> Vec<u8> {
@@ -1137,6 +1165,7 @@ mod tests {
             Arc::new(OnePageBook {
                 path: std::path::PathBuf::from("book.cbz"),
                 page,
+                reads: None,
             })
         };
 
@@ -1163,6 +1192,46 @@ mod tests {
         let (page_id, decoded) = next_loaded(&worker);
         assert_eq!(page_id, PageId(1));
         assert_eq!(decoded.expect("animation decoded").frames.len(), 2);
+    }
+
+    #[test]
+    fn worker_releases_the_book_while_decoding_and_stops_when_cancelled() {
+        let worker = AnimationWorker::try_new(egui::Context::default(), 1).expect("spawn worker");
+        let (reads_tx, reads_rx) = unbounded();
+        let book: SharedSource = Arc::new(OnePageBook {
+            path: std::path::PathBuf::from("book.cbz"),
+            page: Some(slow_to_decode_gif()),
+            reads: Some(reads_tx),
+        });
+        let book_alive = Arc::downgrade(&book);
+        assert!(worker.enqueue_load(
+            1,
+            PageId(0),
+            test_decode_key(),
+            book,
+            0,
+            DecodeOptions::default(),
+        ));
+        reads_rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("worker read the page");
+
+        // The decode is under way, but the book (an open archive's file
+        // handle, in the app) is no longer held.
+        let released_by = Instant::now() + Duration::from_secs(1);
+        while book_alive.upgrade().is_some() {
+            assert!(Instant::now() < released_by, "worker held the book");
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        // A new generation stops the decode within a frame.
+        worker.set_generation(2);
+        let (done_tx, done_rx) = bounded(1);
+        assert!(worker.tx.send(AnimationCommand::Sync(done_tx)).is_ok());
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("cancelled decode stopped");
+        assert!(worker.rx.try_recv().is_err(), "a cancelled load reported");
     }
 
     #[test]
