@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 /// How long first-frame attempts may keep failing before the window is
 /// shown without a frame. A healthy native-host start shows its window
-/// about 460 ms after launch (ADR 0009) and presents on the first attempt,
+/// about 460 ms after launch and presents on the first attempt,
 /// so this only trips when presenting is really failing; one wgpu acquire
 /// timeout lasts a second, so it still leaves room for a retry after one.
 pub(super) const REVEAL_TIMEOUT: Duration = Duration::from_secs(2);
