@@ -13,12 +13,36 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const SETTINGS_FILE_NAME: &str = "settings.json";
+pub const SETTINGS_UNREADABLE_FILE_NAME: &str = "settings.json.unreadable";
 const MAX_SETTINGS_BYTES: u64 = 256 * 1024;
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
+/// Why a present `settings.json` could not be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsProblem {
+    TooLarge,
+    Io,
+    Invalid,
+}
+
+enum FileRead {
+    Missing,
+    Values(Map<String, Value>),
+    Problem(SettingsProblem),
+}
+
 /// Effective values: stored ones that fit the schema, else the defaults.
-pub fn load(plugin_dir: &Path, specs: &[SettingSpec]) -> Map<String, Value> {
-    effective(&read_file(&plugin_dir.join(SETTINGS_FILE_NAME)), specs)
+/// Also reports why a present `settings.json` could not be used.
+pub fn load(
+    plugin_dir: &Path,
+    specs: &[SettingSpec],
+) -> (Map<String, Value>, Option<SettingsProblem>) {
+    let (stored, problem) = match read_file(&plugin_dir.join(SETTINGS_FILE_NAME)) {
+        FileRead::Missing => (Map::new(), None),
+        FileRead::Values(stored) => (stored, None),
+        FileRead::Problem(problem) => (Map::new(), Some(problem)),
+    };
+    (effective(&stored, specs), problem)
 }
 
 /// Write the values that fit the schema and return the effective values.
@@ -52,6 +76,13 @@ pub fn save(
         let _ = fs::remove_file(&temporary);
         return Err(error);
     }
+    if matches!(read_file(&path), FileRead::Problem(_)) {
+        let unreadable = plugin_dir.join(SETTINGS_UNREADABLE_FILE_NAME);
+        if let Err(error) = fs::rename(&path, &unreadable) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+    }
     if let Err(error) = fs::rename(&temporary, &path) {
         let _ = fs::remove_file(&temporary);
         return Err(error);
@@ -73,23 +104,27 @@ fn effective(stored: &Map<String, Value>, specs: &[SettingSpec]) -> Map<String, 
     values
 }
 
-fn read_file(path: &Path) -> Map<String, Value> {
-    let Ok(file) = File::open(path) else {
-        return Map::new();
+fn read_file(path: &Path) -> FileRead {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return FileRead::Missing,
+        Err(_) => return FileRead::Problem(SettingsProblem::Io),
     };
     let mut bytes = Vec::new();
     if file
         .take(MAX_SETTINGS_BYTES + 1)
         .read_to_end(&mut bytes)
         .is_err()
-        || bytes.len() as u64 > MAX_SETTINGS_BYTES
     {
-        return Map::new();
+        return FileRead::Problem(SettingsProblem::Io);
+    }
+    if bytes.len() as u64 > MAX_SETTINGS_BYTES {
+        return FileRead::Problem(SettingsProblem::TooLarge);
     }
     // Text editors may save a hand-edited file with a UTF-8 BOM.
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     match serde_json::from_slice(bytes) {
-        Ok(Value::Object(values)) => values,
-        _ => Map::new(),
+        Ok(Value::Object(values)) => FileRead::Values(values),
+        _ => FileRead::Problem(SettingsProblem::Invalid),
     }
 }

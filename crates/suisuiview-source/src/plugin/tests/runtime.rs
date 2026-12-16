@@ -25,6 +25,21 @@ fn manifest(id: &str, version: &str, sources: Value) -> Value {
     })
 }
 
+fn settings_plugin(root: &Path) -> std::path::PathBuf {
+    let mut plugin = manifest(
+        "synth",
+        "1.0.0",
+        json!([{ "id": "file", "extensions": ["synthbook"] }]),
+    );
+    plugin["contributes"]["settings"] = json!([
+        { "key": "variant", "type": "enum", "title": "Variant",
+          "options": [{ "value": "a", "title": "A" }, { "value": "b", "title": "B" }],
+          "default": "a" }
+    ]);
+    install(root, plugin);
+    root.join("synth")
+}
+
 fn fixture(name: &str) -> (std::path::PathBuf, PluginRegistry) {
     let root = temp_test_dir(name);
     install(
@@ -172,6 +187,133 @@ fn stored_settings_are_checked_against_the_schema() {
     assert!(!plugin.dir.join("settings.json.tmp").exists());
     let rescanned = PluginRegistry::scan(&root);
     assert_eq!(rescanned.get("synth").unwrap().settings, effective);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn settings_problems_are_reported_and_a_missing_file_is_not() {
+    use crate::plugin::settings::SettingsProblem;
+
+    let root = temp_test_dir("runtime-settings-problems");
+    let dir = settings_plugin(&root);
+    let settings_path = dir.join(settings::SETTINGS_FILE_NAME);
+
+    let registry = PluginRegistry::scan(&root);
+    let plugin = registry.get("synth").unwrap();
+    assert!(plugin.settings_problem.is_none());
+    assert_eq!(
+        Value::Object(plugin.settings.clone()),
+        json!({ "variant": "a" })
+    );
+
+    fs::write(&settings_path, vec![b' '; 256 * 1024 + 1]).unwrap();
+    let registry = PluginRegistry::scan(&root);
+    assert_eq!(
+        registry.get("synth").unwrap().settings_problem,
+        Some(SettingsProblem::TooLarge)
+    );
+
+    fs::write(&settings_path, b"{ not json").unwrap();
+    let registry = PluginRegistry::scan(&root);
+    let plugin = registry.get("synth").unwrap();
+    assert_eq!(plugin.settings_problem, Some(SettingsProblem::Invalid));
+    assert_eq!(
+        Value::Object(plugin.settings.clone()),
+        json!({ "variant": "a" })
+    );
+
+    fs::write(&settings_path, b"[]").unwrap();
+    let registry = PluginRegistry::scan(&root);
+    assert_eq!(
+        registry.get("synth").unwrap().settings_problem,
+        Some(SettingsProblem::Invalid)
+    );
+
+    fs::remove_file(&settings_path).unwrap();
+    fs::create_dir(&settings_path).unwrap();
+    let registry = PluginRegistry::scan(&root);
+    assert_eq!(
+        registry.get("synth").unwrap().settings_problem,
+        Some(SettingsProblem::Io)
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn saving_over_an_invalid_settings_file_keeps_it_as_unreadable() {
+    use crate::plugin::settings::SettingsProblem;
+
+    let root = temp_test_dir("runtime-settings-save-invalid");
+    let dir = settings_plugin(&root);
+    let original = b"{ this is not valid settings".to_vec();
+    fs::write(dir.join(settings::SETTINGS_FILE_NAME), &original).unwrap();
+    let registry = PluginRegistry::scan(&root);
+    let plugin = registry.get("synth").unwrap();
+    assert_eq!(plugin.settings_problem, Some(SettingsProblem::Invalid));
+
+    let values = json!({ "variant": "b" }).as_object().unwrap().clone();
+    let effective = settings::save(&dir, &plugin.manifest.contributes.settings, &values).unwrap();
+    assert_eq!(Value::Object(effective), json!({ "variant": "b" }));
+    assert_eq!(
+        fs::read(dir.join(settings::SETTINGS_UNREADABLE_FILE_NAME)).unwrap(),
+        original
+    );
+    let stored: Value =
+        serde_json::from_slice(&fs::read(dir.join(settings::SETTINGS_FILE_NAME)).unwrap()).unwrap();
+    assert_eq!(stored, json!({ "variant": "b" }));
+
+    let rescanned = PluginRegistry::scan(&root);
+    let plugin = rescanned.get("synth").unwrap();
+    assert!(plugin.settings_problem.is_none());
+    assert_eq!(
+        Value::Object(plugin.settings.clone()),
+        json!({ "variant": "b" })
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn saving_over_a_valid_settings_file_creates_no_unreadable_copy() {
+    let root = temp_test_dir("runtime-settings-save-valid");
+    let dir = settings_plugin(&root);
+    fs::write(
+        dir.join(settings::SETTINGS_FILE_NAME),
+        json!({ "variant": "a" }).to_string(),
+    )
+    .unwrap();
+    let registry = PluginRegistry::scan(&root);
+    let plugin = registry.get("synth").unwrap();
+    assert!(plugin.settings_problem.is_none());
+
+    let values = json!({ "variant": "b" }).as_object().unwrap().clone();
+    settings::save(&dir, &plugin.manifest.contributes.settings, &values).unwrap();
+    assert!(!dir.join(settings::SETTINGS_UNREADABLE_FILE_NAME).exists());
+    let stored: Value =
+        serde_json::from_slice(&fs::read(dir.join(settings::SETTINGS_FILE_NAME)).unwrap()).unwrap();
+    assert_eq!(stored, json!({ "variant": "b" }));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn saving_over_an_invalid_settings_file_replaces_an_older_unreadable_copy() {
+    let root = temp_test_dir("runtime-settings-save-replace-unreadable");
+    let dir = settings_plugin(&root);
+    let older = b"{\"variant\":\"a\"}".to_vec();
+    let current = b"not json".to_vec();
+    fs::write(dir.join(settings::SETTINGS_UNREADABLE_FILE_NAME), &older).unwrap();
+    fs::write(dir.join(settings::SETTINGS_FILE_NAME), &current).unwrap();
+    let registry = PluginRegistry::scan(&root);
+    let plugin = registry.get("synth").unwrap();
+
+    let values = json!({ "variant": "b" }).as_object().unwrap().clone();
+    settings::save(&dir, &plugin.manifest.contributes.settings, &values).unwrap();
+    let preserved = fs::read(dir.join(settings::SETTINGS_UNREADABLE_FILE_NAME)).unwrap();
+    assert_eq!(preserved, current);
+    assert_ne!(preserved, older);
+    let stored: Value =
+        serde_json::from_slice(&fs::read(dir.join(settings::SETTINGS_FILE_NAME)).unwrap()).unwrap();
+    assert_eq!(stored, json!({ "variant": "b" }));
     let _ = fs::remove_dir_all(&root);
 }
 

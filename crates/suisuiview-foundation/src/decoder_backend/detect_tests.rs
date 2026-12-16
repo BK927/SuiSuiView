@@ -75,3 +75,69 @@ fn heif_and_jpeg_xr_are_recognized_and_avif_stays_avif() {
         Some(DecoderFormat::JpegXr)
     );
 }
+
+#[test]
+fn svg_root_after_a_long_comment_is_detected() {
+    let mut svg = b"<!-- ".to_vec();
+    svg.resize(svg.len() + 6 * 1024, b'x');
+    svg.extend_from_slice(b" -->\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+    assert_eq!(detect_format(&svg), Some(DecoderFormat::Svg));
+}
+
+#[test]
+fn svg_root_after_a_doctype_with_an_internal_subset_is_detected() {
+    let svg = br#"<?xml version="1.0"?>
+<!DOCTYPE svg [
+  <!ENTITY greater ">">
+  <!ELEMENT svg ANY>
+  <!-- ]> inside a comment -->
+]>
+<svg xmlns="http://www.w3.org/2000/svg"/>"#;
+    assert_eq!(detect_format(svg), Some(DecoderFormat::Svg));
+}
+
+#[test]
+fn svg_root_after_an_xml_declaration_and_processing_instruction_is_detected() {
+    let svg = b"\xEF\xBB\xBF \r\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<?xml-stylesheet type=\"text/css\" href=\"style.css\"?>\n<svg/>";
+    assert_eq!(detect_format(svg), Some(DecoderFormat::Svg));
+}
+
+#[test]
+fn svg_root_with_a_prefix_is_detected() {
+    assert_eq!(
+        detect_format(b"<svg:svg xmlns:svg=\"http://www.w3.org/2000/svg\"/>"),
+        Some(DecoderFormat::Svg)
+    );
+}
+
+#[test]
+fn svgz_root_after_a_long_prolog_is_detected() {
+    use std::io::Write;
+
+    let mut svg = b"<!-- ".to_vec();
+    svg.resize(svg.len() + 6 * 1024, b'x');
+    svg.extend_from_slice(b" -->\n<svg/>");
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&svg).unwrap();
+    let gzip = encoder.finish().unwrap();
+    assert_eq!(detect_format(&gzip), Some(DecoderFormat::Svg));
+}
+
+#[test]
+fn svg_like_text_is_not_detected_as_svg() {
+    let html = b"<!DOCTYPE html>\n<html><body><svg><circle/></svg></body></html>";
+    assert_eq!(detect_format(html), None);
+    assert_eq!(detect_format(b"<!-- <svg> --><html/>"), None);
+    assert_eq!(
+        detect_format(b"This text mentions <svg> on its first line.\n"),
+        None
+    );
+}
+
+#[test]
+fn a_prolog_that_reaches_the_probe_bound_is_not_svg() {
+    let mut svg = b"<!--".to_vec();
+    svg.resize(1024 * 1024, b'x');
+    svg.extend_from_slice(b"--><svg/>");
+    assert_eq!(detect_format(&svg), None);
+}

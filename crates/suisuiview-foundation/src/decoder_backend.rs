@@ -861,9 +861,9 @@ fn is_camera_raw_signature(bytes: &[u8]) -> bool {
     make && sub_ifds
 }
 
-/// Prolog, comments and a DOCTYPE can come before `<svg`; SVGZ is probed
-/// through a bounded inflate of its start.
-const SVG_PROBE_BYTES: usize = 4096;
+/// Prolog, comments and a DOCTYPE can come before the root `<svg>` element;
+/// SVGZ is probed through a bounded inflate of its start.
+const SVG_PROBE_BYTES: usize = 1024 * 1024;
 
 fn is_svg_signature(bytes: &[u8]) -> bool {
     if bytes.starts_with(&[0x1F, 0x8B]) {
@@ -884,7 +884,109 @@ fn is_svg_text(bytes: &[u8]) -> bool {
         Ok(text) => text,
         Err(error) => std::str::from_utf8(&probe[..error.valid_up_to()]).unwrap_or_default(),
     };
-    text.contains("<svg")
+    is_svg_prolog_and_root(text)
+}
+
+fn is_svg_prolog_and_root(text: &str) -> bool {
+    let mut rest = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    loop {
+        rest = rest.trim_start_matches(char::is_whitespace);
+        if let Some(after) = rest.strip_prefix("<?") {
+            let Some(end) = after.find("?>") else {
+                return false;
+            };
+            rest = &after[end + 2..];
+        } else if let Some(after) = rest.strip_prefix("<!--") {
+            let Some(end) = after.find("-->") else {
+                return false;
+            };
+            rest = &after[end + 3..];
+        } else if let Some(after) = rest.strip_prefix("<!DOCTYPE") {
+            if !after.chars().next().is_some_and(char::is_whitespace) {
+                return false;
+            }
+            let Some(end) = doctype_end(after) else {
+                return false;
+            };
+            rest = &after[end..];
+        } else {
+            break;
+        }
+    }
+    is_svg_root(rest)
+}
+
+fn doctype_end(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    let mut subset_depth = 0usize;
+    let mut quote = None;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(active_quote) = quote {
+            if byte == active_quote {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        if matches!(byte, b'"' | b'\'') {
+            quote = Some(byte);
+            index += 1;
+            continue;
+        }
+        if bytes[index..].starts_with(b"<!--") {
+            let end = text[index + 4..].find("-->")?;
+            index += 4 + end + 3;
+            continue;
+        }
+        if bytes[index..].starts_with(b"<?") {
+            let end = text[index + 2..].find("?>")?;
+            index += 2 + end + 2;
+            continue;
+        }
+        match byte {
+            b'[' => subset_depth += 1,
+            b']' if subset_depth > 0 => subset_depth -= 1,
+            b'>' if subset_depth == 0 => return Some(index + 1),
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+fn is_svg_root(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix('<') else {
+        return false;
+    };
+    let Some(name_end) = rest.find(|ch: char| ch.is_whitespace() || matches!(ch, '>' | '/')) else {
+        return false;
+    };
+    let name = &rest[..name_end];
+    if name == "svg" {
+        return true;
+    }
+    let Some((prefix, local)) = name.split_once(':') else {
+        return false;
+    };
+    local == "svg" && is_xml_name(prefix)
+}
+
+fn is_xml_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    is_xml_name_start(first) && chars.all(is_xml_name_char)
+}
+
+fn is_xml_name_start(ch: char) -> bool {
+    ch == '_' || ch.is_alphabetic()
+}
+
+fn is_xml_name_char(ch: char) -> bool {
+    is_xml_name_start(ch) || ch.is_alphanumeric() || matches!(ch, '-' | '.' | '\u{B7}')
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ use crate::core::plugin::manifest::{FilesystemAccess, ManifestError, PluginManif
 use crate::core::plugin::protocol::method;
 use crate::core::plugin::registry::{default_plugins_dir, InstalledPlugin, ProblemReason};
 use crate::core::plugin::runtime::{self, PluginRuntime};
+use crate::core::plugin::settings::SettingsProblem;
 use crate::core::state::AppSettings;
 use egui::RichText;
 use serde_json::{Map, Value};
@@ -160,6 +161,9 @@ fn show_plugin(
                     format_ignored_extensions(&manifest.ignored_extensions),
                 )],
             )));
+        }
+        if let Some(problem) = plugin.settings_problem {
+            ui.label(muted(settings_problem_text(problem, i18n)));
         }
         ui.label(muted(permissions_text(manifest, i18n)));
         if manifest.content_warning {
@@ -551,6 +555,18 @@ fn status_text(status: PluginStatus, i18n: I18n) -> Option<String> {
     Some(i18n.text(key))
 }
 
+fn settings_problem_text(problem: SettingsProblem, i18n: I18n) -> String {
+    let reason_key = match problem {
+        SettingsProblem::TooLarge => "settings.plugins.settings_unreadable.too_large",
+        SettingsProblem::Io => "settings.plugins.settings_unreadable.io",
+        SettingsProblem::Invalid => "settings.plugins.settings_unreadable.invalid",
+    };
+    i18n.with_vars(
+        "settings.plugins.settings_unreadable",
+        &[("reason", i18n.text(reason_key))],
+    )
+}
+
 fn problem_text(reason: &ProblemReason, i18n: I18n) -> String {
     match reason {
         ProblemReason::Unreadable(detail) => i18n.with_vars(
@@ -634,6 +650,7 @@ mod tests {
             dir: std::env::temp_dir(),
             manifest,
             settings,
+            settings_problem: None,
             program: std::env::temp_dir().join("demo.exe"),
         };
         let ctx = egui::Context::default();

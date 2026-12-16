@@ -8,6 +8,7 @@
 use super::manifest::{
     ManifestError, PluginManifest, SourceContribution, MANIFEST_FILE_NAME, MAX_MANIFEST_BYTES,
 };
+use super::settings::SettingsProblem;
 use super::transport::{exe_substitute, CommandLauncher};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -33,6 +34,8 @@ pub struct InstalledPlugin {
     /// Effective setting values read with the manifest (`settings.rs`), so
     /// starting a plugin reads no file.
     pub settings: serde_json::Map<String, serde_json::Value>,
+    /// Why a present `settings.json` could not be used, if it was unreadable.
+    pub settings_problem: Option<SettingsProblem>,
     /// The executable the scan checked lies inside `dir`, links resolved,
     /// and the one launched: the command, or `<command>.exe` where Windows
     /// would start that instead.
@@ -227,11 +230,12 @@ fn load_plugin(dir_name: &str, dir: &Path) -> Result<InstalledPlugin, ProblemRea
     // What a launch of the command starts.
     let launched = exe_substitute(&command_path).unwrap_or(command_path);
     let program = program_inside_dir(fs::canonicalize(dir), fs::canonicalize(&launched))?;
-    let settings = super::settings::load(dir, &manifest.contributes.settings);
+    let (settings, settings_problem) = super::settings::load(dir, &manifest.contributes.settings);
     Ok(InstalledPlugin {
         dir: dir.to_path_buf(),
         manifest,
         settings,
+        settings_problem,
         program,
     })
 }
