@@ -102,9 +102,10 @@ linker or C++ tools cannot be found, use the **Developer PowerShell for Visual
 Studio** installed with the build tools. The executable is created at
 `target/release/suisuiview.exe` and can be opened directly after the build.
 
-The default build includes still WebP decoding. Optional AVIF and
-PDF-compatible Illustrator previews need additional dependencies and are not
-enabled by this command. Use a release build when evaluating responsiveness.
+The default build includes WebP decoding and opens AVIF through Windows
+codecs. The bundled AVIF decoder (`native-avif`) and PDF-compatible
+Illustrator previews need additional dependencies and are not enabled by this
+command. Use a release build when evaluating responsiveness.
 
 ### Windows release candidates
 
@@ -246,15 +247,15 @@ stops it; while it runs, `Esc` stops the slideshow instead of quitting.
 
 | Tier | Formats |
 | --- | --- |
-| Built in | Folders, single images, `.zip`, `.cbz`, `.7z`, `.cb7`, `.rar`, `.cbr`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.png`, `.apng`, `.webp`, `.bmp`, `.dib`, `.gif`, `.tif`, `.tiff`, `.tga`, `.pnm`, `.pbm`, `.pgm`, `.ppm`, `.ico`, `.qoi`, `.psd` |
+| Built in | Folders, single images, `.zip`, `.cbz`, `.7z`, `.cb7`, `.rar`, `.cbr`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.png`, `.apng`, `.webp`, `.bmp`, `.dib`, `.gif`, `.tif`, `.tiff`, `.tga`, `.pnm`, `.pbm`, `.pgm`, `.ppm`, `.ico`, `.qoi`, `.psd`, `.clip` (Clip Studio Paint preview) |
 | Experimental decoders included | `.dds`, `.exr`, `.hdr`, `.rgbe`, `.jxl`, `.svg`, `.svgz`; compatibility varies and HDR display output is not supported |
-| Optional builds only | `.avif` with `native-avif`; PDF-compatible `.ai` first-page preview with `native-ai` and an app-local PDFium library |
-| Through Windows codecs | `.heic`, `.heif`, `.hif` (needs "HEIF Image Extensions" and "HEVC Video Extensions" from the Microsoft Store), `.jxr`, `.wdp`, `.hdp` (JPEG XR, part of Windows), camera RAW `.dng`, `.cr2`, `.cr3`, `.crw`, `.nef`, `.nrw`, `.orf`, `.rw2`, `.pef`, `.sr2`, `.arw`, `.raf`, `.raw` (needs "Raw Image Extension" from the Microsoft Store) |
-| Not currently supported | `.pdf`, `.clip`, `.bpg` |
+| Optional builds only | PDF-compatible `.ai` first-page preview with `native-ai` and an app-local PDFium library |
+| Through Windows codecs | `.heic`, `.heif`, `.hif` (needs "HEIF Image Extensions" and "HEVC Video Extensions" from the Microsoft Store), `.avif` (needs "AV1 Video Extension"; `native-avif` builds decode it themselves), `.jxr`, `.wdp`, `.hdp` (JPEG XR, part of Windows), camera RAW `.dng`, `.cr2`, `.cr3`, `.crw`, `.nef`, `.nrw`, `.orf`, `.rw2`, `.pef`, `.sr2`, `.arw`, `.raf`, `.raw` (needs "Raw Image Extension" from the Microsoft Store) |
+| Not currently supported | `.pdf`, `.bpg` |
 
 Formats outside the built-in tiers can be opened through a plugin (see
-Plugins below), and so can the Windows-codec formats on a PC without their
-codec.
+Plugins below), and so can HEIC/HEIF, JPEG XR and camera RAW on a PC without
+their codec. AVIF cannot be taken over by a plugin.
 
 RAR and CBR books (RAR 1.5-4.x and RAR 5) are read by
 `suisuiview-archive-worker.exe`, a separate program beside `suisuiview.exe`
@@ -271,6 +272,8 @@ large dictionaries); each reports why. A `.cbz` holding RAR or 7z data and a
 feature do not open RAR/CBR.
 
 PSD shows a flattened composite preview, not layers or Photoshop effects.
+Clip Studio Paint `.clip` files show the flattened preview stored inside the
+file, not layers or vector data.
 7Z/CB7 archives are read-only; password-protected archives and entries are
 not supported (an archive whose file names are readable still opens, and only
 its encrypted pages fail). Solid archives decode front to back, so jumping far
@@ -279,14 +282,19 @@ of an animation; HDR JPEG XL is tone-mapped to SDR. SVG is drawn at the
 display size without scripts, animation or external files or links (embedded
 images still show); text uses fonts installed on Windows, and documents too
 heavy to render quickly or safely show a page error instead.
-HEIC/HEIF, JPEG XR and camera RAW are decoded by the codecs installed in
-Windows (Windows Imaging Component); SuiSuiView bundles none and does not open
-the Microsoft Store itself. A page whose codec is missing says which Store
-extension to install. These pages decode at full size before scaling, so large
+HEIC/HEIF, AVIF, JPEG XR and camera RAW are decoded by the codecs installed in
+Windows (Windows Imaging Component); SuiSuiView bundles none. A page whose
+codec is missing names the Store extension, offers a button that opens its
+Store page, and can retry after you install it. Without the Raw Image
+Extension, camera RAW files still show the JPEG preview stored in the file
+when one is found. These pages decode at full size before scaling, so large
 RAW files take longer than JPEGs; HDR JPEG XR and HEIC are clipped to SDR.
 Optional `.ai` support does not add general PDF reading. Some unsupported file
-extensions are recognized to explain why they cannot be opened. Animated APNG, GIF,
-and WebP files open as still previews; animation playback is not supported.
+extensions are recognized to explain why they cannot be opened. Animated GIF, APNG
+and WebP files play on the page, and playback pauses while the window is in
+the background. Long animations currently play at a reduced size, and ones
+with more than 600 frames show their first frame; full-size playback of any
+length is planned.
 
 ## Decoder Settings
 
@@ -294,9 +302,10 @@ Auto Fast selects the app's validated fast paths and falls back when needed.
 Compatibility mode keeps the conservative baseline, and Custom mode lets you
 override individual formats from Settings.
 
-Still WebP support, including the native `libwebp` backend, is enabled by
-default. AVIF and PDF-compatible `.ai` preview backends are optional and off by
-default. 7Z/CB7 (sevenz-rust2), JPEG XL (jxl-oxide) and SVG (resvg) are pure
+WebP support, including the native `libwebp` backend, is enabled by default.
+AVIF opens through Windows codecs by default; the bundled AVIF decoder
+(`native-avif`) and the PDF-compatible `.ai` preview backend are optional and
+off by default. 7Z/CB7 (sevenz-rust2), JPEG XL (jxl-oxide) and SVG (resvg) are pure
 Rust, on by default, and can be left out of a build through the `format-7z`,
 `format-jxl` and `format-svg` Cargo features. JPEG XL follows the EXIF
 orientation and embedded ICC settings; SVG ignores both. The `format-wic`
@@ -606,7 +615,7 @@ the job runs.
   cached in the book record).
 - [x] JPEG XL and SVG support.
 - [x] HEIC/HEIF, JPEG XR and camera RAW through Windows codecs.
-- [ ] Clip Studio Paint (`.clip`) flattened preview, reusing the same
+- [x] Clip Studio Paint (`.clip`) flattened preview, reusing the same
   embedded-preview path as PSD.
 - [x] Show AI generation metadata in the current-page info panel when present:
   Stable Diffusion web UI `parameters` (PNG, or EXIF UserComment in JPEG/WebP),
