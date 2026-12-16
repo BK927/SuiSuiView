@@ -38,12 +38,34 @@ impl SuiSuiViewApp {
             effects: self.display_effects(),
             sampling,
         };
+        let max_side = ctx.input(|input| input.max_texture_side);
+        let downscale_filter = self.settings.expert_downscale.cpu.filter();
 
+        let page_size = self
+            .session
+            .decoded_pages
+            .peek(&best_key)
+            .map(|page| page.image_size());
         let is_animated = self
             .session
             .decoded_pages
             .peek(&best_key)
             .is_some_and(|page| page.is_animated);
+        if let Some(page_size) = page_size {
+            let expected_texture_size = fitted_texture_size(
+                page_size,
+                max_side,
+                texture_key.effects.transform.rotation_quadrants,
+            );
+            let stale = self
+                .session
+                .textures
+                .peek(&texture_key)
+                .is_some_and(|entry| entry.texture.size() != expected_texture_size);
+            if stale {
+                let _ = self.session.textures.pop(&texture_key);
+            }
+        }
         if is_animated {
             let page = self
                 .session
@@ -134,9 +156,13 @@ impl SuiSuiViewApp {
                 page.original_height as f32,
                 texture_key.effects.transform,
             );
-            if let Err(message) =
-                self.request_cpu_adjustment(texture_key, page.pixels.clone(), page.image_size())
-            {
+            if let Err(message) = self.request_cpu_adjustment(
+                texture_key,
+                page.pixels.clone(),
+                page.image_size(),
+                max_side,
+                downscale_filter,
+            ) {
                 return PageVisual::Failed {
                     size: Some(size),
                     message,
@@ -145,14 +171,20 @@ impl SuiSuiViewApp {
             }
             // A control drag keeps this page's last complete rendering visible.
             // Never borrow another page, decode target, orientation or sampling mode.
+            let expected_texture_size = fitted_texture_size(
+                page.image_size(),
+                max_side,
+                texture_key.effects.transform.rotation_quadrants,
+            );
             let previous = self
                 .session
                 .textures
                 .iter()
-                .find(|(key, _)| {
+                .find(|(key, entry)| {
                     key.page == texture_key.page
                         && key.effects.transform == texture_key.effects.transform
                         && key.sampling == texture_key.sampling
+                        && entry.texture.size() == expected_texture_size
                 })
                 .map(|(_, entry)| entry.texture.clone());
             if let Some(texture) = previous {
@@ -164,12 +196,11 @@ impl SuiSuiViewApp {
             }
             return PageVisual::Loading { size: Some(size) };
         }
-        let max_side = ctx.input(|input| input.max_texture_side);
         let image = Arc::new(crate::core::worker::color_image_within_texture_limit(
             &page.pixels,
             page.image_size(),
             max_side,
-            self.settings.expert_downscale.cpu.filter(),
+            downscale_filter,
         ));
 
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -275,6 +306,19 @@ impl SuiSuiViewApp {
             ),
             render_info: None,
         })
+    }
+}
+
+fn fitted_texture_size(
+    page_size: [usize; 2],
+    max_side: usize,
+    rotation_quadrants: u8,
+) -> [usize; 2] {
+    let fitted = crate::core::worker::fit_size_within_limit(page_size, max_side);
+    if rotation_quadrants % 2 == 1 {
+        [fitted[1], fitted[0]]
+    } else {
+        fitted
     }
 }
 

@@ -467,13 +467,11 @@ fn unreadable_jpeg_headers_match_decoder() {
     let mut truncated_app2 = jpeg[..AFTER_SOI].to_vec();
     truncated_app2.extend_from_slice(&icc_segment(1, 1, &[0x5A; 600])[..100]);
 
+    // No "over the dimension limit" case: a JPEG SOF stores 16-bit sizes, so it
+    // cannot exceed MAX_DECODE_DIMENSION (100,000) any more.
     for (case, bytes) in [
         ("lossless SOF3", patched(sof + 1, &[0xC3])),
         ("arithmetic SOF9", patched(sof + 1, &[0xC9])),
-        (
-            "over the dimension limit",
-            patched(sof + 5, &[0x61, 0xA8, 0x61, 0xA8]),
-        ),
         ("ends before SOS", with_metadata(&jpeg[..sos])),
         ("APP2 shorter than its length field", truncated_app2),
         (

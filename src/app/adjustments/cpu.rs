@@ -1,6 +1,7 @@
 use crate::app::{PageCacheKey, SuiSuiViewApp, TextureCacheKey, TextureEntry};
 use crate::core::effects::{apply_effects_to_owned_image, ImageFilter, ViewEffects};
-use crate::core::worker::PagePixels;
+use crate::core::state::CpuScaleFilter;
+use crate::core::worker::{color_image_within_texture_limit, fit_size_within_limit, PagePixels};
 use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,14 +15,38 @@ struct Input {
     key: TextureCacheKey,
     pixels: PagePixels,
     size: [usize; 2],
+    max_texture_side: usize,
+    downscale_filter: CpuScaleFilter,
 }
 
 impl Input {
+    fn fitted_size(&self) -> Option<[usize; 2]> {
+        let within_limit = self.max_texture_side == 0
+            || (self.size[0] <= self.max_texture_side && self.size[1] <= self.max_texture_side);
+        if within_limit {
+            return Some(self.size);
+        }
+        let long_edge = self.size[0].max(self.size[1]).max(1) as u64;
+        let limit = self.max_texture_side as u64;
+        let half = long_edge / 2;
+        let fits_u64 = |side: usize| {
+            (side as u64)
+                .checked_mul(limit)
+                .and_then(|scaled| scaled.checked_add(half))
+                .is_some()
+        };
+        if !fits_u64(self.size[0]) || !fits_u64(self.size[1]) {
+            return None;
+        }
+        Some(fit_size_within_limit(self.size, self.max_texture_side))
+    }
+
     fn reservation_bytes(&self) -> Option<usize> {
-        let rgba = self.size[0].checked_mul(self.size[1])?.checked_mul(4)?;
+        let fitted = self.fitted_size()?;
+        let rgba = fitted[0].checked_mul(fitted[1])?.checked_mul(4)?;
         let transform = self.key.effects.transform;
-        // The worker expands to one RGBA buffer and needs one more full buffer
-        // only for a non-identity transform or a filter pass.
+        // The worker expands the fitted image to one RGBA buffer and needs one
+        // more full buffer only for a non-identity transform or a filter pass.
         let extra_buffer = self.key.effects.filter != ImageFilter::None
             || !transform.rotation_quadrants.is_multiple_of(4)
             || transform.flip_horizontal
@@ -48,6 +73,8 @@ impl Drop for Reservation {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Desired {
     key: TextureCacheKey,
+    max_texture_side: usize,
+    downscale_filter: CpuScaleFilter,
     generation: u64,
 }
 
@@ -89,6 +116,8 @@ impl Queue {
             self.wanted.get(&(job.input.book, job.input.key.page))
                 == Some(&Desired {
                     key: job.input.key,
+                    max_texture_side: job.input.max_texture_side,
+                    downscale_filter: job.input.downscale_filter,
                     generation: job.generation,
                 })
         });
@@ -147,11 +176,11 @@ impl CpuAdjustmentWorker {
             RequestError::Unavailable("CPU adjustment queue is unavailable".to_owned())
         })?;
         let id = (input.book, input.key.page);
-        if queue
-            .wanted
-            .get(&id)
-            .is_some_and(|wanted| wanted.key == input.key)
-        {
+        if queue.wanted.get(&id).is_some_and(|wanted| {
+            wanted.key == input.key
+                && wanted.max_texture_side == input.max_texture_side
+                && wanted.downscale_filter == input.downscale_filter
+        }) {
             return Ok(true);
         }
         queue.wanted.remove(&id);
@@ -164,6 +193,8 @@ impl CpuAdjustmentWorker {
                 old.input.book,
                 Desired {
                     key: old.input.key,
+                    max_texture_side: old.input.max_texture_side,
+                    downscale_filter: old.input.downscale_filter,
                     generation: old.generation,
                 },
             );
@@ -189,6 +220,8 @@ impl CpuAdjustmentWorker {
             id,
             Desired {
                 key: input.key,
+                max_texture_side: input.max_texture_side,
+                downscale_filter: input.downscale_filter,
                 generation,
             },
         );
@@ -233,6 +266,8 @@ fn run_worker(
             let Some(job) = job else { break };
             let desired = Desired {
                 key: job.input.key,
+                max_texture_side: job.input.max_texture_side,
+                downscale_filter: job.input.downscale_filter,
                 generation: job.generation,
             };
             if !queue
@@ -241,10 +276,13 @@ fn run_worker(
             {
                 continue;
             }
-            let image = apply_effects_to_owned_image(
-                job.input.pixels.to_color_image(job.input.size),
-                job.input.key.effects,
+            let image = color_image_within_texture_limit(
+                &job.input.pixels,
+                job.input.size,
+                job.input.max_texture_side,
+                job.input.downscale_filter,
             );
+            let image = apply_effects_to_owned_image(image, job.input.key.effects);
             let completed = Completed {
                 book: job.input.book,
                 desired,
@@ -298,6 +336,8 @@ impl SuiSuiViewApp {
         key: TextureCacheKey,
         pixels: PagePixels,
         size: [usize; 2],
+        max_texture_side: usize,
+        downscale_filter: CpuScaleFilter,
     ) -> Result<(), String> {
         if let Some(error) = &self.adjustments.cpu_error {
             return Err(error.clone());
@@ -307,6 +347,8 @@ impl SuiSuiViewApp {
             key,
             pixels,
             size,
+            max_texture_side,
+            downscale_filter,
         };
         let budget = self.texture_cache_budget_bytes();
         if input.reservation_bytes().is_none() {
@@ -359,6 +401,8 @@ impl SuiSuiViewApp {
             return;
         }
         let mut keys = Vec::new();
+        let max_texture_side = self.egui_ctx.input(|input| input.max_texture_side);
+        let downscale_filter = self.settings.expert_downscale.cpu.filter();
         let mut add_page = |index, target| {
             if let Some(page) = self
                 .page_key_at(index, target)
@@ -379,6 +423,8 @@ impl SuiSuiViewApp {
                             key,
                             pixels: decoded.pixels.clone(),
                             size: decoded.image_size(),
+                            max_texture_side,
+                            downscale_filter,
                         }
                         .reservation_bytes()
                         .is_some()

@@ -2,10 +2,10 @@
 //! budgets (those live in the app's `cache/budgets.rs`), and normal content is
 //! not supposed to reach them.
 
-/// Longest width or height any decoder accepts. This also rejects legitimate
-/// very tall single-image strips (for example 800×30,000 webtoon pages) and is
-/// meant to be replaced by tiled decoding; the value is unchanged for now.
-pub const MAX_DECODE_DIMENSION: u32 = 20_000;
+/// Longest width or height any decoder accepts. This rejects absurd dimensions
+/// only; pages larger than the GPU texture limit are shown downscaled to fit it
+/// until tiled display exists.
+pub const MAX_DECODE_DIMENSION: u32 = 100_000;
 
 /// Largest decoded RGBA buffer for one image.
 pub const MAX_DECODED_IMAGE_BYTES: usize = 256 * 1024 * 1024;

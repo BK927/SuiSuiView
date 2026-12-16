@@ -110,22 +110,21 @@ fn jpeg_xr_decodes_through_windows_codecs() {
 
 #[test]
 fn oversized_windows_codec_output_is_refused_before_copying() {
-    let (width, height) = (20_001, 1);
-    let jxr = encode(
-        GUID_ContainerFormatWmp,
-        width,
-        height,
-        &quadrants(width, height),
-        "w.jxr",
-    )
-    .expect("JPEG XR encoder");
-    match decode_wic(&jxr, SystemCodec::JpegXr) {
-        Err(WicError::Failed(message)) => assert!(message.contains("limit"), "{message}"),
-        Err(WicError::MissingCodec(_)) => panic!("JPEG XR codec missing"),
-        Ok(_) => panic!("decoded past the dimension limit"),
+    // No WIC encoder here writes a side over MAX_DECODE_DIMENSION (100,000), so
+    // the check decode_wic runs on the frame size, before converting or
+    // copying pixels, is tested directly.
+    let over_limit = suisuiview_foundation::limits::MAX_DECODE_DIMENSION + 1;
+    for (width, height) in [(over_limit, 1), (1, over_limit), (9_000, 9_000)] {
+        match super::check_frame_size(width, height) {
+            Err(WicError::Failed(message)) => assert!(
+                message.contains("limit") || message.contains("too large"),
+                "{width}x{height}: {message}"
+            ),
+            other => panic!("{width}x{height} was not refused: {:?}", other.is_ok()),
+        }
     }
+    assert!(super::check_frame_size(64, 48).is_ok());
 }
-
 #[test]
 fn unrecognized_bytes_name_the_codec_to_install() {
     for codec in [

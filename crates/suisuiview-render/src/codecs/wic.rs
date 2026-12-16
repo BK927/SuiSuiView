@@ -88,6 +88,12 @@ fn factory() -> windows::core::Result<IWICImagingFactory> {
 
 /// The first frame of `bytes` as straight-alpha RGBA, with its orientation
 /// and ICC profile, within the backend size limits.
+/// Refuses a frame over the decoder limits before any pixel is copied.
+fn check_frame_size(width: u32, height: u32) -> Result<(), WicError> {
+    ensure_backend_rgba_budget(width, height, "Windows codec output")?;
+    Ok(())
+}
+
 pub(crate) fn decode_wic(bytes: &[u8], codec: SystemCodec) -> Result<WicDecoded, WicError> {
     if codec == SystemCodec::Heif
         && suisuiview_foundation::formats::preview_missing_system_codec(SystemCodec::Hevc)
@@ -109,7 +115,7 @@ pub(crate) fn decode_wic(bytes: &[u8], codec: SystemCodec) -> Result<WicDecoded,
         let frame = decoder.GetFrame(0).map_err(map)?;
         let (mut width, mut height) = (0, 0);
         frame.GetSize(&mut width, &mut height).map_err(map)?;
-        ensure_backend_rgba_budget(width, height, "Windows codec output")?;
+        check_frame_size(width, height)?;
         let converter = factory.CreateFormatConverter().map_err(map)?;
         converter
             .Initialize(

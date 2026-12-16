@@ -19,6 +19,8 @@ fn input(page: u32) -> Input {
         },
         pixels: PagePixels::Rgba(vec![40, 80, 120, 255].into()),
         size: [1, 1],
+        max_texture_side: usize::MAX,
+        downscale_filter: CpuScaleFilter::default(),
     }
 }
 
@@ -42,11 +44,36 @@ fn completed(job: Job) -> Completed {
         book: job.input.book,
         desired: Desired {
             key: job.input.key,
+            max_texture_side: job.input.max_texture_side,
+            downscale_filter: job.input.downscale_filter,
             generation: job.generation,
         },
         image: job.input.pixels.to_color_image(job.input.size),
         _reservation: job.reservation,
     }
+}
+
+fn run_single(input: Input) -> Completed {
+    let (mut worker, wakes, tx) = mailbox();
+    assert!(worker.request(input, usize::MAX).unwrap());
+    drop(worker.wake);
+    run_worker(&worker.queue, &wakes, &tx, &egui::Context::default());
+    worker.completed.try_recv().unwrap()
+}
+
+fn patterned_pixels(width: usize, height: usize) -> PagePixels {
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        for x in 0..width {
+            rgba.extend_from_slice(&[
+                ((x * 7 + y * 3) % 256) as u8,
+                ((x * 11 + y * 5 + 19) % 256) as u8,
+                ((x * 13 + y * 17 + 37) % 256) as u8,
+                255,
+            ]);
+        }
+    }
+    PagePixels::Rgba(rgba.into())
 }
 
 #[test]
@@ -219,7 +246,96 @@ fn cpu_adjustment_reservation_matches_peak_buffers() {
 
     let mut overflowing = input(0);
     overflowing.size = [usize::MAX, usize::MAX];
+    overflowing.max_texture_side = 64;
     assert_eq!(overflowing.reservation_bytes(), None);
+}
+
+#[test]
+fn cpu_adjustment_fits_page_to_texture_limit_before_effects() {
+    let size = [32, 200];
+    let max_texture_side = 64;
+    let effects = ViewEffects {
+        gamma: true,
+        invert_colors: true,
+        ..Default::default()
+    };
+    let pixels = patterned_pixels(size[0], size[1]);
+    let expected = apply_effects_to_owned_image(
+        color_image_within_texture_limit(&pixels, size, max_texture_side, CpuScaleFilter::Hamming),
+        effects,
+    );
+    let mut request = input(0);
+    request.key.effects = effects;
+    request.pixels = pixels;
+    request.size = size;
+    request.max_texture_side = max_texture_side;
+    request.downscale_filter = CpuScaleFilter::Hamming;
+
+    let completed = run_single(request);
+    assert!(completed.image.size[0] <= max_texture_side);
+    assert!(completed.image.size[1] <= max_texture_side);
+    assert_eq!(completed.image.size, expected.size);
+    assert_eq!(completed.image.pixels, expected.pixels);
+}
+
+#[test]
+fn cpu_adjustment_within_texture_limit_matches_existing_output() {
+    let size = [32, 200];
+    let effects = ViewEffects {
+        gamma: true,
+        invert_colors: true,
+        ..Default::default()
+    };
+    let pixels = patterned_pixels(size[0], size[1]);
+    let expected = apply_effects_to_owned_image(pixels.to_color_image(size), effects);
+    let mut request = input(0);
+    request.key.effects = effects;
+    request.pixels = pixels;
+    request.size = size;
+    request.max_texture_side = 4096;
+    request.downscale_filter = CpuScaleFilter::Hamming;
+
+    let completed = run_single(request);
+    assert_eq!(completed.image.size, size);
+    assert_eq!(completed.image.pixels, expected.pixels);
+}
+
+#[test]
+fn cpu_adjustment_reservation_uses_texture_limit_fitted_size() {
+    let size = [32, 200];
+    let fitted = fit_size_within_limit(size, 64);
+    let source_bytes = size[0] * size[1] * 4;
+    let fitted_bytes = fitted[0] * fitted[1] * 4;
+    let mut request = input(0);
+    request.pixels = patterned_pixels(size[0], size[1]);
+    request.size = size;
+    request.max_texture_side = 64;
+    request.key.effects = ViewEffects {
+        gamma: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        request.reservation_bytes(),
+        Some(source_bytes + fitted_bytes)
+    );
+
+    request.key.effects.transform.rotation_quadrants = 1;
+    assert_eq!(
+        request.reservation_bytes(),
+        Some(source_bytes + fitted_bytes * 2)
+    );
+}
+
+#[test]
+fn cpu_adjustment_changed_texture_limit_replaces_pending_page() {
+    let (mut worker, _wakes, _tx) = mailbox();
+    worker.request(input(0), 1024).unwrap();
+    let mut changed = input(0);
+    changed.max_texture_side = 64;
+    worker.request(changed, 1024).unwrap();
+    let queue = worker.queue.lock().unwrap();
+    assert_eq!(queue.pending.len(), 1);
+    assert_eq!(queue.pending[0].input.max_texture_side, 64);
 }
 
 #[test]

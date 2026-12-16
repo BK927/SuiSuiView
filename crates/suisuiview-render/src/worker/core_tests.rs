@@ -491,6 +491,34 @@ fn display_dimensions_preserve_ratio_and_do_not_upscale() {
 }
 
 #[test]
+fn tall_webtoon_png_prepares_at_original_and_fit_width_targets() {
+    let bytes = encoded_uniform_png(800, 30_000);
+    let original = prepare_image_with_options(&bytes, 30_000, DecodeOptions::default()).unwrap();
+    assert_eq!(original.original_width, 800);
+    assert_eq!(original.original_height, 30_000);
+    assert_eq!(original.image_size(), [800, 30_000]);
+    assert_eq!(original.target_long_edge, 30_000);
+    drop(original);
+
+    let fitted = prepare_image_with_options(&bytes, 1024, DecodeOptions::default()).unwrap();
+    assert_eq!(fitted.original_width, 800);
+    assert_eq!(fitted.original_height, 30_000);
+    assert_eq!(fitted.image_size(), [27, 1024]);
+    assert_eq!(fitted.target_long_edge, 1024);
+}
+
+#[test]
+fn dimensions_over_decode_limit_are_refused() {
+    assert_eq!(
+        super::reject_oversized_original(800, 100_001),
+        Err(super::PageError::DimensionsExceedLimit {
+            width: 800,
+            height: 100_001,
+        })
+    );
+}
+
+#[test]
 fn navigation_target_clamp_keeps_display_path_capped() {
     assert_eq!(
         clamp_navigation_target_long_edge(MAX_TARGET_LONG_EDGE + 500),
@@ -958,6 +986,24 @@ fn encoded_screentone_png(width: u32, height: u32) -> Vec<u8> {
                 let offset = x as usize * 3;
                 row[offset..offset + 3].copy_from_slice(&[value, value, value]);
             }
+            stream.write_all(&row).expect("png row");
+        }
+        stream.finish().expect("png finish");
+    }
+    bytes
+}
+
+fn encoded_uniform_png(width: u32, height: u32) -> Vec<u8> {
+    let mut info = png::Info::with_size(width, height);
+    info.color_type = png::ColorType::Rgba;
+    info.bit_depth = png::BitDepth::Eight;
+    let mut bytes = Vec::new();
+    {
+        let encoder = png::Encoder::with_info(&mut bytes, info).expect("png encoder");
+        let mut writer = encoder.write_header().expect("png header");
+        let mut stream = writer.stream_writer().expect("png stream");
+        let row = vec![0x80u8; width as usize * 4];
+        for _ in 0..height {
             stream.write_all(&row).expect("png row");
         }
         stream.finish().expect("png finish");

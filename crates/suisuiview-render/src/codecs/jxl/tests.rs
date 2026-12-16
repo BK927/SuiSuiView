@@ -107,7 +107,10 @@ fn truncated_and_damaged_codestreams_fail_cleanly() {
 
 #[test]
 fn oversized_dimensions_fail_before_decoding() {
-    let error = decode_jxl(&header_only(20_001, 8), false).err().unwrap();
+    let over_limit = suisuiview_foundation::limits::MAX_DECODE_DIMENSION + 1;
+    let error = decode_jxl(&header_only(over_limit, 8), false)
+        .err()
+        .unwrap();
     assert!(error.contains("exceed backend limit"), "{error}");
     let error = decode_jxl(&header_only(10_000, 10_000), false)
         .err()
