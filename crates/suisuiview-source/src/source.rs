@@ -32,8 +32,7 @@ pub use sevenz::SevenZSource;
 pub use zip_name::readable_entry_name;
 
 pub type SharedSource = Arc<dyn BookSource>;
-/// Per-page byte cap for every source, including plugin attachments.
-pub const MAX_SOURCE_PAGE_BYTES: u64 = 256 * 1024 * 1024;
+pub use suisuiview_foundation::limits::MAX_SOURCE_PAGE_BYTES;
 const FOLDER_ID_SAMPLE_BYTES: usize = 4 * 1024;
 /// Maximum pages whose file bytes are sampled when computing a folder's content
 /// fingerprint. Every page still contributes its relative path and exact byte

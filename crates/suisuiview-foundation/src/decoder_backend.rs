@@ -1,3 +1,4 @@
+use crate::limits::{MAX_DECODED_IMAGE_BYTES, MAX_DECODE_DIMENSION};
 use gif::{ColorOutput as GifColorOutput, DecodeOptions as GifDecodeOptions};
 use image_webp::WebPDecoder;
 use png::{
@@ -19,9 +20,6 @@ mod psd;
 #[cfg(feature = "native-ai")]
 pub use pdfium_ai::decode_pdfium_ai;
 pub use psd::decode_zune_psd;
-
-const MAX_BACKEND_DIMENSION: usize = 20_000;
-const MAX_BACKEND_DECODED_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecoderFormat {
@@ -115,8 +113,8 @@ pub fn detect_format(bytes: &[u8]) -> Option<DecoderFormat> {
 
 pub fn decode_zune_jpeg(bytes: &[u8]) -> Result<DecodedRgba, String> {
     let options = DecoderOptions::new_fast()
-        .set_max_width(MAX_BACKEND_DIMENSION)
-        .set_max_height(MAX_BACKEND_DIMENSION)
+        .set_max_width(MAX_DECODE_DIMENSION as usize)
+        .set_max_height(MAX_DECODE_DIMENSION as usize)
         .jpeg_set_out_colorspace(ColorSpace::RGBA);
     let mut decoder = ZuneJpegDecoder::new_with_options(ZCursor::new(bytes), options);
     decoder.decode_headers().map_err(|error| error.to_string())?;
@@ -131,7 +129,7 @@ pub fn decode_zune_jpeg(bytes: &[u8]) -> Result<DecodedRgba, String> {
 
 pub fn decode_png_crate(bytes: &[u8]) -> Result<DecodedRgba, String> {
     let limits = png::Limits {
-        bytes: MAX_BACKEND_DECODED_BYTES,
+        bytes: MAX_DECODED_IMAGE_BYTES,
     };
     let mut decoder = PngDecoder::new_with_limits(Cursor::new(bytes), limits);
     decoder.set_transformations(PngTransformations::normalize_to_color8());
@@ -157,8 +155,8 @@ pub fn decode_png_crate(bytes: &[u8]) -> Result<DecodedRgba, String> {
 
 pub fn decode_zune_png(bytes: &[u8]) -> Result<DecodedRgba, String> {
     let options = DecoderOptions::new_fast()
-        .set_max_width(MAX_BACKEND_DIMENSION)
-        .set_max_height(MAX_BACKEND_DIMENSION)
+        .set_max_width(MAX_DECODE_DIMENSION as usize)
+        .set_max_height(MAX_DECODE_DIMENSION as usize)
         .png_set_strip_to_8bit(true)
         .png_set_add_alpha_channel(true);
     let mut decoder = ZunePngDecoder::new_with_options(ZCursor::new(bytes), options);
@@ -702,7 +700,7 @@ pub fn checked_pixel_count(width: u32, height: u32) -> Result<usize, String> {
     let width = usize::try_from(width).map_err(|_| "width exceeds platform limits".to_owned())?;
     let height =
         usize::try_from(height).map_err(|_| "height exceeds platform limits".to_owned())?;
-    if width > MAX_BACKEND_DIMENSION || height > MAX_BACKEND_DIMENSION {
+    if width > MAX_DECODE_DIMENSION as usize || height > MAX_DECODE_DIMENSION as usize {
         return Err(format!(
             "image dimensions exceed backend limit: {width}x{height}"
         ));
@@ -724,7 +722,7 @@ pub fn ensure_backend_rgba_budget(width: u32, height: u32, label: &str) -> Resul
 }
 
 fn ensure_backend_buffer_budget(bytes: usize, label: &str) -> Result<(), String> {
-    if bytes > MAX_BACKEND_DECODED_BYTES {
+    if bytes > MAX_DECODED_IMAGE_BYTES {
         return Err(format!(
             "{label} is too large: {:.1} MB",
             bytes as f32 / (1024.0 * 1024.0)

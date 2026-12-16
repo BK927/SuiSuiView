@@ -81,8 +81,6 @@ use selection::prepare_unavailable_or_image_fallback;
 
 use run_loop::run_worker;
 
-const MAX_IMAGE_DIMENSION: u32 = 20_000;
-const MAX_DECODED_PAGE_BYTES: usize = 256 * 1024 * 1024;
 const JPEG_SCALED_MIN_RATIO: u32 = 2;
 const BMP_SAMPLED_MIN_RATIO: u32 = 2;
 const GIF_SAMPLED_MIN_RATIO: u32 = 2;

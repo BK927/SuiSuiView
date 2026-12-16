@@ -1,9 +1,9 @@
-use super::MAX_IMAGE_DIMENSION;
 use crossbeam_channel::Sender;
 use egui::{Color32, ColorImage};
 use std::fmt;
 use std::sync::{Arc, Weak};
 use suisuiview_foundation::formats::{SystemCodec, UnsupportedContent};
+use suisuiview_foundation::limits::MAX_DECODE_DIMENSION;
 use suisuiview_source::source::{PageId, SharedSource};
 use suisuiview_state::state::{CpuScaleFilter, DecoderPreferences, FastPrepareOverrides};
 
@@ -14,7 +14,7 @@ const WORKER_CACHE_BYTES: usize = 48 * 1024 * 1024;
 pub const DEFAULT_TARGET_LONG_EDGE: u32 = 2048;
 pub const MIN_TARGET_LONG_EDGE: u32 = 1024;
 pub const MAX_TARGET_LONG_EDGE: u32 = 4096;
-pub const MAX_ORIGINAL_TARGET_LONG_EDGE: u32 = MAX_IMAGE_DIMENSION;
+pub const MAX_ORIGINAL_TARGET_LONG_EDGE: u32 = MAX_DECODE_DIMENSION;
 pub const PREVIEW_TARGET_LONG_EDGE: u32 = MIN_TARGET_LONG_EDGE;
 pub const FULL_QUALITY_PREFETCH_FORWARD_PAGES: usize = 12;
 pub const FULL_QUALITY_PREFETCH_BACKWARD_PAGES: usize = 1;

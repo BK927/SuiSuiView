@@ -11,6 +11,7 @@ pub mod effects;
 pub mod formats;
 pub mod generation_info;
 pub mod i18n;
+pub mod limits;
 pub mod monitor_color;
 pub mod natural;
 #[cfg(any(feature = "format-pdf", feature = "native-ai"))]

@@ -1,7 +1,8 @@
 use super::{
     checked_pixel_count, dimensions_to_u32, ensure_backend_rgba_budget, expect_len,
-    rgba_from_colorspace, DecodedRgba, MAX_BACKEND_DECODED_BYTES, MAX_BACKEND_DIMENSION,
+    rgba_from_colorspace, DecodedRgba,
 };
+use crate::limits::{MAX_DECODED_IMAGE_BYTES, MAX_DECODE_DIMENSION};
 use zune_core::{
     bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions, result::DecodingResult,
 };
@@ -10,8 +11,8 @@ use zune_psd::PSDDecoder as ZunePsdDecoder;
 pub fn decode_zune_psd(bytes: &[u8]) -> Result<DecodedRgba, String> {
     validate_psd_decode_budget(parse_psd_header(bytes)?)?;
     let options = DecoderOptions::new_fast()
-        .set_max_width(MAX_BACKEND_DIMENSION)
-        .set_max_height(MAX_BACKEND_DIMENSION);
+        .set_max_width(MAX_DECODE_DIMENSION as usize)
+        .set_max_height(MAX_DECODE_DIMENSION as usize);
     let mut decoder = ZunePsdDecoder::new_with_options(ZCursor::new(bytes), options);
     let decoded = decoder.decode().map_err(|error| format!("{error:?}"))?;
     let (width, height) = dimensions_to_u32(decoder.dimensions())?;
@@ -137,7 +138,7 @@ fn validate_psd_decode_budget(header: PsdHeader) -> Result<(), String> {
         .checked_mul(usize::from(header.channels))
         .and_then(|samples| samples.checked_mul(bytes_per_sample))
         .ok_or_else(|| "PSD preview size overflows memory limits".to_owned())?;
-    if source_bytes > MAX_BACKEND_DECODED_BYTES {
+    if source_bytes > MAX_DECODED_IMAGE_BYTES {
         return Err(format!(
             "PSD preview is too large: {:.1} MB",
             source_bytes as f32 / (1024.0 * 1024.0)

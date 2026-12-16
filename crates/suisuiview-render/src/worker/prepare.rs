@@ -4,8 +4,7 @@ use super::scheduler::PageJob;
 use super::selection;
 use super::{
     DecodeBackend, DecodeOptions, DecodeStrategy, PageError, PageNotice, PagePixels, PreparedPage,
-    MAX_DECODED_PAGE_BYTES, MAX_IMAGE_DIMENSION, MAX_ORIGINAL_TARGET_LONG_EDGE,
-    MAX_TARGET_LONG_EDGE, MIN_TARGET_LONG_EDGE,
+    MAX_ORIGINAL_TARGET_LONG_EDGE, MAX_TARGET_LONG_EDGE, MIN_TARGET_LONG_EDGE,
 };
 use image::{ImageReader, Limits};
 use std::io::Cursor;
@@ -13,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use suisuiview_foundation::decoder_backend::{self, DecoderFormat};
 use suisuiview_foundation::formats::unsupported_content_for_bytes;
+use suisuiview_foundation::limits::{MAX_DECODED_IMAGE_BYTES, MAX_DECODE_DIMENSION};
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use suisuiview_foundation::{perf_trace, perf_trace::PerfField};
 
@@ -243,7 +243,7 @@ pub(in crate::worker) fn reject_oversized_original(
     reject_oversized_dimensions(width, height)?;
 
     let decoded_bytes = decoded_byte_size(width, height)?;
-    if decoded_bytes > MAX_DECODED_PAGE_BYTES {
+    if decoded_bytes > MAX_DECODED_IMAGE_BYTES {
         return Err(PageError::DecodedTooLarge {
             bytes: decoded_bytes,
         });
@@ -256,7 +256,7 @@ pub(in crate::worker) fn reject_oversized_dimensions(
     width: u32,
     height: u32,
 ) -> Result<(), PageError> {
-    if width <= MAX_IMAGE_DIMENSION && height <= MAX_IMAGE_DIMENSION {
+    if width <= MAX_DECODE_DIMENSION && height <= MAX_DECODE_DIMENSION {
         return Ok(());
     }
 
@@ -365,9 +365,9 @@ pub(in crate::worker) fn image_reader(bytes: &[u8]) -> Result<ImageReader<Cursor
 
 pub(in crate::worker) fn decode_limits() -> Limits {
     let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
-    limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
-    limits.max_alloc = Some(MAX_DECODED_PAGE_BYTES as u64);
+    limits.max_image_width = Some(MAX_DECODE_DIMENSION);
+    limits.max_image_height = Some(MAX_DECODE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODED_IMAGE_BYTES as u64);
     limits
 }
 
@@ -422,7 +422,7 @@ pub(in crate::worker) fn decoded_byte_size(width: u32, height: u32) -> Result<us
 
 fn prepared_page_byte_size(upload_bytes: usize) -> Result<usize, PageError> {
     let byte_size = upload_bytes;
-    if byte_size > MAX_DECODED_PAGE_BYTES {
+    if byte_size > MAX_DECODED_IMAGE_BYTES {
         return Err(PageError::PreparedTooLarge { bytes: byte_size });
     }
     Ok(byte_size)
