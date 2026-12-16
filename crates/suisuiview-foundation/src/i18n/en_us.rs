@@ -46,7 +46,7 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("adjust.motion_downscale", "Zoom in progress: downscaling uses lightweight mipmaps; the selected filter returns when input settles"),
     ("adjust.inspection_bypass", "Source inspection: display enhancement and debanding bypassed"),
     ("adjust.skip_memory", "Refinement skipped by memory budget · keeping the fast image"),
-    ("adjust.cpu_memory_limit", "CPU correction for this page exceeds the memory budget. Reduce the display size or turn off corrections."),
+    ("adjust.cpu_page_too_large", "This page is too large to correct."),
     ("adjust.skip_model", "The current model does not support background refinement"),
     ("adjust.skip_size", "Refinement skipped by image or GPU size limits"),
     ("adjust.skip_other", "Refinement unavailable · keeping the fast image"),

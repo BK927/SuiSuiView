@@ -46,7 +46,7 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("adjust.motion_downscale", "배율 조작 중: 축소는 경량 밉맵 처리, 조작이 멈추면 선택한 방식 적용"),
     ("adjust.inspection_bypass", "원본 검사: 확대 복원·디밴딩 생략"),
     ("adjust.skip_memory", "메모리 예산으로 고화질 보정을 건너뜀 · 빠른 화면 유지"),
-    ("adjust.cpu_memory_limit", "이 페이지의 CPU 보정은 메모리 예산을 초과합니다. 표시 크기를 줄이거나 보정을 끄세요."),
+    ("adjust.cpu_page_too_large", "이 페이지는 너무 커서 보정할 수 없습니다."),
     ("adjust.skip_model", "현재 모델은 백그라운드 보정을 지원하지 않음"),
     ("adjust.skip_size", "이미지 또는 GPU 크기 제한으로 보정을 건너뜀"),
     ("adjust.skip_other", "고화질 보정을 완료할 수 없어 빠른 화면 유지"),

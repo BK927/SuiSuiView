@@ -61,7 +61,7 @@ fn cpu_adjustment_evicted_requests_are_retryable_and_bounded() {
         assert_eq!(queue.wanted.len(), MAX_PENDING);
         assert!(!queue.wanted.contains_key(&(1, input(0).key.page)));
     }
-    assert_eq!(worker.reserved.load(Ordering::Acquire), 12 * MAX_PENDING);
+    assert_eq!(worker.reserved.load(Ordering::Acquire), 8 * MAX_PENDING);
     assert!(worker.request(input(0), 1024).unwrap());
     assert_eq!(
         worker
@@ -86,7 +86,7 @@ fn cpu_adjustment_reset_releases_pending_sources_and_cancels_running_result() {
     worker.retain(1, &[]);
     assert!(worker.queue.lock().unwrap().pending.is_empty());
     assert!(worker.queue.lock().unwrap().wanted.is_empty());
-    assert_eq!(worker.reserved.load(Ordering::Acquire), 12);
+    assert_eq!(worker.reserved.load(Ordering::Acquire), 8);
     assert!(publish(
         &worker.queue,
         &wakes,
@@ -133,7 +133,7 @@ fn cpu_adjustment_same_values_after_reset_do_not_accept_old_generation() {
         completed(old)
     ));
     assert!(worker.completed.is_empty());
-    assert_eq!(worker.reserved.load(Ordering::Acquire), 12);
+    assert_eq!(worker.reserved.load(Ordering::Acquire), 8);
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn cpu_adjustment_reservation_survives_completion_transfer_and_pressure_recovers
         &egui::Context::default(),
         completed(job)
     ));
-    assert_eq!(worker.reserved.load(Ordering::Acquire), 12);
+    assert_eq!(worker.reserved.load(Ordering::Acquire), 8);
     assert!(!worker.request(input(1), 12).unwrap());
     assert!(!worker
         .queue
@@ -157,27 +157,83 @@ fn cpu_adjustment_reservation_survives_completion_transfer_and_pressure_recovers
         .wanted
         .contains_key(&(1, input(1).key.page)));
     let ready = worker.completed.try_recv().unwrap();
-    assert_eq!(worker.reserved.load(Ordering::Acquire), 12);
+    assert_eq!(worker.reserved.load(Ordering::Acquire), 8);
     drop(ready);
     assert_eq!(worker.reserved.load(Ordering::Acquire), 0);
     assert!(worker.request(input(1), 12).unwrap());
 }
 
 #[test]
-fn cpu_adjustment_oversized_page_does_not_poison_worker() {
+fn cpu_adjustment_job_larger_than_budget_runs_only_when_uncontended() {
+    let (mut worker, wakes, tx) = mailbox();
+    let budget = 7;
+    assert_eq!(input(0).reservation_bytes(), Some(8));
+    assert!(worker.request(input(0), budget).unwrap());
+    let job = worker.queue.lock().unwrap().pending.pop().unwrap();
+    assert!(publish(
+        &worker.queue,
+        &wakes,
+        &tx,
+        &egui::Context::default(),
+        completed(job)
+    ));
+    assert_eq!(worker.reserved.load(Ordering::Acquire), 8);
+    assert!(!worker.request(input(1), budget).unwrap());
+    assert!(!worker
+        .queue
+        .lock()
+        .unwrap()
+        .wanted
+        .contains_key(&(1, input(1).key.page)));
+    let ready = worker.completed.try_recv().unwrap();
+    drop(ready);
+    assert_eq!(worker.reserved.load(Ordering::Acquire), 0);
+    assert!(worker.request(input(1), budget).unwrap());
+}
+
+#[test]
+fn cpu_adjustment_reservation_matches_peak_buffers() {
+    let tone_only = input(0);
+    assert_eq!(tone_only.reservation_bytes(), Some(8));
+
+    let mut transform_only = input(0);
+    transform_only.key.effects.transform.rotation_quadrants = 1;
+    assert_eq!(transform_only.reservation_bytes(), Some(12));
+
+    let mut flip_only = input(0);
+    flip_only.key.effects.transform.flip_vertical = true;
+    assert_eq!(flip_only.reservation_bytes(), Some(12));
+
+    let mut filtered = input(0);
+    filtered.key.effects.filter = ImageFilter::Smooth;
+    assert_eq!(filtered.reservation_bytes(), Some(12));
+
+    let mut transformed_and_filtered = input(0);
+    transformed_and_filtered
+        .key
+        .effects
+        .transform
+        .rotation_quadrants = 3;
+    transformed_and_filtered.key.effects.filter = ImageFilter::RcasSharpen;
+    assert_eq!(transformed_and_filtered.reservation_bytes(), Some(12));
+
+    let mut overflowing = input(0);
+    overflowing.size = [usize::MAX, usize::MAX];
+    assert_eq!(overflowing.reservation_bytes(), None);
+}
+
+#[test]
+fn cpu_adjustment_overflowing_page_does_not_poison_worker() {
     let (mut worker, _wakes, _tx) = mailbox();
+    let mut overflowing = input(0);
+    overflowing.size = [usize::MAX, usize::MAX];
     assert!(matches!(
-        worker.request(input(0), 11),
+        worker.request(overflowing, 1024),
         Err(RequestError::PageTooLarge)
     ));
     assert!(worker.queue.lock().unwrap().wanted.is_empty());
     assert_eq!(worker.reserved.load(Ordering::Acquire), 0);
-    assert!(worker.request(input(0), 12).unwrap());
-    let mut spatial = input(1);
-    spatial.key.effects.filter = ImageFilter::Smooth;
-    assert_eq!(spatial.reservation_bytes(), Some(16));
-    spatial.size = [usize::MAX, usize::MAX];
-    assert_eq!(spatial.reservation_bytes(), None);
+    assert!(worker.request(input(0), 1024).unwrap());
 }
 
 #[test]

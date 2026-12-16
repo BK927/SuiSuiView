@@ -73,40 +73,32 @@ pub struct ViewEffects {
 }
 
 pub fn apply_effects_to_image(image: &ColorImage, effects: ViewEffects) -> ColorImage {
-    let mut output = transform_image(image, effects.transform);
-    output = match effects.filter {
-        ImageFilter::None => output,
-        ImageFilter::Smooth => smooth_image(&output),
-        ImageFilter::SmoothSharpen => smooth_sharpen_image(&output),
-        ImageFilter::RcasSharpen => rcas_sharpen_image(&output),
-    };
-    if effects.filter != ImageFilter::None && effects.tone.filter_pct != 100 {
-        let original = transform_image(image, effects.transform);
-        let amount = effects.tone.filter_pct as f32 / 100.0;
-        for (pixel, source) in output.pixels.iter_mut().zip(&original.pixels) {
-            let a = source.to_srgba_unmultiplied();
-            let b = pixel.to_srgba_unmultiplied();
-            let c = |i: usize| {
-                (a[i] as f32 + (b[i] as f32 - a[i] as f32) * amount)
-                    .round()
-                    .clamp(0.0, 255.0) as u8
-            };
-            *pixel = Color32::from_rgba_unmultiplied(c(0), c(1), c(2), a[3]);
-        }
-    }
-    apply_tones(&mut output, effects);
-    output
+    let transformed = transform_image(image, effects.transform);
+    apply_filter_and_tones(transformed, effects)
 }
 
-/// The CPU adjustment worker already owns its decoded expansion. A tone-only
-/// edit can reuse that buffer instead of holding a second full RGBA image.
+/// The CPU adjustment worker already owns its decoded expansion. Reuse that
+/// buffer for an identity transform and hold at most two full RGBA images
+/// while filtering.
 pub fn apply_effects_to_owned_image(mut image: ColorImage, effects: ViewEffects) -> ColorImage {
-    if effects.transform == ViewTransform::default() && effects.filter == ImageFilter::None {
-        apply_tones(&mut image, effects);
-        image
-    } else {
-        apply_effects_to_image(&image, effects)
+    if !transform_is_identity(effects.transform) {
+        image = transform_image(&image, effects.transform);
     }
+    apply_filter_and_tones(image, effects)
+}
+
+fn transform_is_identity(transform: ViewTransform) -> bool {
+    transform.rotation_quadrants.is_multiple_of(4)
+        && !transform.flip_horizontal
+        && !transform.flip_vertical
+}
+
+fn apply_filter_and_tones(mut image: ColorImage, effects: ViewEffects) -> ColorImage {
+    if effects.filter != ImageFilter::None {
+        image = filter_image(&image, effects.filter, effects.tone.filter_pct);
+    }
+    apply_tones(&mut image, effects);
+    image
 }
 
 fn apply_tones(output: &mut ColorImage, effects: ViewEffects) {
@@ -269,48 +261,44 @@ fn transpose_pixels_anti(image: &ColorImage) -> Vec<Color32> {
     pixels
 }
 
-fn smooth_image(image: &ColorImage) -> ColorImage {
+fn filter_image(image: &ColorImage, filter: ImageFilter, filter_pct: u16) -> ColorImage {
     let [width, height] = image.size;
-    if width < 2 || height < 2 {
-        return image.clone();
-    }
-    let mut pixels = image.pixels.clone();
+    let can_filter = width >= 2 && height >= 2;
+    let blend_amount = (filter_pct != 100).then_some(filter_pct as f32 / 100.0);
+    let mut pixels = Vec::with_capacity(image.pixels.len());
     for y in 0..height {
         for x in 0..width {
-            pixels[y * width + x] = weighted_average_pixel(image, x, y);
+            let source = image.pixels[y * width + x];
+            let filtered = if can_filter {
+                match filter {
+                    ImageFilter::None => source,
+                    ImageFilter::Smooth => weighted_average_pixel(image, x, y),
+                    ImageFilter::SmoothSharpen => {
+                        sharpen_pixel(source, weighted_average_pixel(image, x, y))
+                    }
+                    ImageFilter::RcasSharpen => rcas_sharpen_pixel(image, x, y),
+                }
+            } else {
+                source
+            };
+            pixels.push(match blend_amount {
+                Some(amount) => blend_filter_pixel(source, filtered, amount),
+                None => filtered,
+            });
         }
     }
     ColorImage::new(image.size, pixels)
 }
 
-fn smooth_sharpen_image(image: &ColorImage) -> ColorImage {
-    let [width, height] = image.size;
-    if width < 2 || height < 2 {
-        return image.clone();
-    }
-    let mut pixels = Vec::with_capacity(image.pixels.len());
-    for y in 0..height {
-        for x in 0..width {
-            let original = image.pixels[y * width + x];
-            let blurred = weighted_average_pixel(image, x, y);
-            pixels.push(sharpen_pixel(original, blurred));
-        }
-    }
-    ColorImage::new(image.size, pixels)
-}
-
-fn rcas_sharpen_image(image: &ColorImage) -> ColorImage {
-    let [width, height] = image.size;
-    if width < 2 || height < 2 {
-        return image.clone();
-    }
-    let mut pixels = Vec::with_capacity(image.pixels.len());
-    for y in 0..height {
-        for x in 0..width {
-            pixels.push(rcas_sharpen_pixel(image, x, y));
-        }
-    }
-    ColorImage::new(image.size, pixels)
+fn blend_filter_pixel(source: Color32, filtered: Color32, amount: f32) -> Color32 {
+    let a = source.to_srgba_unmultiplied();
+    let b = filtered.to_srgba_unmultiplied();
+    let c = |i: usize| {
+        (a[i] as f32 + (b[i] as f32 - a[i] as f32) * amount)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgba_unmultiplied(c(0), c(1), c(2), a[3])
 }
 
 fn weighted_average_pixel(image: &ColorImage, x: usize, y: usize) -> Color32 {
@@ -474,8 +462,8 @@ pub fn compose_images_horizontally(images: &[ColorImage], gap: usize) -> Option<
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_effects_to_image, gamma_channel, transform_image, ImageFilter, ViewEffects,
-        ViewTransform,
+        apply_effects_to_image, apply_effects_to_owned_image, gamma_channel, transform_image,
+        ImageFilter, ToneControls, ViewEffects, ViewTransform,
     };
     use egui::{Color32, ColorImage};
 
@@ -572,5 +560,60 @@ mod tests {
                 Color32::from_rgb(50, 0, 0),
             ]
         );
+    }
+
+    #[test]
+    fn owned_effects_match_borrowed_for_all_filters_and_transforms() {
+        let pixels = (0..35)
+            .map(|index| {
+                let alpha = [0u8, 24, 64, 128, 191, 255][index % 6];
+                Color32::from_rgba_unmultiplied(
+                    (index * 37 + 11) as u8,
+                    (index * 53 + 7) as u8,
+                    (index * 29 + 23) as u8,
+                    alpha,
+                )
+            })
+            .collect();
+        let image = ColorImage::new([7, 5], pixels);
+        for filter in [
+            ImageFilter::None,
+            ImageFilter::Smooth,
+            ImageFilter::SmoothSharpen,
+            ImageFilter::RcasSharpen,
+        ] {
+            for rotation_quadrants in 0..4 {
+                for flip_horizontal in [false, true] {
+                    for flip_vertical in [false, true] {
+                        for filter_pct in [0, 40, 100] {
+                            let effects = ViewEffects {
+                                transform: ViewTransform {
+                                    rotation_quadrants,
+                                    flip_horizontal,
+                                    flip_vertical,
+                                },
+                                filter,
+                                tone: ToneControls {
+                                    gamma_pct: 145,
+                                    brightness_pct: 7,
+                                    contrast_pct: 118,
+                                    black: 9,
+                                    white: 244,
+                                    filter_pct,
+                                },
+                                ..ViewEffects::default()
+                            };
+                            let expected = apply_effects_to_image(&image, effects);
+                            let actual = apply_effects_to_owned_image(image.clone(), effects);
+                            assert_eq!(actual.size, expected.size, "size mismatch for {effects:?}");
+                            assert_eq!(
+                                actual.pixels, expected.pixels,
+                                "pixel mismatch for {effects:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

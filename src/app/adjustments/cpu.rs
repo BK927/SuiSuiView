@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const MAX_PENDING: usize = 8;
-const MAX_WORK_BYTES: usize = 256 * 1024 * 1024;
 type RequestId = (u64, PageCacheKey);
 
 struct Input {
@@ -20,13 +19,14 @@ struct Input {
 impl Input {
     fn reservation_bytes(&self) -> Option<usize> {
         let rgba = self.size[0].checked_mul(self.size[1])?.checked_mul(4)?;
-        // Spatial filters retain the expansion, transformed input and output.
-        // Tone/transform-only processing needs at most two RGBA buffers.
-        let buffers = if self.key.effects.filter == ImageFilter::None {
-            2
-        } else {
-            3
-        };
+        let transform = self.key.effects.transform;
+        // The worker expands to one RGBA buffer and needs one more full buffer
+        // only for a non-identity transform or a filter pass.
+        let extra_buffer = self.key.effects.filter != ImageFilter::None
+            || !transform.rotation_quadrants.is_multiple_of(4)
+            || transform.flip_horizontal
+            || transform.flip_vertical;
+        let buffers = if extra_buffer { 2 } else { 1 };
         self.pixels
             .byte_len()
             .checked_add(rgba.checked_mul(buffers)?)
@@ -143,9 +143,6 @@ impl CpuAdjustmentWorker {
         let bytes = input
             .reservation_bytes()
             .ok_or(RequestError::PageTooLarge)?;
-        if bytes > budget {
-            return Err(RequestError::PageTooLarge);
-        }
         let mut queue = self.queue.lock().map_err(|_| {
             RequestError::Unavailable("CPU adjustment queue is unavailable".to_owned())
         })?;
@@ -172,7 +169,13 @@ impl CpuAdjustmentWorker {
             );
         }
         let used = self.reserved.load(Ordering::Acquire);
-        if bytes > budget.saturating_sub(used) {
+        // Oversized jobs run alone; smaller jobs share whatever budget remains.
+        let fits = if bytes <= budget {
+            bytes <= budget.saturating_sub(used)
+        } else {
+            used == 0
+        };
+        if !fits {
             return Ok(false);
         }
         self.reserved.fetch_add(bytes, Ordering::AcqRel);
@@ -305,9 +308,9 @@ impl SuiSuiViewApp {
             pixels,
             size,
         };
-        let budget = self.texture_cache_budget_bytes().min(MAX_WORK_BYTES);
-        if input.reservation_bytes().is_none_or(|bytes| bytes > budget) {
-            return Err(self.i18n().text("adjust.cpu_memory_limit"));
+        let budget = self.texture_cache_budget_bytes();
+        if input.reservation_bytes().is_none() {
+            return Err(self.i18n().text("adjust.cpu_page_too_large"));
         }
         if self.adjustments.cpu.is_none() {
             match CpuAdjustmentWorker::new(self.egui_ctx.clone()) {
@@ -333,7 +336,7 @@ impl SuiSuiViewApp {
                     .request_repaint_after(std::time::Duration::from_millis(25));
                 Ok(())
             }
-            Err(RequestError::PageTooLarge) => Err(self.i18n().text("adjust.cpu_memory_limit")),
+            Err(RequestError::PageTooLarge) => Err(self.i18n().text("adjust.cpu_page_too_large")),
             Err(RequestError::Unavailable(error)) => {
                 self.adjustments.cpu = None;
                 self.adjustments.cpu_error = Some(error.clone());
@@ -355,7 +358,6 @@ impl SuiSuiViewApp {
             worker.retain(book, &[]);
             return;
         }
-        let budget = self.texture_cache_budget_bytes().min(MAX_WORK_BYTES);
         let mut keys = Vec::new();
         let mut add_page = |index, target| {
             if let Some(page) = self
@@ -379,7 +381,7 @@ impl SuiSuiViewApp {
                             size: decoded.image_size(),
                         }
                         .reservation_bytes()
-                        .is_some_and(|bytes| bytes <= budget)
+                        .is_some()
                     })
                 {
                     keys.push(key);
