@@ -22,25 +22,16 @@ use super::client::{ClientError, EntryOutcome, WorkerClient};
 use super::wire::ErrorCode;
 use super::{listing_fingerprint, RarPage};
 use crate::plugin::transport::Launcher;
+use crate::source::page_window::{
+    PageWindow, ProducerThread, CACHE_BUDGET_BYTES, READ_AHEAD_PAGES,
+};
 use crate::source::SourceError;
-use std::collections::{BTreeMap, HashMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
-
-/// Page bytes kept around the page being read. A page someone waits for is
-/// always kept, even past the budget.
-const CACHE_BUDGET_BYTES: usize = 32 * 1024 * 1024;
-/// Pages behind the latest request (in page order) worth keeping.
-const WINDOW_BEHIND_PAGES: usize = 2;
-/// Pages ahead of the latest request worth keeping when the worker passes
-/// them, which covers archives stored in a different order than pages sort.
-const WINDOW_AHEAD_PAGES: usize = 32;
-/// Pages read past the latest request while nobody waits.
-const READ_AHEAD_PAGES: usize = 4;
 
 pub(super) struct PageStream {
     shared: Arc<Shared>,
@@ -73,31 +64,8 @@ struct Shared {
 
 #[derive(Default)]
 struct State {
-    cache: HashMap<usize, Arc<Vec<u8>>>,
-    cache_bytes: usize,
-    waiting: BTreeMap<usize, Waiters>,
-    /// Latest failure per page, stamped so a reader only reports failures
-    /// recorded after it started waiting.
-    failures: HashMap<usize, (u64, String)>,
-    failure_seq: u64,
-    /// The latest requested page.
-    focus: usize,
-    pump: PumpThread,
-}
-
-#[derive(Default, Clone, Copy)]
-struct Waiters {
-    count: usize,
-    /// `failure_seq` when the newest waiter arrived.
-    newest_start: u64,
-}
-
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum PumpThread {
-    #[default]
-    NotStarted,
-    Running,
-    Exited,
+    window: PageWindow,
+    pump: ProducerThread,
 }
 
 impl PageStream {
@@ -135,25 +103,25 @@ impl PageStream {
     pub(super) fn read(&self, page: usize) -> Result<Vec<u8>, SourceError> {
         let shared = &self.shared;
         let mut state = shared.lock();
-        state.focus = page;
-        let started = state.failure_seq;
+        state.window.focus = page;
+        let started = state.window.failure_seq;
         let mut registered = false;
         let result = loop {
-            if let Some(bytes) = state.cache.get(&page) {
+            if let Some(bytes) = state.window.cache.get(&page) {
                 break Ok(bytes.as_ref().clone());
             }
-            if let Some((seq, message)) = state.failures.get(&page) {
+            if let Some((seq, message)) = state.window.failures.get(&page) {
                 if *seq > started {
                     break Err(SourceError::Unsupported(message.clone()));
                 }
             }
-            if state.pump != PumpThread::Running {
+            if state.pump != ProducerThread::Running {
                 if let Err(error) = self.spawn_pump(&mut state) {
                     break Err(error);
                 }
             }
             if !registered {
-                let waiters = state.waiting.entry(page).or_default();
+                let waiters = state.window.waiting.entry(page).or_default();
                 waiters.count += 1;
                 waiters.newest_start = started;
                 registered = true;
@@ -162,15 +130,15 @@ impl PageStream {
             state = shared.wait(state);
         };
         if registered {
-            if let Some(waiters) = state.waiting.get_mut(&page) {
+            if let Some(waiters) = state.window.waiting.get_mut(&page) {
                 waiters.count -= 1;
                 if waiters.count == 0 {
-                    state.waiting.remove(&page);
+                    state.window.waiting.remove(&page);
                 }
             }
         }
         // A page larger than the budget was kept only for its readers.
-        shared.trim_to_budget(&mut state);
+        state.window.trim_to_budget();
         drop(state);
         // The focus moved: an idle pump may read ahead now.
         shared.changed.notify_all();
@@ -182,7 +150,7 @@ impl PageStream {
         thread::Builder::new()
             .name("suisuiview-rar-pages".to_owned())
             .spawn(move || run_pump(shared))?;
-        state.pump = PumpThread::Running;
+        state.pump = ProducerThread::Running;
         Ok(())
     }
 
@@ -193,7 +161,7 @@ impl PageStream {
 
     #[cfg(test)]
     pub(super) fn cached_bytes(&self) -> usize {
-        self.shared.lock().cache_bytes
+        self.shared.lock().window.cache_bytes
     }
 
     #[cfg(test)]
@@ -229,97 +197,31 @@ impl Shared {
         self.pages[page].readable(self.page_limit)
     }
 
-    /// Requested pages that still need reading.
-    fn pending<'a>(&self, state: &'a State) -> impl Iterator<Item = usize> + 'a {
-        state.waiting.iter().filter_map(|(&page, waiters)| {
-            let fresh_failure = state
-                .failures
-                .get(&page)
-                .is_some_and(|(seq, _)| *seq > waiters.newest_start);
-            (!state.cache.contains_key(&page) && !fresh_failure).then_some(page)
-        })
-    }
-
-    fn in_window(page: usize, focus: usize) -> bool {
-        page + WINDOW_BEHIND_PAGES >= focus && page <= focus + WINDOW_AHEAD_PAGES
-    }
-
-    /// Eviction order: pages behind the focus go first.
-    fn distance(page: usize, focus: usize) -> usize {
-        if page < focus {
-            (focus - page).saturating_mul(4)
-        } else {
-            page - focus
-        }
-    }
-
-    /// Evicts pages farther from the focus than `page` until `size` more
-    /// bytes fit. Pages someone waits for stay.
-    fn make_room(&self, state: &mut State, page: usize, size: usize, force: bool) -> bool {
-        let focus = state.focus;
-        let own_distance = Self::distance(page, focus);
-        while state.cache_bytes + size > CACHE_BUDGET_BYTES {
-            let victim = state
-                .cache
-                .keys()
-                .copied()
-                .filter(|&cached| cached != page && !state.waiting.contains_key(&cached))
-                .filter(|&cached| force || Self::distance(cached, focus) > own_distance)
-                .max_by_key(|&cached| Self::distance(cached, focus));
-            let Some(victim) = victim else {
-                return force;
-            };
-            if let Some(bytes) = state.cache.remove(&victim) {
-                state.cache_bytes -= bytes.len();
-            }
-        }
-        true
-    }
-
-    fn trim_to_budget(&self, state: &mut State) {
-        let focus = state.focus;
-        while state.cache_bytes > CACHE_BUDGET_BYTES {
-            let victim = state
-                .cache
-                .keys()
-                .copied()
-                .filter(|cached| !state.waiting.contains_key(cached))
-                .max_by_key(|&cached| Self::distance(cached, focus));
-            let Some(victim) = victim else {
-                return;
-            };
-            if let Some(bytes) = state.cache.remove(&victim) {
-                state.cache_bytes -= bytes.len();
-            }
-        }
-    }
-
     fn insert(&self, page: usize, bytes: Vec<u8>) {
         let mut state = self.lock();
-        if state.cache.contains_key(&page) {
-            return;
-        }
-        let forced = state.waiting.contains_key(&page);
-        if self.make_room(&mut state, page, bytes.len(), forced) {
-            state.cache_bytes += bytes.len();
-            state.cache.insert(page, Arc::new(bytes));
-        }
+        state.window.insert(page, bytes);
     }
 
     fn fail(&self, page: usize, message: &str) {
         let mut state = self.lock();
-        state.failure_seq += 1;
-        let seq = state.failure_seq;
-        state.failures.insert(page, (seq, message.to_owned()));
+        state.window.failure_seq += 1;
+        let seq = state.window.failure_seq;
+        state
+            .window
+            .failures
+            .insert(page, (seq, message.to_owned()));
     }
 
     fn fail_pending(&self, message: &str) {
         let mut state = self.lock();
-        let failed: Vec<usize> = self.pending(&state).collect();
-        state.failure_seq += 1;
-        let seq = state.failure_seq;
+        let failed: Vec<usize> = state.window.pending().collect();
+        state.window.failure_seq += 1;
+        let seq = state.window.failure_seq;
         for page in failed {
-            state.failures.insert(page, (seq, message.to_owned()));
+            state
+                .window
+                .failures
+                .insert(page, (seq, message.to_owned()));
         }
     }
 
@@ -344,9 +246,10 @@ impl Shared {
             if self.stopped() {
                 return None;
             }
-            let focus = state.focus;
-            if let Some(page) = self
-                .pending(&state)
+            let focus = state.window.focus;
+            if let Some(page) = state
+                .window
+                .pending()
                 .min_by_key(|&page| page.abs_diff(focus))
             {
                 return Some(page);
@@ -361,14 +264,15 @@ impl Shared {
     /// Only pages that fit the budget as it stands: one that would not be
     /// kept would be read again and again.
     fn read_ahead(&self, state: &State, worker_next: usize) -> Option<usize> {
-        let focus = state.focus;
+        let focus = state.window.focus;
         (focus + 1..=focus + READ_AHEAD_PAGES)
             .filter(|&page| page < self.pages.len())
             .find(|&page| {
                 self.readable(page)
-                    && !state.cache.contains_key(&page)
-                    && !state.failures.contains_key(&page)
-                    && state.cache_bytes as u64 + self.pages[page].size <= CACHE_BUDGET_BYTES as u64
+                    && !state.window.cache.contains_key(&page)
+                    && !state.window.failures.contains_key(&page)
+                    && state.window.cache_bytes as u64 + self.pages[page].size
+                        <= CACHE_BUDGET_BYTES as u64
                     && (!self.solid || self.pages[page].entry >= worker_next)
             })
     }
@@ -382,17 +286,19 @@ impl Shared {
         }
         let until = self.pages[target].entry;
         let state = self.lock();
-        let focus = state.focus;
+        let focus = state.window.focus;
         let mut candidates: Vec<usize> = (0..self.pages.len())
             .filter(|&page| page != target)
             .filter(|&page| (from..until).contains(&self.pages[page].entry))
-            .filter(|&page| self.readable(page) && !state.cache.contains_key(&page))
-            .filter(|&page| state.waiting.contains_key(&page) || Self::in_window(page, focus))
+            .filter(|&page| self.readable(page) && !state.window.cache.contains_key(&page))
+            .filter(|&page| {
+                state.window.waiting.contains_key(&page) || PageWindow::in_window(page, focus)
+            })
             .collect();
         candidates.sort_by_key(|&page| {
             (
-                !state.waiting.contains_key(&page),
-                Self::distance(page, focus),
+                !state.window.waiting.contains_key(&page),
+                PageWindow::distance(page, focus),
             )
         });
         let mut budget = CACHE_BUDGET_BYTES as u64;
@@ -400,7 +306,7 @@ impl Shared {
             .into_iter()
             .filter(|&page| {
                 let size = self.pages[page].size;
-                let waited = state.waiting.contains_key(&page);
+                let waited = state.window.waiting.contains_key(&page);
                 let fits = size <= budget;
                 if fits {
                     budget -= size;
@@ -429,7 +335,7 @@ impl Shared {
 fn run_pump(shared: Arc<Shared>) {
     let outcome = catch_unwind(AssertUnwindSafe(|| pump(&shared)));
     let mut state = shared.lock();
-    state.pump = PumpThread::Exited;
+    state.pump = ProducerThread::Exited;
     drop(state);
     if outcome.is_err() {
         shared.fail_pending("The RAR reader stopped unexpectedly");

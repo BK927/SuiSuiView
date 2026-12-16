@@ -12,9 +12,11 @@
 //! nothing joins it.
 
 use super::{archive_error, compression_for_coder, SevenZPage};
+use crate::source::page_window::{
+    PageWindow, ProducerThread, CACHE_BUDGET_BYTES, READ_AHEAD_PAGES,
+};
 use crate::source::{PageReadCompression, SourceError};
 use sevenz_rust2::{Archive, ArchiveEntry, BlockDecoder, Password};
-use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -22,17 +24,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-/// Page bytes kept around the page being read. A page someone waits for is
-/// always kept, even past the budget.
-const CACHE_BUDGET_BYTES: usize = 32 * 1024 * 1024;
-/// Pages behind the latest request (in page order) worth keeping.
-const WINDOW_BEHIND_PAGES: usize = 2;
-/// Pages ahead of the latest request worth keeping when the decoder passes
-/// them, which covers archives stored in a different order than pages sort.
-const WINDOW_AHEAD_PAGES: usize = 32;
-/// Pages the decoder reads past the latest request while nobody waits, so
-/// the next request overlaps the previous page's decode.
-const READ_AHEAD_PAGES: usize = 4;
 /// Granularity of stop checks while one entry decodes.
 const READ_CHUNK_BYTES: u64 = 1024 * 1024;
 
@@ -57,31 +48,8 @@ struct Shared {
 
 #[derive(Default)]
 struct State {
-    cache: HashMap<usize, Arc<Vec<u8>>>,
-    cache_bytes: usize,
-    waiting: BTreeMap<usize, Waiters>,
-    /// Latest failure per page, stamped so a reader only reports failures
-    /// recorded after it started waiting.
-    failures: HashMap<usize, (u64, String)>,
-    failure_seq: u64,
-    /// The latest requested page.
-    focus: usize,
-    decoder: DecoderThread,
-}
-
-#[derive(Default, Clone, Copy)]
-struct Waiters {
-    count: usize,
-    /// `failure_seq` when the newest waiter arrived.
-    newest_start: u64,
-}
-
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum DecoderThread {
-    #[default]
-    NotStarted,
-    Running,
-    Exited,
+    window: PageWindow,
+    decoder: ProducerThread,
 }
 
 enum Decision {
@@ -137,25 +105,25 @@ impl PageStream {
     pub(super) fn read(&self, page: usize) -> Result<Vec<u8>, SourceError> {
         let shared = &self.shared;
         let mut state = shared.lock();
-        state.focus = page;
-        let started = state.failure_seq;
+        state.window.focus = page;
+        let started = state.window.failure_seq;
         let mut registered = false;
         let result = loop {
-            if let Some(bytes) = state.cache.get(&page) {
+            if let Some(bytes) = state.window.cache.get(&page) {
                 break Ok(bytes.as_ref().clone());
             }
-            if let Some((seq, message)) = state.failures.get(&page) {
+            if let Some((seq, message)) = state.window.failures.get(&page) {
                 if *seq > started {
                     break Err(SourceError::Unsupported(message.clone()));
                 }
             }
-            if state.decoder != DecoderThread::Running {
+            if state.decoder != ProducerThread::Running {
                 if let Err(error) = self.spawn_decoder(&mut state) {
                     break Err(error);
                 }
             }
             if !registered {
-                let waiters = state.waiting.entry(page).or_default();
+                let waiters = state.window.waiting.entry(page).or_default();
                 waiters.count += 1;
                 waiters.newest_start = started;
                 registered = true;
@@ -164,15 +132,15 @@ impl PageStream {
             state = shared.wait(state);
         };
         if registered {
-            if let Some(waiters) = state.waiting.get_mut(&page) {
+            if let Some(waiters) = state.window.waiting.get_mut(&page) {
                 waiters.count -= 1;
                 if waiters.count == 0 {
-                    state.waiting.remove(&page);
+                    state.window.waiting.remove(&page);
                 }
             }
         }
         // A page larger than the budget was kept only for its readers.
-        shared.trim_to_budget(&mut state);
+        state.window.trim_to_budget();
         drop(state);
         // The focus moved: a parked decoder may read ahead now.
         shared.changed.notify_all();
@@ -185,7 +153,7 @@ impl PageStream {
         thread::Builder::new()
             .name("suisuiview-7z-pages".to_owned())
             .spawn(move || run_decoder(shared, file))?;
-        state.decoder = DecoderThread::Running;
+        state.decoder = ProducerThread::Running;
         Ok(())
     }
 
@@ -196,7 +164,7 @@ impl PageStream {
 
     #[cfg(test)]
     pub(super) fn cached_bytes(&self) -> usize {
-        self.shared.lock().cache_bytes
+        self.shared.lock().window.cache_bytes
     }
 
     #[cfg(test)]
@@ -228,108 +196,49 @@ impl Shared {
         self.stop.load(Ordering::Acquire)
     }
 
-    /// Requested pages that still need decoding.
-    fn pending<'a>(&self, state: &'a State) -> impl Iterator<Item = usize> + 'a {
-        state.waiting.iter().filter_map(|(&page, waiters)| {
-            let fresh_failure = state
-                .failures
-                .get(&page)
-                .is_some_and(|(seq, _)| *seq > waiters.newest_start);
-            (!state.cache.contains_key(&page) && !fresh_failure).then_some(page)
-        })
-    }
-
-    fn in_window(page: usize, focus: usize) -> bool {
-        page + WINDOW_BEHIND_PAGES >= focus && page <= focus + WINDOW_AHEAD_PAGES
-    }
-
-    /// Eviction order: pages behind the focus go first.
-    fn distance(page: usize, focus: usize) -> usize {
-        if page < focus {
-            (focus - page).saturating_mul(4)
-        } else {
-            page - focus
-        }
-    }
-
-    /// Evicts pages farther from the focus than `page` until `size` more
-    /// bytes fit. Pages someone waits for stay.
-    fn make_room(&self, state: &mut State, page: usize, size: usize, force: bool) -> bool {
-        let focus = state.focus;
-        let own_distance = Self::distance(page, focus);
-        while state.cache_bytes + size > CACHE_BUDGET_BYTES {
-            let victim = state
-                .cache
-                .keys()
-                .copied()
-                .filter(|&cached| cached != page && !state.waiting.contains_key(&cached))
-                .filter(|&cached| force || Self::distance(cached, focus) > own_distance)
-                .max_by_key(|&cached| Self::distance(cached, focus));
-            let Some(victim) = victim else {
-                return force;
-            };
-            if let Some(bytes) = state.cache.remove(&victim) {
-                state.cache_bytes -= bytes.len();
-            }
-        }
-        true
-    }
-
-    fn trim_to_budget(&self, state: &mut State) {
-        let focus = state.focus;
-        while state.cache_bytes > CACHE_BUDGET_BYTES {
-            let victim = state
-                .cache
-                .keys()
-                .copied()
-                .filter(|cached| !state.waiting.contains_key(cached))
-                .max_by_key(|&cached| Self::distance(cached, focus));
-            let Some(victim) = victim else {
-                return;
-            };
-            if let Some(bytes) = state.cache.remove(&victim) {
-                state.cache_bytes -= bytes.len();
-            }
-        }
-    }
-
     fn should_keep(&self, state: &mut State, page: usize) -> bool {
-        if state.cache.contains_key(&page) {
+        if state.window.cache.contains_key(&page) {
             return false;
         }
-        if state.waiting.contains_key(&page) {
+        if state.window.waiting.contains_key(&page) {
             return true;
         }
         let info = &self.pages[page];
-        if info.encrypted || info.size > self.page_limit || !Self::in_window(page, state.focus) {
+        if info.encrypted
+            || info.size > self.page_limit
+            || !PageWindow::in_window(page, state.window.focus)
+        {
             return false;
         }
-        self.make_room(state, page, info.size as usize, false)
+        state.window.make_room(page, info.size as usize, false)
     }
 
     fn insert(&self, page: usize, bytes: Vec<u8>) {
         let mut state = self.lock();
-        if state.cache.contains_key(&page) {
+        if state.window.cache.contains_key(&page) {
             return;
         }
-        let forced = state.waiting.contains_key(&page);
-        if self.make_room(&mut state, page, bytes.len(), forced) {
-            state.cache_bytes += bytes.len();
-            state.cache.insert(page, Arc::new(bytes));
-        }
+        state.window.insert(page, bytes);
         drop(state);
         self.changed.notify_all();
     }
 
     fn fail_pending(&self, state: &mut State, message: &str, matches: impl Fn(usize) -> bool) {
-        let failed: Vec<usize> = self.pending(state).filter(|&page| matches(page)).collect();
+        let failed: Vec<usize> = state
+            .window
+            .pending()
+            .filter(|&page| matches(page))
+            .collect();
         if failed.is_empty() {
             return;
         }
-        state.failure_seq += 1;
-        let seq = state.failure_seq;
+        state.window.failure_seq += 1;
+        let seq = state.window.failure_seq;
         for page in failed {
-            state.failures.insert(page, (seq, message.to_owned()));
+            state
+                .window
+                .failures
+                .insert(page, (seq, message.to_owned()));
         }
     }
 
@@ -339,7 +248,7 @@ impl Shared {
             let info = &self.pages[page];
             info.block == Some(block) && info.file_index > file_index
         };
-        let mut pending = self.pending(state).peekable();
+        let mut pending = state.window.pending().peekable();
         if pending.peek().is_some() {
             return if pending.any(later_in_block) {
                 Decision::Continue
@@ -347,10 +256,10 @@ impl Shared {
                 Decision::Abort
             };
         }
-        if state.cache_bytes >= CACHE_BUDGET_BYTES {
+        if state.window.cache_bytes >= CACHE_BUDGET_BYTES {
             return Decision::Wait;
         }
-        let focus = state.focus;
+        let focus = state.window.focus;
         let read_ahead = (focus + 1..=focus + READ_AHEAD_PAGES)
             .filter(|&page| page < self.pages.len())
             .any(|page| {
@@ -358,8 +267,8 @@ impl Shared {
                 later_in_block(page)
                     && !info.encrypted
                     && info.size <= self.page_limit
-                    && !state.cache.contains_key(&page)
-                    && !state.failures.contains_key(&page)
+                    && !state.window.cache.contains_key(&page)
+                    && !state.window.failures.contains_key(&page)
             });
         if read_ahead {
             Decision::Continue
@@ -376,7 +285,7 @@ fn stopped_error() -> sevenz_rust2::Error {
 fn run_decoder(shared: Arc<Shared>, mut file: File) {
     let outcome = catch_unwind(AssertUnwindSafe(|| decode_requests(&shared, &mut file)));
     let mut state = shared.lock();
-    state.decoder = DecoderThread::Exited;
+    state.decoder = ProducerThread::Exited;
     if outcome.is_err() {
         shared.fail_pending(&mut state, "7Z page reader stopped unexpectedly", |_| true);
     }
@@ -440,9 +349,10 @@ fn next_target(shared: &Shared) -> Option<usize> {
         if shared.stopped() {
             return None;
         }
-        let focus = state.focus;
-        if let Some(page) = shared
-            .pending(&state)
+        let focus = state.window.focus;
+        if let Some(page) = state
+            .window
+            .pending()
             .min_by_key(|&page| page.abs_diff(focus))
         {
             return Some(page);

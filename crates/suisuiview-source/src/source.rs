@@ -15,6 +15,7 @@ use suisuiview_foundation::natural::cmp_natural;
 use zip::ZipArchive;
 
 mod page_identity;
+mod page_window;
 #[cfg(feature = "format-pdf")]
 mod pdf;
 pub mod plugin;
