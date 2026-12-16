@@ -114,19 +114,31 @@ impl UpscaleProbeWorker {
                         continue;
                     }
                     if bench.is_none() && !bench_unavailable {
-                        match GpuUpscaleBench::new_for_methods(&PROBE_METHODS) {
-                            Ok(created) => bench = Some(created),
-                            Err(error) => {
+                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            GpuUpscaleBench::new_for_methods(&PROBE_METHODS)
+                        })) {
+                            Ok(Ok(created)) => bench = Some(created),
+                            Ok(Err(error)) => {
                                 eprintln!("upscale probe bench unavailable: {error}");
+                                bench_unavailable = true;
+                            }
+                            Err(_) => {
+                                eprintln!("upscale probe bench unavailable: init panicked");
                                 bench_unavailable = true;
                             }
                         }
                     }
-                    let outcome = match bench.as_ref() {
-                        Some(bench) => match probe_page(bench, &request.page) {
-                            Some(result) => UpscaleProbeOutcome::Measured(result),
-                            None => UpscaleProbeOutcome::NoUsableTiles,
-                        },
+                    let probe_result = bench
+                        .as_ref()
+                        .map(|active| guarded_probe(|| probe_page(active, &request.page)));
+                    let outcome = match probe_result {
+                        Some(Ok(outcome)) => outcome,
+                        Some(Err(())) => {
+                            bench = None;
+                            bench_unavailable = true;
+                            eprintln!("upscale probe bench unavailable: probe panicked");
+                            UpscaleProbeOutcome::BenchUnavailable
+                        }
                         None => UpscaleProbeOutcome::BenchUnavailable,
                     };
                     if request.generation != worker_generation.load(Ordering::Acquire) {
@@ -174,6 +186,18 @@ impl UpscaleProbeWorker {
 
     pub(in crate::app) fn try_recv(&self) -> Option<UpscaleProbeEvent> {
         self.rx.try_recv().ok()
+    }
+}
+
+/// Run one probe call with panic containment so a panicking GPU probe cannot kill the worker
+/// thread and leave the UI's in-flight request count stuck. `Err(())` means the probe panicked.
+fn guarded_probe(
+    probe: impl FnOnce() -> Option<PageProbeResult>,
+) -> Result<UpscaleProbeOutcome, ()> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(probe)) {
+        Ok(Some(result)) => Ok(UpscaleProbeOutcome::Measured(result)),
+        Ok(None) => Ok(UpscaleProbeOutcome::NoUsableTiles),
+        Err(_) => Err(()),
     }
 }
 
@@ -734,5 +758,11 @@ mod tests {
         assert!(!can_enqueue_more_probes(0, 0, 3, PROBE_FAILURE_LIMIT));
         // All-blank books stop attempting once PROBE_MAX_ATTEMPTED_PAGES is reached.
         assert!(!can_enqueue_more_probes(0, 0, PROBE_MAX_ATTEMPTED_PAGES, 0));
+    }
+
+    #[test]
+    fn guarded_probe_catches_panics() {
+        let result = guarded_probe(|| panic!("simulated GPU probe panic"));
+        assert!(result.is_err());
     }
 }
