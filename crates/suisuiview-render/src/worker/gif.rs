@@ -1,23 +1,27 @@
 use super::{
-    clamp_target_long_edge, decoded_byte_size, display_dimensions, prepared_page_from_rgba,
-    reject_oversized_original, sampled_index_map, DecodeBackend, PageError, PreparedPage,
-    GIF_SAMPLED_MIN_RATIO,
+    band_resize::RgbaBandResizer, clamp_target_long_edge, display_dimensions,
+    prepared_page_from_rgba, reject_oversized_original, DecodeBackend, DecodeOptions, PageError,
+    PreparedPage, GIF_SAMPLED_MIN_RATIO,
 };
 use gif::{ColorOutput as GifColorOutput, DecodeOptions as GifDecodeOptions};
 use std::io::Cursor;
 
+/// Stream GIF rows through a banded resize with the configured display filter.
+/// Working memory is bounded by `display_width x source_height` instead of the
+/// full decoded image.
 pub(super) fn prepare_image_with_sampled_gif(
     bytes: &[u8],
     target_long_edge: u32,
+    options: DecodeOptions,
 ) -> Result<Option<PreparedPage>, PageError> {
     if !is_gif(bytes) {
         return Ok(None);
     }
 
     let target_long_edge = clamp_target_long_edge(target_long_edge);
-    let mut options = GifDecodeOptions::new();
-    options.set_color_output(GifColorOutput::Indexed);
-    let mut reader = options
+    let mut gif_options = GifDecodeOptions::new();
+    gif_options.set_color_output(GifColorOutput::Indexed);
+    let mut reader = gif_options
         .read_info(Cursor::new(bytes))
         .map_err(|error| error.to_string())?;
     let width = u32::from(reader.width());
@@ -49,14 +53,15 @@ pub(super) fn prepare_image_with_sampled_gif(
         .as_deref()
         .or(global_palette.as_deref())
         .ok_or_else(|| "GIF frame did not include a palette".to_owned())?;
+    let rgba_palette = rgba_palette_lut(palette, frame.transparent);
     let raw = sample_indexed_gif_to_rgba(
         frame.buffer.as_ref(),
-        palette,
-        frame.transparent,
+        &rgba_palette,
         width,
         height,
         display_width,
         display_height,
+        options,
     )?;
 
     prepared_page_from_rgba(
@@ -77,56 +82,48 @@ fn is_gif(bytes: &[u8]) -> bool {
 
 fn sample_indexed_gif_to_rgba(
     indices: &[u8],
-    palette: &[u8],
-    transparent: Option<u8>,
+    rgba_palette: &[[u8; 4]],
     width: u32,
     height: u32,
     display_width: u32,
     display_height: u32,
+    options: DecodeOptions,
 ) -> Result<Vec<u8>, String> {
-    let source_pixels = (width as usize)
-        .checked_mul(height as usize)
+    let source_width = width as usize;
+    let source_height = height as usize;
+    let source_pixels = source_width
+        .checked_mul(source_height)
         .ok_or_else(|| "GIF dimensions overflow memory limits".to_owned())?;
     if indices.len() != source_pixels {
         return Err("GIF frame buffer did not match dimensions".to_owned());
     }
 
-    let byte_size = decoded_byte_size(display_width, display_height)?;
-    let mut raw = vec![0u8; byte_size];
-    let source_width = width as usize;
-    let source_height = height as usize;
-    let display_width = display_width as usize;
-    let display_height = display_height as usize;
-    let x_indices = sampled_index_map(display_width, source_width);
-    let y_indices = sampled_index_map(display_height, source_height);
-    let rgba_palette = rgba_palette_lut(palette, transparent);
-    let output_stride = display_width
+    let resize_filter = options.scale_filter_for(width, height, display_width, display_height);
+    let mut resizer =
+        RgbaBandResizer::new(width, height, display_width, display_height, resize_filter)?;
+    let rgba_row_bytes = source_width
         .checked_mul(4)
-        .ok_or_else(|| "GIF output row size overflows memory limits".to_owned())?;
+        .ok_or_else(|| "GIF RGBA row size overflows memory limits".to_owned())?;
+    let mut rgba_row = vec![0u8; rgba_row_bytes];
 
-    for (out_y, &source_y) in y_indices.iter().enumerate() {
-        let source_row = source_y
+    for source_y in 0..source_height {
+        let source_row_start = source_y
             .checked_mul(source_width)
             .ok_or_else(|| "GIF source row offset overflows memory limits".to_owned())?;
-        let output_start = out_y
-            .checked_mul(output_stride)
-            .ok_or_else(|| "GIF output offset overflows memory limits".to_owned())?;
-        let output_end = output_start + output_stride;
-        if output_end > raw.len() {
-            return Err("GIF output row exceeded allocation".to_owned());
-        }
-
-        let output = &mut raw[output_start..output_end];
-        for (&source_x, rgba) in x_indices.iter().zip(output.as_chunks_mut::<4>().0) {
-            let palette_index = usize::from(indices[source_row + source_x]);
-            let Some(color) = rgba_palette.get(palette_index) else {
+        let source_row_end = source_row_start
+            .checked_add(source_width)
+            .ok_or_else(|| "GIF source row end overflows memory limits".to_owned())?;
+        let source_row = &indices[source_row_start..source_row_end];
+        for (&palette_index, rgba) in source_row.iter().zip(rgba_row.as_chunks_mut::<4>().0) {
+            let Some(color) = rgba_palette.get(usize::from(palette_index)) else {
                 return Err("GIF frame referenced a missing palette entry".to_owned());
             };
             rgba.copy_from_slice(color);
         }
+        resizer.push_row(&rgba_row)?;
     }
 
-    Ok(raw)
+    resizer.finish()
 }
 
 fn rgba_palette_lut(palette: &[u8], transparent: Option<u8>) -> Vec<[u8; 4]> {

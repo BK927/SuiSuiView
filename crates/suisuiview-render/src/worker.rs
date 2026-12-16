@@ -11,6 +11,7 @@ use suisuiview_source::source::SharedSource;
 
 mod animation;
 mod api;
+mod band_resize;
 mod bmp;
 mod cache;
 mod clip;
@@ -70,7 +71,6 @@ use prepare::record_prepare_stage;
 use prepare::{
     decoded_byte_size, image_reader, prepared_page_from_luma, prepared_page_from_rgba,
     reject_oversized_dimensions, reject_oversized_original, retained_page_byte_size,
-    sampled_index_map,
 };
 
 use image_crate::prepare_image_with_image_crate;
@@ -82,6 +82,11 @@ use selection::prepare_unavailable_or_image_fallback;
 use run_loop::run_worker;
 
 const JPEG_SCALED_MIN_RATIO: u32 = 2;
+/// PNG/GIF/BMP sampled paths stream rows through a banded resize with the
+/// configured filter when the source long edge is at least 2x the target,
+/// keeping a `display_width x source_height` intermediate instead of the full
+/// image. Smaller sources take the full decode path, which gives the same
+/// result.
 const BMP_SAMPLED_MIN_RATIO: u32 = 2;
 const GIF_SAMPLED_MIN_RATIO: u32 = 2;
 const PNG_SAMPLED_MIN_RATIO: u32 = 2;

@@ -263,16 +263,6 @@ pub(in crate::worker) fn reject_oversized_dimensions(
     Err(PageError::DimensionsExceedLimit { width, height })
 }
 
-fn sampled_source_index(out_index: usize, out_len: usize, source_len: usize) -> usize {
-    (((out_index * 2 + 1) * source_len) / (out_len * 2)).min(source_len.saturating_sub(1))
-}
-
-pub(in crate::worker) fn sampled_index_map(out_len: usize, source_len: usize) -> Vec<usize> {
-    (0..out_len)
-        .map(|out_index| sampled_source_index(out_index, out_len, source_len))
-        .collect()
-}
-
 pub(in crate::worker) fn prepared_page_from_rgba(
     mut raw: Vec<u8>,
     original_width: u32,

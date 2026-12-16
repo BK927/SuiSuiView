@@ -17,7 +17,7 @@ fn gray_luma_image(width: u32, height: u32) -> GrayImage {
 
 /// The same gray content as `gray_luma_image`, but as an RGB image with R=G=B. Lets a
 /// grayscale fixture be re-encoded as a *color* PNG so the Default decode path takes the RGBA
-/// row writer with the identical `sampled_index_map`, giving an algorithm-matched reference.
+/// path through the same banded resize and filter, giving an algorithm-matched reference.
 fn gray_as_rgb_image(width: u32, height: u32) -> RgbImage {
     RgbImage::from_fn(width, height, |x, y| {
         let g = gray_value(x, y);
@@ -70,10 +70,10 @@ fn options_with_jpeg(pref: DecoderPreference) -> DecodeOptions {
 
 #[test]
 fn sampled_gray_png_is_retained_as_luma_and_matches_rgba_reference() {
-    // Large grayscale PNG -> the row sampler retains luma. The algorithm-matched reference is
-    // the SAME content re-encoded as a color (RGB, R=G=B) PNG, which takes the RGBA row
-    // sampler with the identical index maps — so the ColorImages must be bit-identical.
-    let side = 2600u32;
+    // Large grayscale PNG -> the banded resize retains luma. The algorithm-matched reference is
+    // the SAME content re-encoded as a color (RGB, R=G=B) PNG, which takes the RGBA path through
+    // the same banded resize and filter — so the ColorImages must be bit-identical.
+    let side = 4200u32;
     let gray_bytes = encode(
         DynamicImage::ImageLuma8(gray_luma_image(side, side)),
         ImageFormat::Png,

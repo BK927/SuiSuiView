@@ -95,7 +95,7 @@ fn prepare_png_with_preference(
                 .png
                 .enabled(options.fast_sampled_scaled_decode)
             {
-                match png::prepare_image_with_png_rows(bytes, target_long_edge) {
+                match png::prepare_image_with_png_rows(bytes, target_long_edge, options) {
                     Ok(
                         png::PngRowResult::ExactOriginal(page) | png::PngRowResult::Sampled(page),
                     ) => {
@@ -195,7 +195,8 @@ fn prepare_gif_with_preference(
                 .gif
                 .enabled(options.fast_sampled_scaled_decode)
             {
-                if let Ok(Some(page)) = gif::prepare_image_with_sampled_gif(bytes, target_long_edge)
+                if let Ok(Some(page)) =
+                    gif::prepare_image_with_sampled_gif(bytes, target_long_edge, options)
                 {
                     return Ok(page);
                 }
@@ -234,7 +235,8 @@ fn prepare_bmp_with_preference(
                 .bmp
                 .enabled(options.fast_sampled_scaled_decode)
             {
-                if let Ok(Some(page)) = bmp::prepare_image_with_sampled_bmp(bytes, target_long_edge)
+                if let Ok(Some(page)) =
+                    bmp::prepare_image_with_sampled_bmp(bytes, target_long_edge, options)
                 {
                     return Ok(page);
                 }

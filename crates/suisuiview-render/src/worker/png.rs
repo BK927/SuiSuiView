@@ -1,8 +1,8 @@
 use super::{
+    band_resize::{LumaBandResizer, RgbaBandResizer},
     clamp_target_long_edge, decoded_byte_size, display_dimensions, prepared_page_from_luma,
-    prepared_page_from_rgba, reject_oversized_dimensions, reject_oversized_original,
-    sampled_index_map, DecodeBackend, PageError, PreparedPage, MAX_TARGET_LONG_EDGE,
-    PNG_SAMPLED_MIN_RATIO,
+    prepared_page_from_rgba, reject_oversized_dimensions, reject_oversized_original, DecodeBackend,
+    DecodeOptions, PageError, PreparedPage, MAX_TARGET_LONG_EDGE, PNG_SAMPLED_MIN_RATIO,
 };
 use png::{
     BitDepth as PngBitDepth, ColorType as PngColorType, Decoder as PngDecoder, Reader as PngReader,
@@ -14,15 +14,21 @@ use std::sync::Arc;
 pub(super) fn prepare_image_with_png_rows(
     bytes: &[u8],
     target_long_edge: u32,
+    options: DecodeOptions,
 ) -> Result<PngRowResult, PngRowError> {
-    prepare_image_with_png_rows_for_mode(bytes, target_long_edge, PngRowMode::Default)
+    prepare_image_with_png_rows_for_mode(bytes, target_long_edge, PngRowMode::Default, options)
 }
 
 pub(super) fn prepare_exact_original_with_png_rows(
     bytes: &[u8],
     target_long_edge: u32,
 ) -> Result<Option<PreparedPage>, PngRowError> {
-    match prepare_image_with_png_rows_for_mode(bytes, target_long_edge, PngRowMode::ExactOnly)? {
+    match prepare_image_with_png_rows_for_mode(
+        bytes,
+        target_long_edge,
+        PngRowMode::ExactOnly,
+        DecodeOptions::default(),
+    )? {
         PngRowResult::ExactOriginal(page) => Ok(Some(page)),
         PngRowResult::Unsupported | PngRowResult::Sampled(_) => Ok(None),
     }
@@ -82,6 +88,7 @@ fn prepare_image_with_png_rows_for_mode(
     bytes: &[u8],
     target_long_edge: u32,
     mode: PngRowMode,
+    options: DecodeOptions,
 ) -> Result<PngRowResult, PngRowError> {
     if !is_png(bytes) {
         return Ok(PngRowResult::Unsupported);
@@ -149,7 +156,7 @@ fn prepare_image_with_png_rows_for_mode(
         let raw = if exact_original_target {
             copy_png_rows_to_luma(&mut reader, &mut row, plan).map_err(map_row_error)?
         } else {
-            sample_png_rows_to_luma(&mut reader, &mut row, plan).map_err(map_row_error)?
+            sample_png_rows_to_luma(&mut reader, &mut row, plan, options).map_err(map_row_error)?
         };
         prepared_page_from_luma(
             raw,
@@ -164,7 +171,7 @@ fn prepare_image_with_png_rows_for_mode(
         let raw = if exact_original_target {
             copy_png_rows_to_rgba(&mut reader, &mut row, plan).map_err(map_row_error)?
         } else {
-            sample_png_rows_to_rgba(&mut reader, &mut row, plan).map_err(map_row_error)?
+            sample_png_rows_to_rgba(&mut reader, &mut row, plan, options).map_err(map_row_error)?
         };
         prepared_page_from_rgba(
             raw,
@@ -327,26 +334,33 @@ fn copy_png_rows_to_luma<R: BufRead + Seek>(
     Ok(raw)
 }
 
-/// Sample 8-bit grayscale rows into a tightly packed 1-byte/px luma buffer using the same nearest
-/// index maps as the RGBA sampler, so the retained pixels match the RGBA path's shared channel.
+/// Stream 8-bit grayscale rows through a banded horizontal resize with the
+/// configured display filter, retain one channel in the display-width
+/// intermediate, then resize that intermediate vertically. Working memory is
+/// bounded by `display_width x source_height` instead of the full image.
 fn sample_png_rows_to_luma<R: BufRead + Seek>(
     reader: &mut PngReader<R>,
     row: &mut [u8],
     plan: PngSamplePlan,
+    options: DecodeOptions,
 ) -> Result<Vec<u8>, String> {
     let source_width = plan.width as usize;
     let source_height = plan.height as usize;
-    let display_width = plan.display_width as usize;
-    let display_height = plan.display_height as usize;
-    let byte_size = display_width
-        .checked_mul(display_height)
-        .ok_or_else(|| "PNG luma buffer size overflows memory limits".to_owned())?;
-    let mut raw = vec![0u8; byte_size];
-    let x_indices = sampled_index_map(display_width, source_width);
-    let y_indices = sampled_index_map(display_height, source_height);
-    let mut next_output_y = 0usize;
+    let resize_filter = options.scale_filter_for(
+        plan.width,
+        plan.height,
+        plan.display_width,
+        plan.display_height,
+    );
+    let mut resizer = LumaBandResizer::new(
+        plan.width,
+        plan.height,
+        plan.display_width,
+        plan.display_height,
+        resize_filter,
+    )?;
 
-    for source_y in 0..source_height {
+    for _ in 0..source_height {
         if reader
             .read_row(row)
             .map_err(|error| error.to_string())?
@@ -357,42 +371,43 @@ fn sample_png_rows_to_luma<R: BufRead + Seek>(
         if row.len() < source_width {
             return Err("PNG row ended unexpectedly".to_owned());
         }
-
-        while next_output_y < display_height && y_indices[next_output_y] == source_y {
-            let output_start = next_output_y
-                .checked_mul(display_width)
-                .ok_or_else(|| "PNG luma output offset overflows memory limits".to_owned())?;
-            let output = &mut raw[output_start..output_start + display_width];
-            for (&source_x, out) in x_indices.iter().zip(output.iter_mut()) {
-                *out = row[source_x];
-            }
-            next_output_y += 1;
-        }
+        resizer.push_row(&row[..source_width])?;
     }
 
-    if next_output_y != display_height {
-        return Err("PNG sampling did not produce every output row".to_owned());
-    }
-
-    Ok(raw)
+    resizer.finish()
 }
 
+/// Stream RGBA rows through a banded horizontal resize with the configured
+/// display filter, then resize the `display_width x source_height` intermediate
+/// vertically. Working memory is bounded by `display_width x source_height`
+/// instead of the full image.
 fn sample_png_rows_to_rgba<R: BufRead + Seek>(
     reader: &mut PngReader<R>,
     row: &mut [u8],
     plan: PngSamplePlan,
+    options: DecodeOptions,
 ) -> Result<Vec<u8>, String> {
-    let byte_size = decoded_byte_size(plan.display_width, plan.display_height)?;
-    let mut raw = vec![0u8; byte_size];
     let source_width = plan.width as usize;
     let source_height = plan.height as usize;
-    let display_width = plan.display_width as usize;
-    let display_height = plan.display_height as usize;
-    let x_indices = sampled_index_map(display_width, source_width);
-    let y_indices = sampled_index_map(display_height, source_height);
-    let mut next_output_y = 0usize;
+    let resize_filter = options.scale_filter_for(
+        plan.width,
+        plan.height,
+        plan.display_width,
+        plan.display_height,
+    );
+    let mut resizer = RgbaBandResizer::new(
+        plan.width,
+        plan.height,
+        plan.display_width,
+        plan.display_height,
+        resize_filter,
+    )?;
+    let rgba_row_bytes = source_width
+        .checked_mul(4)
+        .ok_or_else(|| "PNG RGBA row size overflows memory limits".to_owned())?;
+    let mut rgba_row = vec![0u8; rgba_row_bytes];
 
-    for source_y in 0..source_height {
+    for _ in 0..source_height {
         if reader
             .read_row(row)
             .map_err(|error| error.to_string())?
@@ -400,26 +415,17 @@ fn sample_png_rows_to_rgba<R: BufRead + Seek>(
         {
             return Err("PNG ended before all rows were decoded".to_owned());
         }
-
-        while next_output_y < display_height && y_indices[next_output_y] == source_y {
-            sample_png_row_to_rgba(
-                row,
-                &mut raw,
-                plan.color_type,
-                plan.channels,
-                source_width,
-                &x_indices,
-                next_output_y,
-            )?;
-            next_output_y += 1;
-        }
+        copy_png_row_to_rgba(
+            row,
+            &mut rgba_row,
+            plan.color_type,
+            plan.channels,
+            source_width,
+        )?;
+        resizer.push_row(&rgba_row)?;
     }
 
-    if next_output_y != display_height {
-        return Err("PNG sampling did not produce every output row".to_owned());
-    }
-
-    Ok(raw)
+    resizer.finish()
 }
 
 #[allow(dead_code)]
@@ -596,74 +602,11 @@ fn copy_png_row_to_rgba(
     Ok(())
 }
 
-fn sample_png_row_to_rgba(
-    row: &[u8],
-    raw: &mut [u8],
-    color_type: PngColorType,
-    channels: usize,
-    source_width: usize,
-    x_indices: &[usize],
-    out_y: usize,
-) -> Result<(), String> {
-    let display_width = x_indices.len();
-    let expected_input = source_width
-        .checked_mul(channels)
-        .ok_or_else(|| "PNG row size overflows memory limits".to_owned())?;
-    let output_stride = display_width
-        .checked_mul(4)
-        .ok_or_else(|| "PNG output row size overflows memory limits".to_owned())?;
-    let output_start = out_y
-        .checked_mul(output_stride)
-        .ok_or_else(|| "PNG output offset overflows memory limits".to_owned())?;
-    let output_end = output_start
-        .checked_add(output_stride)
-        .ok_or_else(|| "PNG output row end overflows memory limits".to_owned())?;
-    if row.len() < expected_input || output_end > raw.len() {
-        return Err("PNG row ended unexpectedly".to_owned());
-    }
-
-    let output = &mut raw[output_start..output_end];
-    match color_type {
-        PngColorType::Grayscale => {
-            for (&source_x, rgba) in x_indices.iter().zip(output.as_chunks_mut::<4>().0) {
-                let gray = row[source_x];
-                rgba.copy_from_slice(&[gray, gray, gray, 255]);
-            }
-        }
-        PngColorType::GrayscaleAlpha => {
-            for (&source_x, rgba) in x_indices.iter().zip(output.as_chunks_mut::<4>().0) {
-                let source_offset = source_x * 2;
-                let gray = row[source_offset];
-                rgba.copy_from_slice(&[gray, gray, gray, row[source_offset + 1]]);
-            }
-        }
-        PngColorType::Rgb => {
-            for (&source_x, rgba) in x_indices.iter().zip(output.as_chunks_mut::<4>().0) {
-                let source_offset = source_x * 3;
-                rgba.copy_from_slice(&[
-                    row[source_offset],
-                    row[source_offset + 1],
-                    row[source_offset + 2],
-                    255,
-                ]);
-            }
-        }
-        PngColorType::Rgba => {
-            for (&source_x, rgba) in x_indices.iter().zip(output.as_chunks_mut::<4>().0) {
-                let source_offset = source_x * 4;
-                rgba.copy_from_slice(&row[source_offset..source_offset + 4]);
-            }
-        }
-        PngColorType::Indexed => return Err("Indexed PNG row was not expanded".to_owned()),
-    }
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use crate::worker::{
-        prepare_image_with_strategy, DecodeBackend, DecodeStrategy, PageError, MAX_TARGET_LONG_EDGE,
+        prepare_image_with_strategy, DecodeBackend, DecodeOptions, DecodeStrategy, PageError,
+        MAX_TARGET_LONG_EDGE,
     };
     use image::{ImageBuffer, ImageFormat, Rgba};
     use std::io::Cursor;
@@ -722,14 +665,14 @@ mod tests {
     #[test]
     fn exact_original_row_helper_skips_sampled_targets() {
         let target = MAX_TARGET_LONG_EDGE;
-        let bytes = encoded_png(target * 2, 1);
+        let bytes = encoded_png(target * 4, 4);
 
         assert!(matches!(
             super::prepare_exact_original_with_png_rows(&bytes, target),
             Ok(None)
         ));
         assert!(matches!(
-            super::prepare_image_with_png_rows(&bytes, target),
+            super::prepare_image_with_png_rows(&bytes, target, DecodeOptions::default()),
             Ok(super::PngRowResult::Sampled(_))
         ));
     }

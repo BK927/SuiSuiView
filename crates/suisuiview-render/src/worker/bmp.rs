@@ -1,12 +1,16 @@
 use super::{
-    clamp_target_long_edge, decoded_byte_size, display_dimensions, prepared_page_from_rgba,
-    reject_oversized_original, sampled_index_map, DecodeBackend, PageError, PreparedPage,
-    BMP_SAMPLED_MIN_RATIO,
+    band_resize::RgbaBandResizer, clamp_target_long_edge, display_dimensions,
+    prepared_page_from_rgba, reject_oversized_original, DecodeBackend, DecodeOptions, PageError,
+    PreparedPage, BMP_SAMPLED_MIN_RATIO,
 };
 
+/// Stream BMP rows through a banded resize with the configured display filter.
+/// Working memory is bounded by `display_width x source_height` instead of the
+/// full decoded image.
 pub(super) fn prepare_image_with_sampled_bmp(
     bytes: &[u8],
     target_long_edge: u32,
+    options: DecodeOptions,
 ) -> Result<Option<PreparedPage>, PageError> {
     let Some(header) = parse_bmp_header(bytes)? else {
         return Ok(None);
@@ -20,7 +24,7 @@ pub(super) fn prepare_image_with_sampled_bmp(
         return Ok(None);
     }
 
-    let raw = sample_bmp_to_rgba(bytes, &header, display_width, display_height)?;
+    let raw = sample_bmp_to_rgba(bytes, &header, display_width, display_height, options)?;
     prepared_page_from_rgba(
         raw,
         header.width,
@@ -106,49 +110,49 @@ fn sample_bmp_to_rgba(
     header: &BmpHeader,
     display_width: u32,
     display_height: u32,
+    options: DecodeOptions,
 ) -> Result<Vec<u8>, String> {
-    let byte_size = decoded_byte_size(display_width, display_height)?;
-    let mut raw = vec![0u8; byte_size];
     let bytes_per_pixel = usize::from(header.bits_per_pixel / 8);
     let source_width = header.width as usize;
     let source_height = header.height as usize;
-    let display_width = display_width as usize;
-    let display_height = display_height as usize;
-    let x_offsets = sampled_index_map(display_width, source_width)
-        .into_iter()
-        .map(|source_x| source_x.saturating_mul(bytes_per_pixel))
-        .collect::<Vec<_>>();
-    let y_indices = sampled_index_map(display_height, source_height);
-    let output_stride = display_width
+    let resize_filter =
+        options.scale_filter_for(header.width, header.height, display_width, display_height);
+    let mut resizer = RgbaBandResizer::new(
+        header.width,
+        header.height,
+        display_width,
+        display_height,
+        resize_filter,
+    )?;
+    let rgba_row_bytes = source_width
         .checked_mul(4)
-        .ok_or_else(|| "BMP output row size overflows memory limits".to_owned())?;
+        .ok_or_else(|| "BMP RGBA row size overflows memory limits".to_owned())?;
+    let mut rgba_row = vec![0u8; rgba_row_bytes];
 
-    for (out_y, &source_y) in y_indices.iter().enumerate() {
+    for source_y in 0..source_height {
         let row_y = if header.top_down {
             source_y
         } else {
             source_height - 1 - source_y
         };
+        let row_offset = row_y
+            .checked_mul(header.row_stride)
+            .ok_or_else(|| "BMP row offset overflows memory limits".to_owned())?;
         let row_start = header
             .pixel_offset
-            .checked_add(row_y.saturating_mul(header.row_stride))
+            .checked_add(row_offset)
             .ok_or_else(|| "BMP row offset overflows memory limits".to_owned())?;
         let row_end = row_start
             .checked_add(header.row_stride)
             .ok_or_else(|| "BMP row end overflows memory limits".to_owned())?;
-        let output_start = out_y
-            .checked_mul(output_stride)
-            .ok_or_else(|| "BMP output offset overflows memory limits".to_owned())?;
-        let output_end = output_start + output_stride;
-        if row_end > bytes.len() || output_end > raw.len() {
+        if row_end > bytes.len() {
             return Err("BMP pixel data ended unexpectedly".to_owned());
         }
-
         let row = &bytes[row_start..row_end];
-        let output = &mut raw[output_start..output_end];
         match header.bits_per_pixel {
             24 | 32 => {
-                for (&source_offset, rgba) in x_offsets.iter().zip(output.as_chunks_mut::<4>().0) {
+                for (source_x, rgba) in rgba_row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let source_offset = source_x * bytes_per_pixel;
                     rgba.copy_from_slice(&[
                         row[source_offset + 2],
                         row[source_offset + 1],
@@ -159,9 +163,10 @@ fn sample_bmp_to_rgba(
             }
             _ => return Err("Unsupported BMP bit depth reached sampled path".to_owned()),
         }
+        resizer.push_row(&rgba_row)?;
     }
 
-    Ok(raw)
+    resizer.finish()
 }
 
 fn le_u16(bytes: &[u8], offset: usize) -> Result<u16, String> {

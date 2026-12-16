@@ -177,7 +177,7 @@ pub(super) fn image_filter_type(resize_filter: CpuScaleFilter) -> ImageFilterTyp
     }
 }
 
-fn fast_resize_alg(resize_filter: CpuScaleFilter) -> FastResizeAlg {
+pub(super) fn fast_resize_alg(resize_filter: CpuScaleFilter) -> FastResizeAlg {
     match resize_filter {
         CpuScaleFilter::Nearest => FastResizeAlg::Nearest,
         _ => FastResizeAlg::Convolution(fast_filter_type(resize_filter)),
