@@ -25,7 +25,7 @@ mod original;
 pub(in crate::app) use budgets::automatic_total_budget_bytes_for;
 pub(in crate::app) use budgets::{
     cache_budget_bytes, effective_total_budget_bytes, gpu_intermediate_texture_budget_bytes,
-    gpu_source_texture_budget_bytes, texture_cache_budget_cap_bytes,
+    gpu_source_texture_budget_bytes, system_total_memory_bytes, texture_cache_budget_cap_bytes,
 };
 // The nominal total is an input to the per-pool budgets rather than a number any
 // surface shows on its own (the settings window prints

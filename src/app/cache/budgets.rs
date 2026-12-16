@@ -15,7 +15,7 @@ pub(in crate::app) fn cache_budget_bytes(settings: &AppSettings) -> usize {
 
 /// System RAM in bytes, queried once via sysinfo and cached for the process lifetime. Shared by
 /// every automatic budget so the total-memory heuristic reads physical RAM exactly once.
-fn system_total_memory_bytes() -> usize {
+pub(in crate::app) fn system_total_memory_bytes() -> usize {
     static SYSTEM_TOTAL_MEMORY: OnceLock<usize> = OnceLock::new();
     *SYSTEM_TOTAL_MEMORY.get_or_init(|| {
         sysinfo::System::new_with_specifics(

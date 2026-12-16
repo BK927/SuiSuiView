@@ -50,9 +50,17 @@ fn truncated_animated_gif() -> Vec<u8> {
     }
     bytes.truncate(bytes.len() - 4);
     assert!(crate::core::worker::detect_animated_format(&bytes).is_some());
+    let plan = crate::core::worker::plan_animation(
+        Arc::from(bytes.as_slice()),
+        1024,
+        crate::core::worker::DecodeOptions::default(),
+        usize::MAX,
+        &|| false,
+    );
     assert!(!matches!(
-        crate::core::worker::decode_animation_frames(&bytes, 1024),
-        Ok(Some(_))
+        plan,
+        Ok(crate::core::worker::AnimationPlan::AllFrames(_)
+            | crate::core::worker::AnimationPlan::Stream(_))
     ));
     bytes
 }

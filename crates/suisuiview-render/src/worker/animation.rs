@@ -1,4 +1,4 @@
-//! Detection and bounded frame decoding for animated images (GIF, Animated WebP, APNG).
+//! Detection and streaming frame decoding for animated images (GIF, Animated WebP, APNG).
 //!
 //! Static pages stay on the normal single-frame prepare pipeline; only pages
 //! flagged as animated by [`detect_animated_format`] trigger on-demand frame
@@ -24,14 +24,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use suisuiview_state::state::CpuScaleFilter;
 
-/// Memory budget for a single decoded animation's RGBA frames (64 MiB). Frames
-/// are decoded small enough that the whole animation fits.
-pub const MAX_ANIMATION_MEMORY_BYTES: usize = 64 * 1024 * 1024;
-/// Upper bound on frames per animation; longer ones stay a still first frame.
-pub const MAX_ANIMATION_FRAMES: usize = 600;
-/// Cap decoded animation frame dimensions so 4K multi-frame animations fit the
-/// memory budget cleanly.
-pub const MAX_ANIMATION_LONG_EDGE: u32 = 2048;
+/// A container that declares more frames than this is treated as hostile input
+/// and planned as [`AnimationPlan::NotAnimated`].
+const MAX_DECLARED_ANIMATION_FRAMES: usize = 100_000;
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnimatedFormat {
@@ -81,75 +77,142 @@ pub fn detect_animated_format(bytes: &[u8]) -> Option<AnimatedFormat> {
     None
 }
 
-/// Decode every frame of an animated GIF, Animated WebP, or APNG using
-/// default decode options; see [`decode_animation_frames_with_options`].
-pub fn decode_animation_frames(
-    bytes: &[u8],
-    target_long_edge: u32,
-) -> Result<Option<DecodedAnimation>, PageError> {
-    decode_animation_frames_with_options(bytes, target_long_edge, DecodeOptions::default())
+/// Outcome of planning playback for a page's encoded bytes.
+pub enum AnimationPlan {
+    /// The bytes are not a multi-frame animation, or declare more than 100,000
+    /// frames (treated as hostile input).
+    NotAnimated,
+    /// Planning was cancelled before playback could be prepared.
+    Cancelled,
+    /// Every frame fits the caller's allowance and is already decoded.
+    AllFrames(DecodedAnimation),
+    /// Frames are decoded one at a time to keep memory independent of length.
+    Stream(AnimationStream),
 }
 
-/// Decode every frame of an animated GIF, Animated WebP, or APNG, honoring
-/// embedded ICC profile and EXIF orientation settings from `options`.
+/// A streaming frame decoder that owns its encoded bytes and decoder state.
 ///
-/// Frames are decoded at most at `target_long_edge`, and smaller when needed
-/// so all of them fit [`MAX_ANIMATION_MEMORY_BYTES`]: a long animation plays
-/// whole at a lower resolution rather than looping only its beginning.
-///
-/// Returns `Ok(None)` (the page stays a still first frame) if the image is not
-/// animated, decodes fewer than 2 frames, or has more than
-/// [`MAX_ANIMATION_FRAMES`] frames.
-pub fn decode_animation_frames_with_options(
-    bytes: &[u8],
-    target_long_edge: u32,
-    options: DecodeOptions,
-) -> Result<Option<DecodedAnimation>, PageError> {
-    decode_animation_frames_until(bytes, target_long_edge, options, &|| false)
+/// `next_frame` decodes one frame at a time and returns `None` after the last
+/// frame of a pass; `restart` rebuilds the decoder from the first frame.
+pub struct AnimationStream {
+    bytes: Arc<[u8]>,
+    format: AnimatedFormat,
+    loop_count: AnimationLoopCount,
+    declared_frame_count: usize,
+    original_width: usize,
+    original_height: usize,
+    display_width: u32,
+    display_height: u32,
+    frame_width: usize,
+    frame_height: usize,
+    downscale_filter: CpuScaleFilter,
+    icc_transform: Option<Transform<u8, u8>>,
+    orientation: Option<Orientation>,
+    frames: image::Frames<'static>,
 }
 
-/// [`decode_animation_frames_with_options`] that checks `is_cancelled` before
-/// each frame and returns `Ok(None)` as soon as it reports true, so a decode
-/// nobody needs any more stops within one frame.
-pub fn decode_animation_frames_until(
-    bytes: &[u8],
-    target_long_edge: u32,
-    options: DecodeOptions,
-    is_cancelled: &dyn Fn() -> bool,
-) -> Result<Option<DecodedAnimation>, PageError> {
-    decode_animation_frames_within(
-        bytes,
-        target_long_edge,
-        options,
-        MAX_ANIMATION_MEMORY_BYTES,
-        is_cancelled,
-    )
-}
-
-fn decode_animation_frames_within(
-    bytes: &[u8],
-    target_long_edge: u32,
-    options: DecodeOptions,
-    memory_budget: usize,
-    is_cancelled: &dyn Fn() -> bool,
-) -> Result<Option<DecodedAnimation>, PageError> {
-    let Some(format) = detect_animated_format(bytes) else {
-        return Ok(None);
-    };
-    let frame_count = match format {
-        AnimatedFormat::Gif => count_gif_frames(bytes, MAX_ANIMATION_FRAMES + 1),
-        AnimatedFormat::Webp => count_webp_frames(bytes),
-        AnimatedFormat::Apng => apng_frame_count(bytes).map_or(0, |count| count as usize),
-    };
-    if frame_count > MAX_ANIMATION_FRAMES {
-        return Ok(None);
+impl AnimationStream {
+    /// Decode the next frame of the current pass, or `None` after its last frame.
+    pub fn next_frame(&mut self) -> Result<Option<AnimatedFrame>, PageError> {
+        let Some(frame_result) = self.frames.next() else {
+            return Ok(None);
+        };
+        let frame = frame_result.map_err(|error| error.to_string())?;
+        let (numer_ms, denom_ms) = frame.delay().numer_denom_ms();
+        let delay = normalize_frame_delay(numer_ms, denom_ms, self.format);
+        let rgba: RgbaImage = frame.into_buffer();
+        let scaled = if rgba.width() != self.display_width || rgba.height() != self.display_height {
+            resize_rgba(
+                &rgba,
+                self.display_width,
+                self.display_height,
+                self.downscale_filter,
+            )
+        } else {
+            rgba
+        };
+        let mut raw = scaled.into_raw();
+        if let Some(transform) = &self.icc_transform {
+            transform.transform_in_place(&mut raw);
+        }
+        let (frame_width, frame_height, raw) = match self.orientation {
+            Some(orientation) => apply_exif_orientation_to_rgba(
+                self.display_width as usize,
+                self.display_height as usize,
+                raw,
+                orientation,
+            ),
+            None => (
+                self.display_width as usize,
+                self.display_height as usize,
+                raw,
+            ),
+        };
+        Ok(Some(AnimatedFrame {
+            pixels: PagePixels::Rgba(Arc::from(raw)),
+            width: frame_width,
+            height: frame_height,
+            delay,
+        }))
     }
-    let capped_target = target_long_edge.clamp(256, MAX_ANIMATION_LONG_EDGE);
+
+    /// Rebuild the decoder from the first frame of the owned bytes.
+    pub fn restart(&mut self) -> Result<(), PageError> {
+        let opened = open_animation(&self.bytes, self.format)?
+            .ok_or_else(|| PageError::Detail("Animation decoder could not restart".to_owned()))?;
+        self.frames = opened.frames;
+        Ok(())
+    }
+
+    pub fn format(&self) -> AnimatedFormat {
+        self.format
+    }
+
+    pub fn loop_count(&self) -> AnimationLoopCount {
+        self.loop_count
+    }
+
+    pub fn original_dimensions(&self) -> (usize, usize) {
+        (self.original_width, self.original_height)
+    }
+
+    pub fn frame_dimensions(&self) -> (usize, usize) {
+        (self.frame_width, self.frame_height)
+    }
+
+    pub fn declared_frame_count(&self) -> usize {
+        self.declared_frame_count
+    }
+}
+
+/// Plan playback for an animated GIF, Animated WebP, or APNG.
+///
+/// The frame size is `display_dimensions(original, target_long_edge.max(256))`:
+/// full display resolution, never upscaled, with no fixed long-edge cap or
+/// shrinking to fit a budget. If every declared frame fits `all_frames_allowance`,
+/// all frames are decoded; otherwise (or if the container under-declared its
+/// frame count) an [`AnimationStream`] is returned. A container declaring more
+/// than 100,000 frames is treated as hostile input and returns
+/// [`AnimationPlan::NotAnimated`].
+pub fn plan_animation(
+    bytes: Arc<[u8]>,
+    target_long_edge: u32,
+    options: DecodeOptions,
+    all_frames_allowance: usize,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<AnimationPlan, PageError> {
+    let Some(format) = detect_animated_format(&bytes) else {
+        return Ok(AnimationPlan::NotAnimated);
+    };
+    let declared_frame_count = declared_animation_frame_count(&bytes, format);
+    if declared_frame_count > MAX_DECLARED_ANIMATION_FRAMES {
+        return Ok(AnimationPlan::NotAnimated);
+    }
     let metadata = if format == AnimatedFormat::Gif {
         Default::default()
     } else {
         read_image_metadata(
-            bytes,
+            &bytes,
             options.apply_embedded_icc,
             options.apply_exif_orientation,
         )
@@ -168,50 +231,183 @@ fn decode_animation_frames_within(
     } else {
         None
     };
-    let frame_post = FramePostProcess {
-        downscale_filter: options.cpu_downscale_filter,
-        icc_transform: icc_transform.as_ref(),
-        orientation,
-        frame_count,
-        memory_budget,
-        is_cancelled,
+    let loop_count = match format {
+        AnimatedFormat::Gif => gif_loop_count(&bytes),
+        AnimatedFormat::Webp => webp_loop_count(&bytes),
+        AnimatedFormat::Apng => apng_loop_count(&bytes),
     };
+    let Some(opened) = open_animation(&bytes, format)? else {
+        return Ok(AnimationPlan::NotAnimated);
+    };
+    let (display_width, display_height) = display_dimensions(
+        opened.original_width,
+        opened.original_height,
+        target_long_edge.max(256),
+    )?;
+    let swaps_dimensions = orientation.is_some_and(orientation_swaps_dimensions);
+    let (frame_width, frame_height) = if swaps_dimensions {
+        (display_height as usize, display_width as usize)
+    } else {
+        (display_width as usize, display_height as usize)
+    };
+    let (original_width, original_height) = if swaps_dimensions {
+        (
+            opened.original_height as usize,
+            opened.original_width as usize,
+        )
+    } else {
+        (
+            opened.original_width as usize,
+            opened.original_height as usize,
+        )
+    };
+    let mut stream = AnimationStream {
+        bytes,
+        format,
+        loop_count,
+        declared_frame_count,
+        original_width,
+        original_height,
+        display_width,
+        display_height,
+        frame_width,
+        frame_height,
+        downscale_filter: options.cpu_downscale_filter,
+        icc_transform,
+        orientation,
+        frames: opened.frames,
+    };
+    let frame_bytes = frame_width.saturating_mul(frame_height).saturating_mul(4);
+    let declared_bytes = declared_frame_count.saturating_mul(frame_bytes);
+
+    if declared_bytes <= all_frames_allowance {
+        let mut frames = Vec::with_capacity(declared_frame_count);
+        let mut total_bytes = 0usize;
+        let mut decoded_frames = 0usize;
+        loop {
+            if is_cancelled() {
+                return Ok(AnimationPlan::Cancelled);
+            }
+            let Some(frame) = stream.next_frame()? else {
+                break;
+            };
+            decoded_frames += 1;
+            total_bytes = total_bytes.saturating_add(frame.pixels.byte_len());
+            if total_bytes > all_frames_allowance {
+                let had_two_frames = decoded_frames >= 2;
+                drop(frame);
+                drop(frames);
+                if !had_two_frames {
+                    if is_cancelled() {
+                        return Ok(AnimationPlan::Cancelled);
+                    }
+                    if stream.next_frame()?.is_none() {
+                        return Ok(AnimationPlan::NotAnimated);
+                    }
+                }
+                stream.restart()?;
+                return Ok(AnimationPlan::Stream(stream));
+            }
+            frames.push(frame);
+        }
+        if frames.len() < 2 {
+            return Ok(AnimationPlan::NotAnimated);
+        }
+        return Ok(AnimationPlan::AllFrames(DecodedAnimation {
+            format,
+            original_width,
+            original_height,
+            frames,
+            loop_count,
+            total_bytes,
+        }));
+    }
+
+    if is_cancelled() {
+        return Ok(AnimationPlan::Cancelled);
+    }
+    if stream.next_frame()?.is_none() {
+        return Ok(AnimationPlan::NotAnimated);
+    }
+    if is_cancelled() {
+        return Ok(AnimationPlan::Cancelled);
+    }
+    if stream.next_frame()?.is_none() {
+        return Ok(AnimationPlan::NotAnimated);
+    }
+    stream.restart()?;
+    Ok(AnimationPlan::Stream(stream))
+}
+
+
+struct OpenedAnimation {
+    frames: image::Frames<'static>,
+    original_width: u32,
+    original_height: u32,
+}
+
+fn open_animation(
+    bytes: &Arc<[u8]>,
+    format: AnimatedFormat,
+) -> Result<Option<OpenedAnimation>, PageError> {
     match format {
-        AnimatedFormat::Gif => decode_gif_animation(bytes, capped_target, frame_post),
-        AnimatedFormat::Webp => decode_webp_animation(bytes, capped_target, frame_post),
-        AnimatedFormat::Apng => decode_apng_animation(bytes, capped_target, frame_post),
+        AnimatedFormat::Gif => {
+            let mut decoder =
+                GifDecoder::new(Cursor::new(Arc::clone(bytes))).map_err(|e| e.to_string())?;
+            decoder
+                .set_limits(decode_limits())
+                .map_err(|e| e.to_string())?;
+            let (original_width, original_height) = decoder.dimensions();
+            reject_oversized_original(original_width, original_height)?;
+            Ok(Some(OpenedAnimation {
+                frames: decoder.into_frames(),
+                original_width,
+                original_height,
+            }))
+        }
+        AnimatedFormat::Webp => {
+            let mut decoder =
+                WebPDecoder::new(Cursor::new(Arc::clone(bytes))).map_err(|e| e.to_string())?;
+            decoder
+                .set_limits(decode_limits())
+                .map_err(|e| e.to_string())?;
+            if !decoder.has_animation() {
+                return Ok(None);
+            }
+            let (original_width, original_height) = decoder.dimensions();
+            reject_oversized_original(original_width, original_height)?;
+            Ok(Some(OpenedAnimation {
+                frames: decoder.into_frames(),
+                original_width,
+                original_height,
+            }))
+        }
+        AnimatedFormat::Apng => {
+            let decoder = PngDecoder::with_limits(Cursor::new(Arc::clone(bytes)), decode_limits())
+                .map_err(|e| e.to_string())?;
+            if !decoder.is_apng().map_err(|e| e.to_string())? {
+                return Ok(None);
+            }
+            let (original_width, original_height) = decoder.dimensions();
+            reject_oversized_original(original_width, original_height)?;
+            let apng = decoder.apng().map_err(|e| e.to_string())?;
+            Ok(Some(OpenedAnimation {
+                frames: apng.into_frames(),
+                original_width,
+                original_height,
+            }))
+        }
     }
 }
 
-#[derive(Clone, Copy)]
-struct FramePostProcess<'a> {
-    downscale_filter: CpuScaleFilter,
-    icc_transform: Option<&'a Transform<u8, u8>>,
-    orientation: Option<Orientation>,
-    /// Frames the container declares (0 when unknown); sizes the frames.
-    frame_count: usize,
-    memory_budget: usize,
-    is_cancelled: &'a dyn Fn() -> bool,
-}
-
-/// The largest size at or below `width`×`height`, same aspect, at which
-/// `frame_count` RGBA frames fit `memory_budget`; `None` if none does.
-fn fit_frames_in_budget(
-    width: u32,
-    height: u32,
-    frame_count: usize,
-    memory_budget: usize,
-) -> Option<(u32, u32)> {
-    let frame_budget = memory_budget / frame_count.max(1);
-    let frame_bytes = |w: u32, h: u32| (w as usize) * (h as usize) * 4;
-    let full = frame_bytes(width, height);
-    if full <= frame_budget {
-        return Some((width, height));
+fn declared_animation_frame_count(bytes: &[u8], format: AnimatedFormat) -> usize {
+    match format {
+        AnimatedFormat::Gif => count_gif_frames(bytes, MAX_DECLARED_ANIMATION_FRAMES + 1),
+        AnimatedFormat::Webp => count_webp_frames(bytes),
+        AnimatedFormat::Apng => {
+            apng_frame_count(bytes).map_or(0, |count| usize::try_from(count).unwrap_or(usize::MAX))
+        }
     }
-    let scale = (frame_budget as f64 / full as f64).sqrt();
-    let fitted_w = ((f64::from(width) * scale).floor() as u32).max(1);
-    let fitted_h = ((f64::from(height) * scale).floor() as u32).max(1);
-    (frame_bytes(fitted_w, fitted_h) <= frame_budget).then_some((fitted_w, fitted_h))
 }
 
 /// Normalize frame delay following browser/viewer conventions:
@@ -240,160 +436,6 @@ pub fn normalize_frame_delay(numer_ms: u32, denom_ms: u32, format: AnimatedForma
         }
     };
     Duration::from_millis(clamped_ms)
-}
-
-fn decode_gif_animation(
-    bytes: &[u8],
-    target_long_edge: u32,
-    post: FramePostProcess<'_>,
-) -> Result<Option<DecodedAnimation>, PageError> {
-    let mut decoder = GifDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
-    decoder
-        .set_limits(decode_limits())
-        .map_err(|e| e.to_string())?;
-    let (orig_w, orig_h) = decoder.dimensions();
-    reject_oversized_original(orig_w, orig_h)?;
-    let loop_count = gif_loop_count(bytes);
-    collect_frames(
-        AnimatedFormat::Gif,
-        orig_w,
-        orig_h,
-        target_long_edge,
-        loop_count,
-        post,
-        decoder.into_frames(),
-    )
-}
-
-fn decode_webp_animation(
-    bytes: &[u8],
-    target_long_edge: u32,
-    post: FramePostProcess<'_>,
-) -> Result<Option<DecodedAnimation>, PageError> {
-    let mut decoder = WebPDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
-    decoder
-        .set_limits(decode_limits())
-        .map_err(|e| e.to_string())?;
-    if !decoder.has_animation() {
-        return Ok(None);
-    }
-    let (orig_w, orig_h) = decoder.dimensions();
-    reject_oversized_original(orig_w, orig_h)?;
-    let loop_count = webp_loop_count(bytes);
-    collect_frames(
-        AnimatedFormat::Webp,
-        orig_w,
-        orig_h,
-        target_long_edge,
-        loop_count,
-        post,
-        decoder.into_frames(),
-    )
-}
-
-fn decode_apng_animation(
-    bytes: &[u8],
-    target_long_edge: u32,
-    post: FramePostProcess<'_>,
-) -> Result<Option<DecodedAnimation>, PageError> {
-    let decoder =
-        PngDecoder::with_limits(Cursor::new(bytes), decode_limits()).map_err(|e| e.to_string())?;
-    if !decoder.is_apng().map_err(|e| e.to_string())? {
-        return Ok(None);
-    }
-    let (orig_w, orig_h) = decoder.dimensions();
-    reject_oversized_original(orig_w, orig_h)?;
-    let loop_count = apng_loop_count(bytes);
-    let apng = decoder.apng().map_err(|e| e.to_string())?;
-    collect_frames(
-        AnimatedFormat::Apng,
-        orig_w,
-        orig_h,
-        target_long_edge,
-        loop_count,
-        post,
-        apng.into_frames(),
-    )
-}
-
-fn collect_frames<'a>(
-    format: AnimatedFormat,
-    orig_w: u32,
-    orig_h: u32,
-    target_long_edge: u32,
-    loop_count: AnimationLoopCount,
-    post: FramePostProcess<'_>,
-    iter: image::Frames<'a>,
-) -> Result<Option<DecodedAnimation>, PageError> {
-    let (display_w, display_h) = display_dimensions(orig_w, orig_h, target_long_edge)?;
-    let Some((display_w, display_h)) =
-        fit_frames_in_budget(display_w, display_h, post.frame_count, post.memory_budget)
-    else {
-        return Ok(None);
-    };
-    let mut frames = Vec::new();
-    let mut total_bytes = 0usize;
-
-    for frame_result in iter {
-        if (post.is_cancelled)() {
-            return Ok(None);
-        }
-        // Past either cap the container under-declared its frames; a loop of
-        // only the first part would be wrong, so the page stays still.
-        if frames.len() >= MAX_ANIMATION_FRAMES {
-            return Ok(None);
-        }
-        let frame = frame_result.map_err(|e| e.to_string())?;
-        let (numer_ms, denom_ms) = frame.delay().numer_denom_ms();
-        let delay = normalize_frame_delay(numer_ms, denom_ms, format);
-        let rgba: RgbaImage = frame.into_buffer();
-        let scaled = if rgba.width() != display_w || rgba.height() != display_h {
-            resize_rgba(&rgba, display_w, display_h, post.downscale_filter)
-        } else {
-            rgba
-        };
-        let mut raw = scaled.into_raw();
-        if let Some(transform) = post.icc_transform {
-            transform.transform_in_place(&mut raw);
-        }
-        let (frame_w, frame_h, raw) = match post.orientation {
-            Some(orientation) => {
-                apply_exif_orientation_to_rgba(display_w as usize, display_h as usize, raw, orientation)
-            }
-            None => (display_w as usize, display_h as usize, raw),
-        };
-        let frame_bytes = raw.len();
-        if total_bytes.saturating_add(frame_bytes) > post.memory_budget {
-            return Ok(None);
-        }
-        total_bytes = total_bytes.saturating_add(frame_bytes);
-        frames.push(AnimatedFrame {
-            pixels: PagePixels::Rgba(Arc::from(raw)),
-            width: frame_w,
-            height: frame_h,
-            delay,
-        });
-    }
-
-    if frames.len() < 2 {
-        return Ok(None);
-    }
-
-    let (original_width, original_height) =
-        if post.orientation.is_some_and(orientation_swaps_dimensions) {
-            (orig_h as usize, orig_w as usize)
-        } else {
-            (orig_w as usize, orig_h as usize)
-        };
-
-    Ok(Some(DecodedAnimation {
-        format,
-        original_width,
-        original_height,
-        frames,
-        loop_count,
-        total_bytes,
-    }))
 }
 
 fn is_animated_png_header(bytes: &[u8]) -> bool {
@@ -612,10 +654,8 @@ mod tests {
             let mut encoder = png::Encoder::new(&mut bytes, 4, 4);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
-            if frame_count > 1 {
-                encoder.set_animated(frame_count, num_plays).unwrap();
-                encoder.set_frame_delay(1, 20).unwrap(); // 50 ms
-            }
+            encoder.set_animated(frame_count, num_plays).unwrap();
+            encoder.set_frame_delay(1, 20).unwrap(); // 50 ms
             let mut writer = encoder.write_header().unwrap();
             for i in 0..frame_count {
                 let pixel = if i % 2 == 0 {
@@ -694,6 +734,187 @@ mod tests {
         riff
     }
 
+    fn plan_for_test(
+        bytes: &[u8],
+        target_long_edge: u32,
+        options: DecodeOptions,
+        all_frames_allowance: usize,
+    ) -> AnimationPlan {
+        plan_animation(
+            Arc::from(bytes),
+            target_long_edge,
+            options,
+            all_frames_allowance,
+            &|| false,
+        )
+        .expect("plan animation")
+    }
+
+    fn drain_frames(stream: &mut AnimationStream) -> Vec<AnimatedFrame> {
+        let mut frames = Vec::new();
+        while let Some(frame) = stream.next_frame().expect("decode streamed frame") {
+            frames.push(frame);
+        }
+        frames
+    }
+
+    fn assert_frames_equal(actual: &[AnimatedFrame], expected: &[AnimatedFrame]) {
+        assert_eq!(actual.len(), expected.len());
+        for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+            assert_eq!(actual.width, expected.width, "frame {index} width");
+            assert_eq!(actual.height, expected.height, "frame {index} height");
+            assert_eq!(actual.delay, expected.delay, "frame {index} delay");
+            assert_eq!(
+                actual.pixels.as_slice(),
+                expected.pixels.as_slice(),
+                "frame {index} pixels"
+            );
+        }
+    }
+
+    fn metadata_options(apply_embedded_icc: bool, apply_exif_orientation: bool) -> DecodeOptions {
+        DecodeOptions {
+            apply_embedded_icc,
+            apply_exif_orientation,
+            ..DecodeOptions::default()
+        }
+    }
+
+    fn distinct_color(index: usize) -> [u8; 4] {
+        [
+            (index % 256) as u8,
+            (index / 256) as u8,
+            255 - (index % 256) as u8,
+            255,
+        ]
+    }
+
+    fn distinct_color_gif(frame_count: usize, base_delay_cs: u16) -> Vec<u8> {
+        let side = 2u16;
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = gif::Encoder::new(&mut bytes, side, side, &[]).unwrap();
+            encoder.set_repeat(gif::Repeat::Finite(4)).unwrap();
+            for index in 0..frame_count {
+                let [red, green, blue, _] = distinct_color(index);
+                let frame = gif::Frame {
+                    width: side,
+                    height: side,
+                    delay: base_delay_cs + (index % 4) as u16,
+                    palette: Some(vec![red, green, blue, 0, 0, 0]),
+                    buffer: std::borrow::Cow::Owned(vec![0; usize::from(side) * usize::from(side)]),
+                    ..Default::default()
+                };
+                encoder.write_frame(&frame).unwrap();
+            }
+        }
+        bytes
+    }
+
+    fn hostile_declared_gif(frame_count: usize) -> Vec<u8> {
+        let mut bytes = b"GIF89a".to_vec();
+        bytes.extend_from_slice(&[1, 0, 1, 0, 0x80, 0, 0]);
+        bytes.extend_from_slice(&[0, 0, 0, 255, 255, 255]);
+        for _ in 0..frame_count {
+            bytes.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0x00, 0x02, 0x01, 0x00, 0x00]);
+        }
+        bytes.push(0x3B);
+        bytes
+    }
+
+    fn synthetic_apng_with_metadata(
+        width: u32,
+        height: u32,
+        icc_profile: Option<Vec<u8>>,
+        exif_metadata: Option<Vec<u8>>,
+    ) -> Vec<u8> {
+        let mut info = png::Info::with_size(width, height);
+        info.color_type = png::ColorType::Rgba;
+        info.bit_depth = png::BitDepth::Eight;
+        info.icc_profile = icc_profile.map(std::borrow::Cow::Owned);
+        info.exif_metadata = exif_metadata.map(std::borrow::Cow::Owned);
+        info.animation_control = Some(png::AnimationControl {
+            num_frames: 2,
+            num_plays: 0,
+        });
+        info.frame_control = Some(png::FrameControl {
+            width,
+            height,
+            ..Default::default()
+        });
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::with_info(&mut bytes, info).unwrap();
+            encoder.set_frame_delay(1, 20).unwrap(); // 50 ms
+            let mut writer = encoder.write_header().unwrap();
+            for frame_index in 0..2u32 {
+                let mut frame = Vec::with_capacity(width as usize * height as usize * 4);
+                for y in 0..height {
+                    for x in 0..width {
+                        let pixel = if frame_index == 0 {
+                            [200, 80, 40, 255]
+                        } else {
+                            [
+                                (20 + x * 35) as u8,
+                                (30 + y * 40) as u8,
+                                (50 + (x + y) * 15) as u8,
+                                255,
+                            ]
+                        };
+                        frame.extend_from_slice(&pixel);
+                    }
+                }
+                writer.write_image_data(&frame).unwrap();
+            }
+        }
+        bytes
+    }
+
+    fn wide_gamut_icc_profile() -> Vec<u8> {
+        let white = lcms2::CIExyY {
+            x: 0.3127,
+            y: 0.3290,
+            Y: 1.0,
+        };
+        let primaries = lcms2::CIExyYTRIPLE {
+            Red: lcms2::CIExyY {
+                x: 0.708,
+                y: 0.292,
+                Y: 1.0,
+            },
+            Green: lcms2::CIExyY {
+                x: 0.170,
+                y: 0.797,
+                Y: 1.0,
+            },
+            Blue: lcms2::CIExyY {
+                x: 0.131,
+                y: 0.046,
+                Y: 1.0,
+            },
+        };
+        let transfer = lcms2::ToneCurve::new(1.8);
+        lcms2::Profile::new_rgb(&white, &primaries, &[&transfer, &transfer, &transfer])
+            .expect("wide-gamut RGB profile")
+            .icc()
+            .expect("serialize ICC profile")
+    }
+
+    fn rotate90_exif() -> Vec<u8> {
+        let mut exif = Vec::new();
+        exif.extend_from_slice(b"II");
+        exif.extend_from_slice(&42u16.to_le_bytes());
+        exif.extend_from_slice(&8u32.to_le_bytes());
+        exif.extend_from_slice(&1u16.to_le_bytes());
+        exif.extend_from_slice(&0x0112u16.to_le_bytes());
+        exif.extend_from_slice(&3u16.to_le_bytes());
+        exif.extend_from_slice(&1u32.to_le_bytes());
+        exif.extend_from_slice(&6u16.to_le_bytes());
+        exif.extend_from_slice(&[0, 0]);
+        exif.extend_from_slice(&0u32.to_le_bytes());
+        exif
+    }
+
     #[test]
     fn static_images_are_not_detected_as_animated() {
         assert_eq!(
@@ -709,9 +930,11 @@ mod tests {
         let bytes = synthetic_gif(3, 8, gif::Repeat::Finite(2));
         assert_eq!(detect_animated_format(&bytes), Some(AnimatedFormat::Gif));
 
-        let anim = decode_animation_frames(&bytes, 1024)
-            .expect("decode gif")
-            .expect("should be animated");
+        let AnimationPlan::AllFrames(anim) =
+            plan_for_test(&bytes, 1024, DecodeOptions::default(), usize::MAX)
+        else {
+            panic!("expected all frames");
+        };
         assert_eq!(anim.format, AnimatedFormat::Gif);
         assert_eq!(anim.frames.len(), 3);
         // NETSCAPE2.0 repeat=2 means 2 additional repeats (3 total plays).
@@ -723,9 +946,11 @@ mod tests {
         );
 
         let single_play = synthetic_gif(2, 8, gif::Repeat::Finite(0));
-        let single_anim = decode_animation_frames(&single_play, 1024)
-            .expect("decode single-play gif")
-            .expect("should be animated");
+        let AnimationPlan::AllFrames(single_anim) =
+            plan_for_test(&single_play, 1024, DecodeOptions::default(), usize::MAX)
+        else {
+            panic!("expected all frames");
+        };
         assert_eq!(single_anim.loop_count, AnimationLoopCount::Finite(1));
     }
 
@@ -734,9 +959,11 @@ mod tests {
         let bytes = synthetic_apng(2, 0);
         assert_eq!(detect_animated_format(&bytes), Some(AnimatedFormat::Apng));
 
-        let anim = decode_animation_frames(&bytes, 1024)
-            .expect("decode apng")
-            .expect("should be animated");
+        let AnimationPlan::AllFrames(anim) =
+            plan_for_test(&bytes, 1024, DecodeOptions::default(), usize::MAX)
+        else {
+            panic!("expected all frames");
+        };
         assert_eq!(anim.format, AnimatedFormat::Apng);
         assert_eq!(anim.frames.len(), 2);
         assert_eq!(anim.loop_count, AnimationLoopCount::Infinite);
@@ -752,9 +979,11 @@ mod tests {
         let bytes = synthetic_animated_webp(3);
         assert_eq!(detect_animated_format(&bytes), Some(AnimatedFormat::Webp));
 
-        let anim = decode_animation_frames(&bytes, 1024)
-            .expect("decode webp")
-            .expect("should be animated");
+        let AnimationPlan::AllFrames(anim) =
+            plan_for_test(&bytes, 1024, DecodeOptions::default(), usize::MAX)
+        else {
+            panic!("expected all frames");
+        };
         assert_eq!(anim.format, AnimatedFormat::Webp);
         assert_eq!(anim.frames.len(), 2);
         assert_eq!(anim.loop_count, AnimationLoopCount::Finite(3));
@@ -766,20 +995,28 @@ mod tests {
         );
     }
 
-    fn square_gif(side: u16, frame_count: usize) -> Vec<u8> {
+    fn solid_gif(width: u16, height: u16, frame_count: usize) -> Vec<u8> {
         let mut bytes = Vec::new();
         {
             let palette = [255, 0, 0, 0, 0, 255];
-            let mut encoder = gif::Encoder::new(&mut bytes, side, side, &palette).unwrap();
+            let mut encoder = gif::Encoder::new(&mut bytes, width, height, &palette).unwrap();
             encoder.set_repeat(gif::Repeat::Infinite).unwrap();
-            let pixels = usize::from(side) * usize::from(side);
+            let pixels = usize::from(width) * usize::from(height);
             for i in 0..frame_count {
-                let frame =
-                    gif::Frame::from_indexed_pixels(side, side, vec![(i % 2) as u8; pixels], None);
+                let frame = gif::Frame::from_indexed_pixels(
+                    width,
+                    height,
+                    vec![(i % 2) as u8; pixels],
+                    None,
+                );
                 encoder.write_frame(&frame).unwrap();
             }
         }
         bytes
+    }
+
+    fn square_gif(side: u16, frame_count: usize) -> Vec<u8> {
+        solid_gif(side, side, frame_count)
     }
 
     #[test]
@@ -791,36 +1028,287 @@ mod tests {
     }
 
     #[test]
-    fn long_animation_shrinks_to_fit_the_budget_instead_of_looping_its_start() {
-        // At full size only 10 of the 40 frames fit this budget.
-        let budget = 10 * 64 * 64 * 4;
-        let bytes = square_gif(64, 40);
-        let never_cancelled = || false;
-        let anim = decode_animation_frames_within(
-            &bytes,
+    fn small_gif_within_allowance_decodes_all_frames_at_display_size() {
+        let bytes = synthetic_gif(3, 8, gif::Repeat::Finite(2));
+        let allowance = 3 * 4 * 4 * 4;
+        let AnimationPlan::AllFrames(anim) =
+            plan_for_test(&bytes, 1024, DecodeOptions::default(), allowance)
+        else {
+            panic!("expected all frames");
+        };
+        assert_eq!(anim.format, AnimatedFormat::Gif);
+        assert_eq!(anim.frames.len(), 3);
+        assert_eq!(anim.loop_count, AnimationLoopCount::Finite(3));
+        assert_eq!((anim.original_width, anim.original_height), (4, 4));
+        assert_eq!(anim.total_bytes, allowance);
+        for frame in &anim.frames {
+            assert_eq!((frame.width, frame.height), (4, 4));
+            assert_eq!(frame.delay, Duration::from_millis(80));
+        }
+
+        // Frames stay at their full display size even when the allowance is exact.
+        let bytes = square_gif(64, 4);
+        let allowance = 4 * 64 * 64 * 4;
+        let AnimationPlan::AllFrames(anim) =
+            plan_for_test(&bytes, 1024, DecodeOptions::default(), allowance)
+        else {
+            panic!("expected all frames");
+        };
+        for frame in &anim.frames {
+            assert_eq!((frame.width, frame.height), (64, 64));
+        }
+
+        // No 2048px long-edge cap: a wider image decodes at its full display size.
+        let bytes = solid_gif(3000, 1, 2);
+        let allowance = 2 * 3000 * 4;
+        let AnimationPlan::AllFrames(anim) =
+            plan_for_test(&bytes, 3000, DecodeOptions::default(), allowance)
+        else {
+            panic!("expected all frames");
+        };
+        assert_eq!((anim.original_width, anim.original_height), (3000, 1));
+        for frame in &anim.frames {
+            assert_eq!((frame.width, frame.height), (3000, 1));
+        }
+    }
+
+    #[test]
+    fn long_gif_streams_every_frame_and_restarts_identically() {
+        let bytes = distinct_color_gif(700, 2);
+        let allowance = 699 * 2 * 2 * 4;
+        let AnimationPlan::Stream(mut stream) =
+            plan_for_test(&bytes, 1024, DecodeOptions::default(), allowance)
+        else {
+            panic!("expected stream");
+        };
+        assert_eq!(stream.format(), AnimatedFormat::Gif);
+        assert_eq!(stream.loop_count(), AnimationLoopCount::Finite(5));
+        assert_eq!(stream.original_dimensions(), (2, 2));
+        assert_eq!(stream.frame_dimensions(), (2, 2));
+        assert_eq!(stream.declared_frame_count(), 700);
+
+        let mut first_pass = Vec::new();
+        while let Some(frame) = stream.next_frame().expect("decode streamed gif frame") {
+            let index = first_pass.len();
+            assert_eq!((frame.width, frame.height), (2, 2), "frame {index}");
+            let expected_delay = Duration::from_millis(u64::from(2 + (index % 4) as u16) * 10);
+            assert_eq!(frame.delay, expected_delay, "frame {index} delay");
+            let mut expected_pixels = Vec::with_capacity(16);
+            for _ in 0..4 {
+                expected_pixels.extend_from_slice(&distinct_color(index));
+            }
+            assert_eq!(
+                frame.pixels.as_slice(),
+                expected_pixels.as_slice(),
+                "frame {index} pixels"
+            );
+            first_pass.push(frame);
+        }
+        assert_eq!(first_pass.len(), 700);
+        assert!(stream.next_frame().expect("finished gif stream").is_none());
+
+        let first_pixels = first_pass[0].pixels.as_slice().to_vec();
+        stream.restart().expect("restart gif stream");
+        let first = stream
+            .next_frame()
+            .expect("decode restarted gif frame")
+            .expect("first frame after restart");
+        assert_eq!(first.pixels.as_slice(), first_pixels.as_slice());
+        assert_eq!(first.width, first_pass[0].width);
+        assert_eq!(first.height, first_pass[0].height);
+        assert_eq!(first.delay, first_pass[0].delay);
+    }
+
+    #[test]
+    fn webp_and_apng_streams_match_all_frames() {
+        let cases = [
+            (
+                AnimatedFormat::Webp,
+                synthetic_animated_webp(3),
+                2usize,
+                AnimationLoopCount::Finite(3),
+            ),
+            (
+                AnimatedFormat::Apng,
+                synthetic_apng(3, 0),
+                3usize,
+                AnimationLoopCount::Infinite,
+            ),
+        ];
+        for (format, bytes, frame_count, loop_count) in cases {
+            let AnimationPlan::AllFrames(all) =
+                plan_for_test(&bytes, 1024, DecodeOptions::default(), usize::MAX)
+            else {
+                panic!("expected all frames for {format:?}");
+            };
+            assert_eq!(all.format, format);
+            assert_eq!(all.loop_count, loop_count);
+            assert_eq!(all.frames.len(), frame_count);
+
+            let AnimationPlan::Stream(mut stream) =
+                plan_for_test(&bytes, 1024, DecodeOptions::default(), 0)
+            else {
+                panic!("expected stream for {format:?}");
+            };
+            assert_eq!(stream.format(), format);
+            assert_eq!(stream.loop_count(), loop_count);
+            assert_eq!(stream.original_dimensions(), (4, 4));
+            assert_eq!(stream.frame_dimensions(), (4, 4));
+            assert_eq!(stream.declared_frame_count(), frame_count);
+            let streamed = drain_frames(&mut stream);
+            assert_frames_equal(&streamed, &all.frames);
+        }
+    }
+
+    #[test]
+    fn static_gif_and_single_frame_apng_are_not_animated() {
+        let single_frame_apng = synthetic_apng(1, 0);
+        assert_eq!(apng_frame_count(&single_frame_apng), Some(1));
+        for bytes in [
+            synthetic_gif(1, 10, gif::Repeat::Infinite),
+            single_frame_apng,
+        ] {
+            let plan = plan_for_test(&bytes, 1024, DecodeOptions::default(), usize::MAX);
+            assert!(matches!(plan, AnimationPlan::NotAnimated));
+        }
+    }
+
+    #[test]
+    fn more_than_100000_declared_frames_is_treated_as_hostile() {
+        let bytes = hostile_declared_gif(MAX_DECLARED_ANIMATION_FRAMES + 1);
+        assert_eq!(detect_animated_format(&bytes), Some(AnimatedFormat::Gif));
+        let plan = plan_for_test(&bytes, 1024, DecodeOptions::default(), usize::MAX);
+        assert!(matches!(plan, AnimationPlan::NotAnimated));
+    }
+
+    #[test]
+    fn streamed_frames_match_all_frames_with_icc_and_exif_orientation() {
+        let bytes = synthetic_apng_with_metadata(
+            6,
+            4,
+            Some(wide_gamut_icc_profile()),
+            Some(rotate90_exif()),
+        );
+        let options = metadata_options(true, true);
+        let AnimationPlan::AllFrames(all) = plan_for_test(&bytes, 1024, options, usize::MAX) else {
+            panic!("expected all frames");
+        };
+        assert_eq!(all.format, AnimatedFormat::Apng);
+        assert_eq!(all.frames.len(), 2);
+        assert_eq!((all.original_width, all.original_height), (4, 6));
+        for frame in &all.frames {
+            assert_eq!((frame.width, frame.height), (4, 6));
+        }
+
+        let AnimationPlan::Stream(mut stream) = plan_for_test(&bytes, 1024, options, 0) else {
+            panic!("expected stream");
+        };
+        assert_eq!(stream.original_dimensions(), (4, 6));
+        assert_eq!(stream.frame_dimensions(), (4, 6));
+        let streamed = drain_frames(&mut stream);
+        assert_frames_equal(&streamed, &all.frames);
+
+        let AnimationPlan::AllFrames(without_icc) =
+            plan_for_test(&bytes, 1024, metadata_options(false, true), usize::MAX)
+        else {
+            panic!("expected all frames without ICC");
+        };
+        for (index, (converted, unconverted)) in
+            all.frames.iter().zip(&without_icc.frames).enumerate()
+        {
+            assert_ne!(
+                converted.pixels.as_slice(),
+                unconverted.pixels.as_slice(),
+                "frame {index} should change under ICC"
+            );
+        }
+        let converted = all.frames[0].pixels.as_slice();
+        let original = without_icc.frames[0].pixels.as_slice();
+        assert_eq!(&original[..4], &[200, 80, 40, 255]);
+        assert!(
+            converted[0] > original[0],
+            "red should increase under the wide-gamut profile: {converted:?} vs {original:?}"
+        );
+        assert!(
+            converted[1] < original[1],
+            "green should decrease under the wide-gamut profile: {converted:?} vs {original:?}"
+        );
+        assert_eq!(converted[3], original[3]);
+
+        let AnimationPlan::AllFrames(without_exif) =
+            plan_for_test(&bytes, 1024, metadata_options(true, false), usize::MAX)
+        else {
+            panic!("expected all frames without EXIF");
+        };
+        assert_eq!(
+            (without_exif.original_width, without_exif.original_height),
+            (6, 4)
+        );
+        assert_eq!(
+            (without_exif.frames[0].width, without_exif.frames[0].height),
+            (6, 4)
+        );
+        assert_ne!(
+            without_exif.frames[1].pixels.as_slice(),
+            all.frames[1].pixels.as_slice(),
+            "orientation should reorder the patterned frame"
+        );
+
+        let AnimationPlan::Stream(mut plain_stream) =
+            plan_for_test(&bytes, 1024, metadata_options(true, false), 0)
+        else {
+            panic!("expected stream without EXIF");
+        };
+        assert_eq!(plain_stream.original_dimensions(), (6, 4));
+        assert_eq!(plain_stream.frame_dimensions(), (6, 4));
+        let plain_frames = drain_frames(&mut plain_stream);
+        assert_eq!((plain_frames[0].width, plain_frames[0].height), (6, 4));
+    }
+
+    #[test]
+    fn cancellation_before_the_first_frame_returns_cancelled() {
+        let bytes = synthetic_gif(3, 8, gif::Repeat::Infinite);
+        let checks = std::cell::Cell::new(0usize);
+        let cancel_immediately = || {
+            checks.set(checks.get() + 1);
+            true
+        };
+        let plan = plan_animation(
+            Arc::from(bytes.as_slice()),
             1024,
             DecodeOptions::default(),
-            budget,
-            &never_cancelled,
+            usize::MAX,
+            &cancel_immediately,
         )
-        .expect("decode gif")
-        .expect("should be animated");
-        assert_eq!(anim.frames.len(), 40);
-        assert!(
-            anim.total_bytes <= budget,
-            "{} > {budget}",
-            anim.total_bytes
-        );
-        let (width, height) = (anim.frames[0].width, anim.frames[0].height);
-        assert_eq!(width, height);
-        assert!((30..64).contains(&width), "frame side {width}");
-        assert_eq!((anim.original_width, anim.original_height), (64, 64));
+        .expect("plan cancelled animation");
+        assert!(matches!(plan, AnimationPlan::Cancelled));
+        assert_eq!(checks.get(), 1);
 
-        // Within budget: full size, unchanged.
-        let anim = decode_animation_frames(&square_gif(64, 4), 1024)
-            .expect("decode gif")
-            .expect("should be animated");
-        assert_eq!((anim.frames[0].width, anim.frames[0].height), (64, 64));
+        let stream_checks = std::cell::Cell::new(0usize);
+        let cancel_stream_immediately = || {
+            stream_checks.set(stream_checks.get() + 1);
+            true
+        };
+        let plan = plan_animation(
+            Arc::from(bytes.as_slice()),
+            1024,
+            DecodeOptions::default(),
+            0,
+            &cancel_stream_immediately,
+        )
+        .expect("plan cancelled stream");
+        assert!(matches!(plan, AnimationPlan::Cancelled));
+        assert_eq!(stream_checks.get(), 1);
+
+        let plan = plan_animation(
+            Arc::from(bytes.as_slice()),
+            1024,
+            DecodeOptions::default(),
+            usize::MAX,
+            &|| true,
+        )
+        .expect("plan immediately cancelled animation");
+        assert!(matches!(plan, AnimationPlan::Cancelled));
     }
 
     #[test]
@@ -830,57 +1318,16 @@ mod tests {
             checks.set(checks.get() + 1);
             checks.get() > 3
         };
-        let result = decode_animation_frames_until(
-            &square_gif(16, 50),
+        let plan = plan_animation(
+            Arc::from(square_gif(16, 50).as_slice()),
             1024,
             DecodeOptions::default(),
+            usize::MAX,
             &cancel_after_three_frames,
         )
         .expect("decode gif");
-        assert!(result.is_none());
+        assert!(matches!(plan, AnimationPlan::Cancelled));
         assert_eq!(checks.get(), 4);
-    }
-
-    #[test]
-    fn animation_over_the_frame_cap_stays_a_still_page() {
-        let bytes = square_gif(2, MAX_ANIMATION_FRAMES + 1);
-        assert_eq!(detect_animated_format(&bytes), Some(AnimatedFormat::Gif));
-        assert!(decode_animation_frames(&bytes, 1024)
-            .expect("decode gif")
-            .is_none());
-        let at_cap = decode_animation_frames(&square_gif(2, MAX_ANIMATION_FRAMES), 1024)
-            .expect("decode gif")
-            .expect("should be animated");
-        assert_eq!(at_cap.frames.len(), MAX_ANIMATION_FRAMES);
-    }
-
-    #[test]
-    fn fitting_keeps_aspect_and_never_exceeds_the_budget() {
-        assert_eq!(
-            fit_frames_in_budget(800, 600, 1, usize::MAX),
-            Some((800, 600))
-        );
-        let budget = MAX_ANIMATION_MEMORY_BYTES;
-        for (w, h, count) in [
-            (800, 800, 120),
-            (2048, 1152, 600),
-            (2048, 1, 600),
-            (1, 2048, 37),
-        ] {
-            let (fw, fh) = fit_frames_in_budget(w, h, count, budget).expect("fits");
-            assert!(fw <= w && fh <= h);
-            assert!(
-                fw as usize * fh as usize * 4 * count <= budget,
-                "{w}x{h}x{count}"
-            );
-        }
-        // The reported case: 800x800 with 120 frames plays every frame.
-        assert_eq!(
-            fit_frames_in_budget(800, 800, 120, budget),
-            Some((373, 373))
-        );
-        assert_eq!(fit_frames_in_budget(4, 4, 10, 100), Some((1, 1)));
-        assert_eq!(fit_frames_in_budget(4, 4, 10, 30), None);
     }
 
     #[test]

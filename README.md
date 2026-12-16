@@ -293,9 +293,9 @@ RAW files take longer than JPEGs; HDR JPEG XR and HEIC are clipped to SDR.
 Optional `.ai` support does not add general PDF reading. Some unsupported file
 extensions are recognized to explain why they cannot be opened. Animated GIF, APNG
 and WebP files play on the page, and playback pauses while the window is in
-the background. Long animations currently play at a reduced size, and ones
-with more than 600 frames show their first frame; full-size playback of any
-length is planned.
+the background. Animations play whole at display resolution; long or large
+ones are decoded as they play, so memory use stays small but they need some
+CPU while playing.
 
 ## Decoder Settings
 

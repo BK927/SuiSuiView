@@ -46,10 +46,8 @@ mod webp;
 mod wic;
 
 pub use animation::{
-    decode_animation_frames, decode_animation_frames_until, decode_animation_frames_with_options,
-    detect_animated_format, normalize_frame_delay, AnimatedFormat, AnimatedFrame,
-    AnimationLoopCount, DecodedAnimation, MAX_ANIMATION_FRAMES, MAX_ANIMATION_LONG_EDGE,
-    MAX_ANIMATION_MEMORY_BYTES,
+    detect_animated_format, normalize_frame_delay, plan_animation, AnimatedFormat, AnimatedFrame,
+    AnimationLoopCount, AnimationPlan, AnimationStream, DecodedAnimation,
 };
 pub use api::*;
 pub use crop::{apply_auto_crop_to_page, detect_auto_crop_rect, CropRect};
