@@ -56,6 +56,21 @@ pub(super) fn resize_rgba(
     })
 }
 
+/// Resize an RGBA image that the caller knows is fully opaque (alpha 255 everywhere). Behaves
+/// like [`resize_rgba`] (same fast path and fallback) but skips the full-image transparency
+/// scan and premultiplication. Callers must only use this for images they know are fully
+/// opaque; transparent images need [`resize_rgba`] to avoid dark halos.
+pub(super) fn resize_rgba_opaque(
+    image: &RgbaImage,
+    width: u32,
+    height: u32,
+    resize_filter: CpuScaleFilter,
+) -> RgbaImage {
+    resize_rgba_fast_with_alpha(image, width, height, resize_filter, false).unwrap_or_else(|| {
+        image::imageops::resize(image, width, height, image_filter_type(resize_filter))
+    })
+}
+
 /// Resize a single-channel gray image, producing pixels bit-identical to expanding the input to
 /// gray-triplet RGBA, running [`resize_rgba`], and taking any one channel. The `fast_image_resize`
 /// backend is compiled with `only_u8x4`, so its dynamic resizer rejects the `U8` pixel type; to
@@ -138,7 +153,9 @@ fn resize_rgba_fast_with_alpha(
         .resize_alg(fast_resize_alg(resize_filter))
         // Premultiply RGB by alpha only when transparent pixels exist so
         // transparent PNG/WebP/GIF edges avoid dark halos while opaque pages
-        // stay zero-overhead and bit-identical.
+        // skip premultiplication and stay bit-identical. The transparency scan
+        // itself still costs a full pass unless the caller knows the image is
+        // opaque and uses `resize_rgba_opaque`.
         .use_alpha(use_alpha);
 
     FastResizer::new()
@@ -204,8 +221,8 @@ fn lanczos2_filter(x: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        fast_filter_type, fast_resize_alg, image_filter_type, resize_luma_via_rgba,
-        resize_rgba_fast, FastFilterType, FastResizeAlg,
+        fast_filter_type, fast_resize_alg, image_filter_type, resize_luma_via_rgba, resize_rgba,
+        resize_rgba_fast, resize_rgba_opaque, FastFilterType, FastResizeAlg,
     };
     use image::{GrayImage, Luma, Rgba, RgbaImage};
     use suisuiview_state::state::CpuScaleFilter;
@@ -271,6 +288,21 @@ mod tests {
 
         assert_eq!(resized.dimensions(), (16, 8));
         assert_eq!(resized.as_raw().len(), 16 * 8 * 4);
+    }
+
+    #[test]
+    fn opaque_resize_matches_rgba_resize() {
+        let mut image = RgbaImage::new(64, 48);
+        for (x, y, pixel) in image.enumerate_pixels_mut() {
+            *pixel = Rgba([(x * 4) as u8, (y * 5) as u8, ((x + y) * 3) as u8, 255]);
+        }
+
+        for filter in [CpuScaleFilter::Hamming, CpuScaleFilter::CatmullRom] {
+            let opaque = resize_rgba_opaque(&image, 20, 15, filter);
+            let checked = resize_rgba(&image, 20, 15, filter);
+            assert_eq!(opaque.dimensions(), (20, 15));
+            assert_eq!(opaque.as_raw(), checked.as_raw(), "filter {filter:?}");
+        }
     }
 
     #[test]
