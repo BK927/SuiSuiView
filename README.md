@@ -280,9 +280,15 @@ display size without scripts, animation or external files or links (embedded
 images still show); text uses fonts installed on Windows, and documents too
 heavy to render quickly or safely show a page error instead.
 HEIC/HEIF, JPEG XR and camera RAW are decoded by the codecs installed in
-Windows (Windows Imaging Component); SuiSuiView bundles none and does not open
-the Microsoft Store itself. A page whose codec is missing says which Store
-extension to install. These pages decode at full size before scaling, so large
+Windows (Windows Imaging Component); SuiSuiView bundles none. Opening such a
+file on a PC without its codec shows a card that names the Store extension to
+install, with an **Open in Store** button and a **Retry** button that checks
+again without restarting; the Store opens only when you press that button.
+Settings > File Associations and About > SuiSuiView show which of these codecs
+are installed. Camera RAW files whose codec is missing or fails show the
+largest JPEG preview embedded in the file instead (TIFF-based RAW, Fuji `RAF`
+and Canon `CR3`), with the RAW file's orientation; no RAW decoder is bundled.
+These pages decode at full size before scaling, so large
 RAW files take longer than JPEGs; HDR JPEG XR and HEIC are clipped to SDR.
 Optional `.ai` support does not add general PDF reading. Some unsupported file
 extensions are recognized to explain why they cannot be opened. Animated APNG, GIF,
