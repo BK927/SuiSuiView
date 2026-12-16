@@ -12,3 +12,7 @@ pub const MAX_DECODED_IMAGE_BYTES: usize = 256 * 1024 * 1024;
 
 /// Per-page byte cap for every source, including plugin attachments.
 pub const MAX_SOURCE_PAGE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Largest embedded preview image, such as a Clip Studio canvas preview or a
+/// camera RAW JPEG preview, copied out of a container file.
+pub const MAX_EMBEDDED_PREVIEW_BYTES: usize = 64 * 1024 * 1024;

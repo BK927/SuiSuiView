@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use suisuiview_foundation::decoder_backend;
+use suisuiview_foundation::limits::MAX_EMBEDDED_PREVIEW_BYTES;
 
 const CLIP_SIGNATURE: &[u8; 8] = b"CSFCHUNK";
 const CLIP_HEADER_LEN: usize = 24;
@@ -31,13 +32,11 @@ const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 /// Cap the embedded SQLite chunk size to avoid unbounded memory usage on
 /// malformed or hostile files.
 const MAX_CLIP_SQLITE_BYTES: usize = 128 * 1024 * 1024;
-/// Cap the extracted preview image blob size.
-const MAX_CLIP_PREVIEW_BYTES: usize = 64 * 1024 * 1024;
 /// SQLite's own cap on any value or row it builds for the embedded database:
 /// the preview cap plus room for the row's other columns. Enforced while the
 /// value is produced, so a generated `zeroblob(…)` column fails before it
 /// allocates.
-const CLIP_SQLITE_LENGTH_LIMIT: usize = MAX_CLIP_PREVIEW_BYTES + 1024 * 1024;
+const CLIP_SQLITE_LENGTH_LIMIT: usize = MAX_EMBEDDED_PREVIEW_BYTES + 1024 * 1024;
 /// The preview lookup runs on the single page worker: a real file answers in
 /// microseconds, and nothing in a crafted schema may hold every book's pages
 /// for longer than this.
@@ -156,7 +155,7 @@ fn extract_clip_preview_bytes_within(bytes: &[u8], deadline: Duration) -> Result
         } else if error.sqlite_error_code() == Some(ErrorCode::TooBig) {
             format!(
                 "CLIP CanvasPreview exceeds {} MiB limit",
-                MAX_CLIP_PREVIEW_BYTES / (1024 * 1024)
+                MAX_EMBEDDED_PREVIEW_BYTES / (1024 * 1024)
             )
         } else {
             format!("{context}: {error}")
@@ -204,10 +203,10 @@ fn extract_clip_preview_bytes_within(bytes: &[u8], deadline: Duration) -> Result
     if preview.is_empty() {
         return Err("CLIP CanvasPreview image is empty".to_owned());
     }
-    if preview.len() > MAX_CLIP_PREVIEW_BYTES {
+    if preview.len() > MAX_EMBEDDED_PREVIEW_BYTES {
         return Err(format!(
             "CLIP CanvasPreview exceeds {} MiB limit",
-            MAX_CLIP_PREVIEW_BYTES / (1024 * 1024)
+            MAX_EMBEDDED_PREVIEW_BYTES / (1024 * 1024)
         ));
     }
     Ok(preview)

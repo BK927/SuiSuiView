@@ -20,10 +20,10 @@ use super::{
 use image::metadata::Orientation;
 use std::collections::{HashSet, VecDeque};
 use suisuiview_foundation::decoder_backend;
+use suisuiview_foundation::limits::MAX_EMBEDDED_PREVIEW_BYTES;
 
 const JPEG_SOI: &[u8; 3] = &[0xFF, 0xD8, 0xFF];
 const MIN_RAW_PREVIEW_BYTES: usize = 128;
-const MAX_RAW_PREVIEW_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TIFF_IFDS: usize = 32;
 const MAX_IFD_ENTRIES: usize = 512;
 const MAX_SUB_IFDS_PER_TAG: usize = 16;
@@ -136,7 +136,7 @@ pub(crate) fn extract_camera_raw_preview(bytes: &[u8]) -> Option<ExtractedRawPre
 }
 
 fn valid_jpeg_slice(bytes: &[u8], offset: usize, len: usize) -> Option<&[u8]> {
-    if !(MIN_RAW_PREVIEW_BYTES..=MAX_RAW_PREVIEW_BYTES).contains(&len) {
+    if !(MIN_RAW_PREVIEW_BYTES..=MAX_EMBEDDED_PREVIEW_BYTES).contains(&len) {
         return None;
     }
     let end = offset.checked_add(len)?;
@@ -251,7 +251,7 @@ fn find_jpeg_in_cr3_preview_box(payload: &[u8]) -> Option<&[u8]> {
         .windows(3)
         .position(|w| w == JPEG_SOI)?;
     let slice = &payload[soi_offset..];
-    if (MIN_RAW_PREVIEW_BYTES..=MAX_RAW_PREVIEW_BYTES).contains(&slice.len()) {
+    if (MIN_RAW_PREVIEW_BYTES..=MAX_EMBEDDED_PREVIEW_BYTES).contains(&slice.len()) {
         Some(slice)
     } else {
         None
