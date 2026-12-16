@@ -10,10 +10,17 @@ pub enum FormatPolicy {
     Blocked,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatKind {
+    Image,
+    Book,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct FormatDescriptor {
     pub name: &'static str,
     pub extensions: &'static [&'static str],
+    pub kind: FormatKind,
     pub policy: FormatPolicy,
     pub current_decode: bool,
     pub note: &'static str,
@@ -21,7 +28,8 @@ pub struct FormatDescriptor {
 
 impl FormatDescriptor {
     pub fn is_image_page(self) -> bool {
-        self.current_decode
+        self.kind == FormatKind::Image
+            && self.current_decode
             && matches!(
                 self.policy,
                 FormatPolicy::BuiltIn
@@ -161,18 +169,11 @@ fn lists_extension(installed: &[String], extension: &str) -> bool {
     })
 }
 
-/// HEIC/HEIF, JPEG XR and camera RAW: formats only the user's Windows codecs
-/// decode, in any build. Not AVIF: default builds also decode it through
-/// Windows codecs, but `native-avif` builds decode it themselves.
-pub fn is_system_codec_extension(extension: &str) -> bool {
-    descriptor_for_extension(extension)
-        .is_some_and(|descriptor| descriptor.policy == FormatPolicy::SystemCodecOnly)
-}
-
 pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "JPEG",
         extensions: &["jpg", "jpeg", "jpe", "jfif"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::BuiltIn,
         current_decode: true,
         note: "hot-path built-in decode; scaled JPEG fast path is benchmark-gated",
@@ -180,6 +181,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "PNG / APNG",
         extensions: &["png", "apng"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::BuiltIn,
         current_decode: true,
         note: "built-in decode; large static PNG sampling remains benchmark-gated",
@@ -187,6 +189,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "GIF",
         extensions: &["gif"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::BuiltIn,
         current_decode: true,
         note: "built-in decode; static large first-frame sampling remains benchmark-gated",
@@ -194,6 +197,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "WebP",
         extensions: &["webp"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::BuiltIn,
         current_decode: true,
         note: "built-in decode with optional native-webp libwebp backend",
@@ -201,6 +205,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "BMP",
         extensions: &["bmp", "dib"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::BuiltIn,
         current_decode: true,
         note: "built-in decode with direct uncompressed BMP fast path",
@@ -208,6 +213,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "TIFF",
         extensions: &["tif", "tiff"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::BuiltIn,
         current_decode: true,
         note: "built-in decode through image crate",
@@ -215,6 +221,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "TGA",
         extensions: &["tga"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::BuiltIn,
         current_decode: true,
         note: "built-in decode through image crate",
@@ -222,6 +229,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "PNM / PBM / PGM / PPM",
         extensions: &["pnm", "pbm", "pgm", "ppm"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::BuiltIn,
         current_decode: true,
         note: "built-in decode through image crate",
@@ -229,6 +237,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "ICO",
         extensions: &["ico"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::BuiltIn,
         current_decode: true,
         note: "built-in decode through image crate; direct ICO picker is available as fallback candidate",
@@ -236,6 +245,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "QOI",
         extensions: &["qoi"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::BuiltIn,
         current_decode: true,
         note: "built-in decode through image crate",
@@ -243,6 +253,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "DDS",
         extensions: &["dds"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::ExperimentalBuiltIn,
         current_decode: true,
         note: "built-in decode through image crate; texture variants remain compatibility-gated",
@@ -250,6 +261,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "OpenEXR",
         extensions: &["exr"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::ExperimentalBuiltIn,
         current_decode: true,
         note: "built-in decode through image crate; high-bit-depth memory limits apply",
@@ -257,6 +269,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "Radiance HDR / RGBE",
         extensions: &["hdr", "rgbe"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::ExperimentalBuiltIn,
         current_decode: true,
         note: "built-in decode through image crate; HDR output accuracy is not claimed",
@@ -264,6 +277,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "AVIF / Animated AVIF",
         extensions: &["avif"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::ExperimentalBuiltIn,
         current_decode: cfg!(feature = "native-avif") || WIC_DECODE,
         note: "native-avif uses libavif/dav1d; default Windows builds use the user's WIC AV1 Video Extension without bundling a decoder",
@@ -271,6 +285,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "Photoshop PSD",
         extensions: &["psd"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::BuiltIn,
         current_decode: true,
         note: "view-only composite/base image preview through zune-psd; layers and effects are not rendered",
@@ -278,6 +293,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "Adobe Illustrator AI",
         extensions: &["ai"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::ExperimentalBuiltIn,
         current_decode: cfg!(feature = "native-ai"),
         note: "PDF-compatible AI first-page preview through bundled app-local PDFium",
@@ -285,6 +301,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "JPEG XL",
         extensions: &["jxl"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::ExperimentalBuiltIn,
         current_decode: cfg!(feature = "format-jxl"),
         note: "pure-Rust jxl-oxide decode (format-jxl); first frame of animations, HDR tone-mapped to SDR",
@@ -292,6 +309,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "SVG",
         extensions: &["svg", "svgz"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::ExperimentalBuiltIn,
         current_decode: cfg!(feature = "format-svg"),
         note: "static resvg/usvg rendering at display size (format-svg); no scripts, animation or external resources",
@@ -299,6 +317,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "HEIC / HEIF",
         extensions: &["heic", "heif", "hif"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::SystemCodecOnly,
         current_decode: WIC_DECODE,
         note: "Windows WIC with the user's HEIF/HEVC Store extensions; no bundled HEVC decoder",
@@ -306,6 +325,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "JPEG XR",
         extensions: &["jxr", "wdp", "hdp"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::SystemCodecOnly,
         current_decode: WIC_DECODE,
         note: "Windows WIC JPEG XR codec, part of Windows",
@@ -316,6 +336,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
             "dng", "cr2", "cr3", "crw", "nef", "nrw", "orf", "rw2", "pef", "sr2", "arw", "raf",
             "raw",
         ],
+        kind: FormatKind::Image,
         policy: FormatPolicy::SystemCodecOnly,
         current_decode: WIC_DECODE,
         note: "Windows WIC with the user's Raw Image Extension, falling back to the embedded JPEG preview; LibRaw is not bundled",
@@ -323,6 +344,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "RAR / CBR",
         extensions: &["rar", "cbr"],
+        kind: FormatKind::Book,
         policy: FormatPolicy::RestrictedReadOnly,
         current_decode: cfg!(feature = "format-rar"),
         note: "read-only books through libarchive in a separate worker process (format-rar); RAR creation is forbidden",
@@ -330,6 +352,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "BPG",
         extensions: &["bpg"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::Blocked,
         current_decode: false,
         note: "blocked because BPG is HEVC-based",
@@ -337,6 +360,7 @@ pub const FORMAT_DESCRIPTORS: &[FormatDescriptor] = &[
     FormatDescriptor {
         name: "Clip Studio Paint CLIP",
         extensions: &["clip"],
+        kind: FormatKind::Image,
         policy: FormatPolicy::BuiltIn,
         current_decode: true,
         note: "view-only flattened preview embedded in .clip files; layers and vector data are not rendered",
@@ -429,24 +453,26 @@ pub fn is_pdf_book_extension(extension: &str) -> bool {
     cfg!(feature = "format-pdf") && extension.trim_start_matches('.').eq_ignore_ascii_case("pdf")
 }
 
-/// Whether the core handles this extension itself, which also means a plugin
-/// may not claim it (ADR 0006).
-pub fn is_built_in_extension(extension: &str) -> bool {
+/// Whether a plugin may claim `extension` as a file-backed book source.
+/// Plugins provide book sources only; decoding images stays with the built-in
+/// decoders and the user's Windows codecs (owner decision, 2026-12-16). Every
+/// image format SuiSuiView knows is unclaimable whatever its policy, as is
+/// every archive book this build opens itself. Book containers this build
+/// cannot read (for example RAR/CBR without `format-rar`) stay claimable.
+pub fn plugin_may_claim_extension(extension: &str) -> bool {
     let extension = extension.trim_start_matches('.');
-    is_built_in_archive_extension(extension)
-        || descriptor_for_extension(extension).is_some_and(|descriptor| {
-            matches!(
-                descriptor.policy,
-                FormatPolicy::BuiltIn | FormatPolicy::ExperimentalBuiltIn
-            )
-        })
+    if is_built_in_archive_extension(extension) {
+        return false;
+    }
+    !descriptor_for_extension(extension)
+        .is_some_and(|descriptor| descriptor.kind == FormatKind::Image)
 }
 
 /// `.rar`/`.cbr` in builds that read them (`format-rar`). They open as
 /// books like ZIP/CBZ, read-only, through the archive worker.
 pub fn is_rar_book_extension(extension: &str) -> bool {
     descriptor_for_extension(extension).is_some_and(|descriptor| {
-        descriptor.policy == FormatPolicy::RestrictedReadOnly
+        descriptor.kind == FormatKind::Book
             && descriptor.current_decode
             && descriptor.extensions.contains(&"rar")
     })
@@ -679,7 +705,8 @@ pub(crate) fn is_heif_container(bytes: &[u8]) -> bool {
 mod tests {
     use super::{
         descriptor_for_extension, is_image_page_name, unsupported_content_for_bytes,
-        unsupported_message_for_extension, FormatPolicy, UnsupportedContent, WIC_DECODE,
+        unsupported_message_for_extension, FormatKind, FormatPolicy, UnsupportedContent,
+        WIC_DECODE,
     };
 
     #[test]
@@ -699,6 +726,14 @@ mod tests {
         assert_eq!(
             descriptor_for_extension("rar").map(|format| format.policy),
             Some(FormatPolicy::RestrictedReadOnly)
+        );
+        assert_eq!(
+            descriptor_for_extension("heic").map(|format| format.kind),
+            Some(FormatKind::Image)
+        );
+        assert_eq!(
+            descriptor_for_extension("rar").map(|format| format.kind),
+            Some(FormatKind::Book)
         );
         assert_eq!(
             descriptor_for_extension("bpg").map(|format| format.policy),
@@ -764,11 +799,41 @@ mod tests {
         assert!(super::lists_extension(&installed, ".jxr"));
         assert!(!super::lists_extension(&installed, "nef"));
         assert!(!super::lists_extension(&installed, "he"));
-        for extension in ["heic", "HIF", ".jxr", "nef", "dng"] {
-            assert!(super::is_system_codec_extension(extension), "{extension}");
+    }
+
+    #[test]
+    fn plugins_may_claim_only_book_sources_suisuiview_does_not_open() {
+        use super::plugin_may_claim_extension;
+
+        for extension in [
+            "jpg", "png", "avif", "heic", "HIF", ".jxr", "nef", "dng", "bpg", "jxl", "svg", "ai",
+            "psd", "clip",
+        ] {
+            assert!(!plugin_may_claim_extension(extension), "{extension}");
         }
-        for extension in ["jpg", "jxl", "zip", "rar"] {
-            assert!(!super::is_system_codec_extension(extension), "{extension}");
+        for extension in ["zip", "cbz", ".ZIP", "CBZ"] {
+            assert!(!plugin_may_claim_extension(extension), "{extension}");
+        }
+        for extension in ["7z", "cb7"] {
+            assert_eq!(
+                plugin_may_claim_extension(extension),
+                !cfg!(feature = "format-7z"),
+                "{extension}"
+            );
+        }
+        for extension in ["rar", "cbr", ".RAR"] {
+            assert_eq!(
+                plugin_may_claim_extension(extension),
+                !cfg!(feature = "format-rar"),
+                "{extension}"
+            );
+        }
+        assert_eq!(
+            plugin_may_claim_extension("pdf"),
+            !cfg!(feature = "format-pdf")
+        );
+        for extension in ["ace", "cba", ".ACE", "epub", "synthbook"] {
+            assert!(plugin_may_claim_extension(extension), "{extension}");
         }
     }
 
@@ -786,11 +851,6 @@ mod tests {
         for extension in ["rar", "CBR", ".cbr"] {
             assert_eq!(
                 super::is_rar_book_extension(extension),
-                reader,
-                "{extension}"
-            );
-            assert_eq!(
-                super::is_built_in_extension(extension),
                 reader,
                 "{extension}"
             );

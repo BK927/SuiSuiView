@@ -256,6 +256,7 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("settings.plugins.remote_source", "Remote books ({scheme})"),
     ("settings.plugins.catalog", "Catalog: {title}"),
     ("settings.plugins.no_contributions", "Contributes nothing this version can use"),
+    ("settings.plugins.ignored_extensions", "Not used: {extensions}. Plugins can add book sources, but not image formats or formats SuiSuiView opens itself."),
     ("settings.plugins.permissions", "Network: {network} · Files: {filesystem}"),
     ("settings.plugins.permission.none", "none"),
     ("settings.plugins.permission.opened_book", "the opened book only"),

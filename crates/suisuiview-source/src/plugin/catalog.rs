@@ -1,4 +1,4 @@
-//! Typed `catalog/*` calls (ADR 0006). Every call blocks until the plugin
+//! Typed `catalog/*` calls to a plugin. Every call blocks until the plugin
 //! answers, so callers run them on background threads.
 //!
 //! Labels arrive already localized: the plugin learned the locale in

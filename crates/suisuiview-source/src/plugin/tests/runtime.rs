@@ -2,7 +2,7 @@ use super::temp_test_dir;
 use crate::plugin::registry::PluginRegistry;
 use crate::plugin::runtime::{self, image_media_types, PluginRuntime};
 use crate::plugin::settings;
-use crate::source::{classify_path_with_codecs, SourceKind};
+use crate::source::{classify_path, SourceKind};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
@@ -373,70 +373,93 @@ fn the_idle_reaper_leaves_a_recently_used_plugin_running() {
 }
 
 #[test]
-fn windows_codec_formats_reach_a_plugin_only_without_the_codec() {
-    let root = temp_test_dir("runtime-system-codec");
+fn unclaimable_extensions_are_dropped_and_recorded_while_book_sources_load() {
+    let root = temp_test_dir("runtime-ignored-extensions");
     install(
         &root,
         manifest(
-            "codecs",
+            "books",
             "1.0.0",
-            json!([{ "id": "photos", "extensions": ["heic", "jxr", "nef"] }]),
-        ),
-    );
-    install(
-        &root,
-        manifest(
-            "synth",
-            "1.0.0",
-            json!([{ "id": "file", "extensions": ["synthbook"] }]),
+            json!([
+                { "id": "mixed", "extensions": ["heic", "jxr", "nef", "avif", "png", "bpg", "ace"] },
+                { "id": "photos", "extensions": ["dng", "raw"] }
+            ]),
         ),
     );
     let registry = PluginRegistry::scan(&root);
-    assert_eq!(registry.plugins().len(), 2, "{:?}", registry.problems());
-    let both = PluginRuntime::with_registry(
-        Some(registry.clone()),
-        enabled(&["codecs", "synth"]),
-        Language::EnUs,
+    assert_eq!(registry.plugins().len(), 1, "{:?}", registry.problems());
+    let plugin = registry.get("books").unwrap();
+    assert_eq!(plugin.manifest.contributes.sources.len(), 1);
+    assert_eq!(plugin.manifest.contributes.sources[0].id, "mixed");
+    assert_eq!(
+        plugin.manifest.contributes.sources[0].extensions,
+        vec!["ace".to_owned()]
     );
-    assert!(both.claims_system_codec_extension());
-    let synth_only =
-        PluginRuntime::with_registry(Some(registry), enabled(&["synth"]), Language::EnUs);
-    assert!(!synth_only.claims_system_codec_extension());
+    let mut ignored = plugin.manifest.ignored_extensions.clone();
+    ignored.sort();
+    assert_eq!(
+        ignored,
+        ["avif", "bpg", "dng", "heic", "jxr", "nef", "png", "raw"]
+            .map(str::to_owned)
+            .to_vec()
+    );
 
-    let classify = |name: &str, codec: Option<bool>| {
-        classify_path_with_codecs(&Path::new("C:/photos").join(name), |extension| {
-            codec.unwrap_or_else(|| panic!("{name}: codec lookup for {extension}"))
-        })
-    };
-    // In builds without WIC these formats have no built-in reader at all.
-    let built_in = if WIC_DECODE {
-        SourceKind::SingleImage
-    } else {
-        SourceKind::PluginFile
-    };
-    let previous = runtime::replace(Some(Arc::new(both)));
-    let claimed = [
-        classify("a.heic", Some(true)),
-        classify("b.NEF", Some(true)),
-        classify("c.jxr", Some(true)),
-        classify("a.heic", Some(false)),
-        classify("b.NEF", Some(false)),
-        // Not a Windows codec format: the plugin opens it without a lookup.
-        classify("d.synthbook", None),
-    ];
-    // Without a claiming plugin the codec is never looked up.
-    runtime::replace(Some(Arc::new(synth_only)));
-    let unclaimed = classify("a.heic", None);
+    let runtime = PluginRuntime::with_registry(Some(registry), enabled(&["books"]), Language::EnUs);
+    let (plugin, source) = runtime
+        .file_source_for_path(Path::new("C:/books/a.ACE"))
+        .unwrap();
+    assert_eq!((plugin.id(), source.id.as_str()), ("books", "mixed"));
+    assert!(runtime
+        .file_source_for_path(Path::new("C:/photos/a.heic"))
+        .is_none());
+    assert_eq!(runtime.enabled_file_extensions(), vec!["ace".to_owned()]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn known_image_formats_never_classify_as_plugin_files() {
+    let root = temp_test_dir("runtime-image-classification");
+    install(
+        &root,
+        manifest(
+            "books",
+            "1.0.0",
+            json!([{ "id": "mixed", "extensions": ["heic", "jxr", "nef", "avif", "png", "bpg", "ace"] }]),
+        ),
+    );
+    let registry = PluginRegistry::scan(&root);
+    assert_eq!(registry.plugins().len(), 1, "{:?}", registry.problems());
+    let runtime = PluginRuntime::with_registry(Some(registry), enabled(&["books"]), Language::EnUs);
+    let previous = runtime::replace(Some(Arc::new(runtime)));
+    let heic = classify_path(Path::new("C:/photos/photo.heic"));
+    let jxr = classify_path(Path::new("C:/photos/photo.jxr"));
+    let nef = classify_path(Path::new("C:/photos/photo.nef"));
+    let avif = classify_path(Path::new("C:/photos/candidate.avif"));
+    let png = classify_path(Path::new("C:/photos/page.png"));
+    let bpg = classify_path(Path::new("C:/photos/page.bpg"));
+    let ace = classify_path(Path::new("C:/books/book.ace"));
     runtime::replace(previous);
 
-    use SourceKind::{PluginFile, SingleImage, Unsupported};
+    // A known image format classifies as it does without plugins.
+    let codec_page = if WIC_DECODE {
+        SourceKind::SingleImage
+    } else {
+        SourceKind::Unsupported
+    };
+    assert_eq!(heic, codec_page);
+    assert_eq!(jxr, codec_page);
+    assert_eq!(nef, codec_page);
     assert_eq!(
-        claimed,
-        [built_in, built_in, built_in, PluginFile, PluginFile, PluginFile]
+        avif,
+        if suisuiview_foundation::formats::is_image_page_name("candidate.avif") {
+            SourceKind::SingleImage
+        } else {
+            SourceKind::Unsupported
+        }
     );
-    assert_eq!(
-        unclaimed,
-        if WIC_DECODE { SingleImage } else { Unsupported }
-    );
+    assert_eq!(png, SourceKind::SingleImage);
+    assert_eq!(bpg, SourceKind::Unsupported);
+    // A book container the plugin may claim still reaches the plugin.
+    assert_eq!(ace, SourceKind::PluginFile);
     let _ = fs::remove_dir_all(&root);
 }

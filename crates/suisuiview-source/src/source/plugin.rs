@@ -1,4 +1,4 @@
-//! `BookSource` backed by a plugin (ADR 0006). Opening sends `source/open`;
+//! `BookSource` backed by a plugin. Opening sends `source/open`;
 //! page reads send `source/readPage` and block the calling worker thread
 //! until the bytes arrive or the deadline passes.
 
@@ -27,7 +27,7 @@ const ADJACENT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Pages after the one just read that the plugin is told to warm up.
 const PREFETCH_AHEAD: usize = 3;
 
-/// Why a plugin book is opened, sent as `source/open` `intent` (ADR 0006).
+/// Why a plugin book is opened, sent as `source/open` `intent`.
 /// A preview open reads a page or two for a thumbnail and may stay open in a
 /// small cache, so a plugin should not take it for the book being read
 /// (and, for example, read ahead of it).

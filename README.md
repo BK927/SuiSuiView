@@ -253,9 +253,10 @@ stops it; while it runs, `Esc` stops the slideshow instead of quitting.
 | Through Windows codecs | `.heic`, `.heif`, `.hif` (needs "HEIF Image Extensions" and "HEVC Video Extensions" from the Microsoft Store), `.avif` (needs "AV1 Video Extension"; `native-avif` builds decode it themselves), `.jxr`, `.wdp`, `.hdp` (JPEG XR, part of Windows), camera RAW `.dng`, `.cr2`, `.cr3`, `.crw`, `.nef`, `.nrw`, `.orf`, `.rw2`, `.pef`, `.sr2`, `.arw`, `.raf`, `.raw` (needs "Raw Image Extension" from the Microsoft Store) |
 | Not currently supported | `.pdf`, `.bpg` |
 
-Formats outside the built-in tiers can be opened through a plugin (see
-Plugins below), and so can HEIC/HEIF, JPEG XR and camera RAW on a PC without
-their codec. AVIF cannot be taken over by a plugin.
+Archive formats outside the built-in tiers can be opened through a plugin (see
+Plugins below). Plugins provide book sources only; decoding images is never a
+plugin's job, so HEIC/HEIF, JPEG XR, camera RAW, AVIF and other image formats
+stay with SuiSuiView's built-in decoders and the user's Windows codecs.
 
 RAR and CBR books (RAR 1.5-4.x and RAR 5) are read by
 `suisuiview-archive-worker.exe`, a separate program beside `suisuiview.exe`
@@ -424,10 +425,12 @@ its program and declares its sources, settings and permissions.
   Settings but are not enforced, so install only plugins you trust.
 - A plugin starts when a book first needs it, and stops when you turn it off or
   quit. A plugin that keeps crashing is turned off for the rest of the session.
-- Plugins cannot take over formats SuiSuiView opens itself, such as ZIP/CBZ,
-  7Z/CB7, RAR/CBR or JPEG. A plugin may claim HEIC/HEIF, JPEG XR or camera RAW extensions, but
-  SuiSuiView still opens such a file itself when Windows has the codec for
-  it; the plugin opens it only on a PC without that codec.
+- Plugins provide book sources only: archive formats SuiSuiView cannot read
+  itself (for example ACE) and remote libraries or catalogs. Image decoding is
+  never a plugin's job; it stays with SuiSuiView's built-in decoders and the
+  user's Windows codecs. A plugin cannot claim image formats or formats
+  SuiSuiView opens itself, such as ZIP/CBZ, 7Z/CB7, RAR/CBR or JPEG; those
+  extensions are ignored and shown under the plugin in Settings.
 - SuiSuiView does not download, update or bundle plugins.
 - A plugin can offer catalogs (for example a board or a library). When an
   enabled plugin has one, the right-click menu shows Plugin catalog: pick a

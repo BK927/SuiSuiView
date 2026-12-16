@@ -62,6 +62,11 @@ pub struct PluginManifest {
     /// Catalog thumbnails start blurred until the user reveals them.
     #[serde(default)]
     pub content_warning: bool,
+    /// File-backed extensions the manifest claimed that plugins may not claim
+    /// (image formats and formats SuiSuiView opens itself). Removed from
+    /// `contributes.sources` when the manifest is parsed.
+    #[serde(skip)]
+    pub ignored_extensions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -220,9 +225,10 @@ impl PluginManifest {
     pub fn parse(bytes: &[u8]) -> Result<Self, ManifestError> {
         // Text editors may save a hand-written manifest with a UTF-8 BOM.
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-        let manifest: Self = serde_json::from_slice(bytes)
+        let mut manifest: Self = serde_json::from_slice(bytes)
             .map_err(|error| ManifestError::Invalid(error.to_string()))?;
         manifest.validate()?;
+        manifest.drop_unclaimable_extensions();
         Ok(manifest)
     }
 
@@ -303,14 +309,32 @@ impl PluginManifest {
                          without a dot, claimed once"
                     ));
                 }
-                if suisuiview_foundation::formats::is_built_in_extension(extension) {
-                    return invalid(format!(
-                        "extension {extension:?} is handled by SuiSuiView itself"
-                    ));
-                }
             }
         }
         Ok(())
+    }
+
+    /// Drops file-backed extensions a plugin may not claim, recording them in
+    /// `ignored_extensions`. A source left without extensions is dropped.
+    fn drop_unclaimable_extensions(&mut self) {
+        let mut ignored = Vec::new();
+        for source in &mut self.contributes.sources {
+            if source.kind() != SourceKind::FileBacked {
+                continue;
+            }
+            source.extensions.retain(|extension| {
+                if suisuiview_foundation::formats::plugin_may_claim_extension(extension) {
+                    true
+                } else {
+                    ignored.push(extension.clone());
+                    false
+                }
+            });
+        }
+        self.contributes
+            .sources
+            .retain(|source| source.kind() == SourceKind::Remote || !source.extensions.is_empty());
+        self.ignored_extensions = ignored;
     }
 
     fn validate_catalogs(&self) -> Result<(), ManifestError> {

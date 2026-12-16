@@ -4,9 +4,9 @@ use crate::plugin::manifest::{
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-/// The example from ADR 0006, for a format SuiSuiView does not read itself
-/// (the ADR's RAR example became built-in with the RAR reader).
-fn adr_example() -> Value {
+/// An ACE/CBA reader for a book format SuiSuiView does not read itself
+/// (the RAR example became built-in with the RAR reader).
+fn example_manifest() -> Value {
     json!({
         "id": "example.unace",
         "name": "ACE/CBA",
@@ -29,14 +29,14 @@ fn parse(manifest: &Value) -> Result<PluginManifest, ManifestError> {
 }
 
 fn edited(edit: impl FnOnce(&mut Value)) -> Result<PluginManifest, ManifestError> {
-    let mut manifest = adr_example();
+    let mut manifest = example_manifest();
     edit(&mut manifest);
     parse(&manifest)
 }
 
 #[test]
-fn the_adr_example_parses() {
-    let manifest = parse(&adr_example()).unwrap();
+fn the_example_manifest_parses() {
+    let manifest = parse(&example_manifest()).unwrap();
     assert_eq!(manifest.id, "example.unace");
     assert_eq!(manifest.name.resolve("ko-KR"), "ACE/CBA");
     assert_eq!(
@@ -110,37 +110,116 @@ fn a_different_protocol_major_is_reported_separately() {
 }
 
 #[test]
-fn license_restricted_formats_can_be_claimed() {
-    for extension in ["heic", "bpg", "epub"] {
-        let result = edited(|manifest| {
-            manifest["contributes"]["sources"][0]["extensions"] = json!([extension]);
-        });
-        assert!(result.is_ok(), "{extension}: {result:?}");
+fn unclaimable_extensions_are_dropped_and_recorded() {
+    let manifest = edited(|manifest| {
+        manifest["contributes"]["sources"] = json!([
+            { "id": "photos", "extensions": ["heic", "jxr", "nef", "avif", "png", "bpg"] },
+            { "id": "books", "extensions": ["ace", "epub", "rar", "7z", "pdf"] }
+        ]);
+    })
+    .unwrap();
+    // A source left with no extensions is dropped.
+    assert_eq!(manifest.contributes.sources.len(), 1);
+    assert_eq!(manifest.contributes.sources[0].id, "books");
+    let expected: Vec<String> = ["ace", "epub", "rar", "7z", "pdf"]
+        .into_iter()
+        .filter(|extension| suisuiview_foundation::formats::plugin_may_claim_extension(extension))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(manifest.contributes.sources[0].extensions, expected);
+    for extension in ["heic", "jxr", "nef", "avif", "png", "bpg"] {
+        assert!(
+            manifest
+                .ignored_extensions
+                .iter()
+                .any(|ignored| ignored == extension),
+            "{extension}: {:?}",
+            manifest.ignored_extensions
+        );
     }
+
+    let only_images = edited(|manifest| {
+        manifest["contributes"]["sources"] =
+            json!([{ "id": "photos", "extensions": ["heic", "png"] }]);
+    })
+    .unwrap();
+    assert!(only_images.contributes.sources.is_empty());
+    assert_eq!(
+        only_images.ignored_extensions,
+        vec!["heic".to_owned(), "png".to_owned()]
+    );
 }
 
 #[test]
-fn seven_zip_is_claimable_only_without_the_built_in_reader() {
+fn built_in_archives_are_dropped_only_when_the_reader_exists() {
     for extension in ["7z", "cb7"] {
-        let result = edited(|manifest| {
-            manifest["contributes"]["sources"][0]["extensions"] = json!([extension]);
-        });
+        let manifest = edited(|manifest| {
+            manifest["contributes"]["sources"][0]["extensions"] = json!([extension, "ace"]);
+        })
+        .unwrap();
+        let claimable = suisuiview_foundation::formats::plugin_may_claim_extension(extension);
         assert_eq!(
-            result.is_ok(),
-            !cfg!(feature = "format-7z"),
-            "{extension}: {result:?}"
+            manifest.contributes.sources[0].extensions,
+            if claimable {
+                vec![extension.to_owned(), "ace".to_owned()]
+            } else {
+                vec!["ace".to_owned()]
+            },
+            "{extension}"
+        );
+        assert_eq!(
+            manifest
+                .ignored_extensions
+                .iter()
+                .any(|ignored| ignored == extension),
+            !claimable,
+            "{extension}"
+        );
+    }
+
+    let reader = suisuiview_foundation::formats::is_rar_book_extension("rar");
+    for extension in ["rar", "cbr"] {
+        let manifest = edited(|manifest| {
+            manifest["contributes"]["sources"][0]["extensions"] = json!([extension, "ace"]);
+        })
+        .unwrap();
+        assert_eq!(
+            manifest.contributes.sources[0].extensions,
+            if reader {
+                vec!["ace".to_owned()]
+            } else {
+                vec![extension.to_owned(), "ace".to_owned()]
+            },
+            "{extension}"
+        );
+        assert_eq!(
+            manifest
+                .ignored_extensions
+                .iter()
+                .any(|ignored| ignored == extension),
+            reader,
+            "{extension}"
         );
     }
 }
 
 #[test]
-fn rar_is_claimable_only_without_the_built_in_reader() {
-    let reader = suisuiview_foundation::formats::is_rar_book_extension("rar");
-    for extension in ["rar", "cbr"] {
+fn malformed_or_repeated_extensions_are_still_rejected() {
+    for extensions in [
+        json!(["ace", ".ace"]),
+        json!(["ace", "ACE"]),
+        json!(["ace", "ace"]),
+        json!(["ace", "heic", "heic"]),
+        json!(["ace", ""]),
+        json!(["ace", "seventeenlettersx"]),
+    ] {
         let result = edited(|manifest| {
-            manifest["contributes"]["sources"][0]["extensions"] = json!([extension]);
+            manifest["contributes"]["sources"][0]["extensions"] = extensions.clone();
         });
-        assert_eq!(result.is_ok(), !reader, "{extension}: {result:?}");
+        assert!(
+            matches!(result, Err(ManifestError::Invalid(_))),
+            "{extensions}: {result:?}"
+        );
     }
 }
 
@@ -173,10 +252,6 @@ fn invalid_manifests_are_rejected() {
         (source, json!({ "id": "ace", "extensions": [".ace"] })),
         (source, json!({ "id": "ace", "extensions": ["ACE"] })),
         (source, json!({ "id": "ace", "extensions": ["ace", "ace"] })),
-        (source, json!({ "id": "jpeg", "extensions": ["jpg"] })),
-        (source, json!({ "id": "zip", "extensions": ["zip"] })),
-        (source, json!({ "id": "cbz", "extensions": ["cbz"] })),
-        (source, json!({ "id": "avif", "extensions": ["avif"] })),
         (source, json!({ "id": "web", "scheme": "https" })),
         (source, json!({ "id": "web", "scheme": "Arca" })),
         (source, json!({ "id": "web", "scheme": "1arca" })),

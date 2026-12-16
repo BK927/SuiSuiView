@@ -1,4 +1,4 @@
-//! Plugins settings section (ADR 0006): installed plugins, what each one
+//! Plugins settings section: installed plugins, what each one
 //! contributes and declares, the enable switch, and folders that did not
 //! load. Scanning runs in the background; this code only reads the installed
 //! runtime and never touches the filesystem on the UI thread.
@@ -152,6 +152,15 @@ fn show_plugin(
     ui.indent(("plugin", id), |ui| {
         ui.label(muted(id.to_owned()));
         ui.label(contributions_text(manifest, locale, i18n));
+        if !manifest.ignored_extensions.is_empty() {
+            ui.label(muted(i18n.with_vars(
+                "settings.plugins.ignored_extensions",
+                &[(
+                    "extensions",
+                    format_ignored_extensions(&manifest.ignored_extensions),
+                )],
+            )));
+        }
         ui.label(muted(permissions_text(manifest, i18n)));
         if manifest.content_warning {
             ui.label(muted(i18n.text("settings.plugins.content_warning")));
@@ -458,6 +467,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn format_ignored_extensions(extensions: &[String]) -> String {
+    let mut extensions = extensions
+        .iter()
+        .map(|extension| extension.trim_start_matches('.').to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    extensions.sort();
+    extensions.dedup();
+    extensions
+        .into_iter()
+        .map(|extension| format!(".{extension}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn contributions_text(manifest: &PluginManifest, locale: &str, i18n: I18n) -> String {
     let mut parts = Vec::new();
     for source in &manifest.contributes.sources {
@@ -625,5 +648,17 @@ mod tests {
             });
         }
         assert!(super::lock(&super::PENDING_OPTIONS).get("demo").is_none());
+    }
+
+    #[test]
+    fn ignored_extensions_are_sorted_deduplicated_and_dotted() {
+        let extensions = ["heic", ".AVIF", "heic", "nef", ".avif"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            super::format_ignored_extensions(&extensions),
+            ".avif, .heic, .nef"
+        );
     }
 }

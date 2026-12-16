@@ -1,4 +1,4 @@
-//! Out-of-process plugin host (ADR 0006).
+//! Out-of-process plugin host.
 //!
 //! A plugin is a separate executable that speaks JSON-RPC 2.0 over its
 //! stdin/stdout. This module owns the parts that do not depend on what a

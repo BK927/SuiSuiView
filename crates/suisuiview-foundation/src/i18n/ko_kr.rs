@@ -256,6 +256,7 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("settings.plugins.remote_source", "원격 책 ({scheme})"),
     ("settings.plugins.catalog", "카탈로그: {title}"),
     ("settings.plugins.no_contributions", "이 버전에서 쓸 수 있는 기능이 없습니다"),
+    ("settings.plugins.ignored_extensions", "사용하지 않는 확장자: {extensions}. 플러그인은 책 원천을 추가할 수 있지만, 이미지 형식이나 SuiSuiView가 직접 여는 형식은 맡을 수 없습니다."),
     ("settings.plugins.permissions", "네트워크: {network} · 파일: {filesystem}"),
     ("settings.plugins.permission.none", "없음"),
     ("settings.plugins.permission.opened_book", "열린 책만"),

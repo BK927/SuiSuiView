@@ -1,4 +1,4 @@
-//! Catalog window (ADR 0006): browse a plugin catalog, filter it, page
+//! Catalog window: browse a plugin catalog, filter it, page
 //! through it, and open an item as a book. Every plugin call runs on a
 //! background job; this module only draws, polls and starts jobs.
 

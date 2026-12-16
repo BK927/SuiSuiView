@@ -471,7 +471,7 @@ pub struct AppSettings {
     /// `adopt_default_bindings_for_new_commands`). Empty on legacy profiles.
     #[serde(default)]
     pub seen_commands: Vec<CommandId>,
-    /// Ids of installed plugins the user enabled (ADR 0006). Installed
+    /// Ids of installed plugins the user enabled. Installed
     /// plugins stay off until they appear here.
     #[serde(default)]
     pub enabled_plugins: Vec<String>,
