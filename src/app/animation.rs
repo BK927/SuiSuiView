@@ -33,6 +33,11 @@ const MAX_BOOK_ANIMATION_BYTES: usize = 96 * 1024 * 1024;
 const RELOAD_LONG_EDGE_HYSTERESIS: u32 = 128;
 /// Decoded frames the worker keeps ahead of the frame on screen for a stream.
 const STREAM_FRAMES_AHEAD: usize = 3;
+/// Maximum lateness absorbed by the previous frame deadline. Normal repaint
+/// jitter is well below this on common displays; longer gaps (pause, hidden
+/// window, stall, or a late stream frame) resynchronise from `now` instead of
+/// catching up.
+const FRAME_RESYNC_THRESHOLD: Duration = Duration::from_millis(50);
 const ALL_FRAMES_ALLOWANCE_MIN_BYTES: usize = 256 * 1024 * 1024;
 const ALL_FRAMES_ALLOWANCE_MAX_BYTES: usize = 1024 * 1024 * 1024;
 
@@ -47,6 +52,14 @@ fn all_frames_allowance_for(total_memory_bytes: usize) -> usize {
 
 fn animation_all_frames_allowance_bytes() -> usize {
     all_frames_allowance_for(crate::app::cache::system_total_memory_bytes())
+}
+
+fn next_frame_deadline(previous_deadline: Instant, delay: Duration, now: Instant) -> Instant {
+    if now.saturating_duration_since(previous_deadline) > FRAME_RESYNC_THRESHOLD {
+        now + delay
+    } else {
+        previous_deadline + delay
+    }
 }
 
 pub(in crate::app) struct BookAnimationState {
@@ -218,16 +231,15 @@ impl ActiveAnimation {
             return None;
         }
         if now >= self.next_frame_at {
+            let previous_deadline = self.next_frame_at;
             let next = self.frame_index + 1;
             if next < self.data.frames.len() {
                 self.frame_index = next;
-                self.next_frame_at = now + self.current_delay();
             } else {
                 self.completed_loops = self.completed_loops.saturating_add(1);
                 match self.data.loop_count {
                     AnimationLoopCount::Infinite => {
                         self.frame_index = 0;
-                        self.next_frame_at = now + self.current_delay();
                     }
                     AnimationLoopCount::Finite(max_loops) => {
                         if self.completed_loops >= max_loops {
@@ -235,10 +247,10 @@ impl ActiveAnimation {
                             return None;
                         }
                         self.frame_index = 0;
-                        self.next_frame_at = now + self.current_delay();
                     }
                 }
             }
+            self.next_frame_at = next_frame_deadline(previous_deadline, self.current_delay(), now);
         }
         Some(
             self.next_frame_at
@@ -334,7 +346,12 @@ impl StreamingAnimation {
     fn show_frame(&mut self, sequence: usize, frame: AnimatedFrame, now: Instant) {
         debug_assert_eq!(frame.width, self.metadata.frame_width);
         debug_assert_eq!(frame.height, self.metadata.frame_height);
-        self.next_frame_at = now + frame.delay;
+        let previous_deadline = if self.current.is_some() {
+            self.next_frame_at
+        } else {
+            now
+        };
+        self.next_frame_at = next_frame_deadline(previous_deadline, frame.delay, now);
         self.current = Some((sequence, frame));
         self.current_credited = false;
     }
@@ -1936,6 +1953,25 @@ mod tests {
         }
     }
 
+    fn synthetic_stream(
+        delays_ms: &[u64],
+        now: Instant,
+    ) -> (StreamingAnimation, Vec<AnimatedFrame>) {
+        let metadata = StreamMetadata {
+            frame_width: 2,
+            frame_height: 2,
+            original_width: 2,
+            original_height: 2,
+            loop_count: AnimationLoopCount::Infinite,
+            declared_frame_count: delays_ms.len(),
+        };
+        let anim = StreamingAnimation::new(1, test_decode_key(), metadata, now, 1, None, 1);
+        let frames = synthetic_animation(delays_ms, AnimationLoopCount::Infinite)
+            .frames
+            .clone();
+        (anim, frames)
+    }
+
     fn gif_with_frames(delays_cs: &[u16], repeat: gif::Repeat) -> Vec<u8> {
         let mut bytes = Vec::new();
         {
@@ -2207,15 +2243,16 @@ mod tests {
         assert_eq!(anim.frame_index, 0);
         assert!(wait <= Duration::from_millis(30));
 
-        // After 50ms: advance to frame 1 (delay 80ms).
+        // After 50ms: advance to frame 1 (delay 80ms). The schedule runs from
+        // deadlines, not from late tick times.
         let wait = anim.tick(t0 + Duration::from_millis(55)).unwrap();
         assert_eq!(anim.frame_index, 1);
-        assert_eq!(wait, Duration::from_millis(80));
+        assert_eq!(wait, Duration::from_millis(75));
 
         // After another 80ms: wrap back to frame 0.
         let wait = anim.tick(t0 + Duration::from_millis(140)).unwrap();
         assert_eq!(anim.frame_index, 0);
-        assert_eq!(wait, Duration::from_millis(50));
+        assert_eq!(wait, Duration::from_millis(40));
     }
 
     #[test]
@@ -2234,6 +2271,41 @@ mod tests {
         assert!(anim.tick(t0 + Duration::from_millis(90)).is_none());
         assert_eq!(anim.frame_index, 1);
         assert!(anim.finished);
+    }
+
+    #[test]
+    fn all_frames_deadlines_do_not_drift_with_late_ticks() {
+        let start = Instant::now();
+        let mut anim = ActiveAnimation::new(
+            synthetic_animation(&[30; 30], AnimationLoopCount::Infinite),
+            test_decode_key(),
+            start,
+            1,
+        );
+
+        for _ in 0..29 {
+            let now = anim.next_frame_at + Duration::from_millis(3);
+            assert!(anim.tick(now).is_some());
+        }
+        assert_eq!(anim.frame_index, 29);
+        assert_eq!(anim.next_frame_at, start + Duration::from_millis(30 * 30));
+    }
+
+    #[test]
+    fn all_frames_resynchronise_after_long_gap() {
+        let start = Instant::now();
+        let mut anim = ActiveAnimation::new(
+            synthetic_animation(&[30, 40, 50], AnimationLoopCount::Infinite),
+            test_decode_key(),
+            start,
+            1,
+        );
+
+        let now = anim.next_frame_at + Duration::from_secs(2);
+        let wait = anim.tick(now).expect("animation continues");
+        assert_eq!(anim.frame_index, 1);
+        assert_eq!(anim.next_frame_at, now + Duration::from_millis(40));
+        assert_eq!(wait, Duration::from_millis(40));
     }
 
     struct OnePageBook {
@@ -2546,6 +2618,62 @@ mod tests {
             worker.rx.recv_timeout(Duration::from_millis(100)),
             Err(crossbeam_channel::RecvTimeoutError::Timeout)
         ));
+    }
+
+    #[test]
+    fn streaming_deadlines_do_not_drift_with_late_ticks() {
+        let start = Instant::now();
+        let (mut anim, frames) = synthetic_stream(&[30; 30], start);
+        for (sequence, frame) in frames.into_iter().enumerate() {
+            anim.queue.push_back((sequence, frame));
+        }
+
+        assert!(anim.tick(start).is_some());
+        anim.current_credited = true;
+        for sequence in 1..30 {
+            let now = anim.next_frame_at + Duration::from_millis(3);
+            assert!(anim.tick(now).is_some());
+            assert_eq!(anim.current.as_ref().map(|(seq, _)| *seq), Some(sequence));
+            anim.current_credited = true;
+        }
+        assert_eq!(anim.next_frame_at, start + Duration::from_millis(30 * 30));
+    }
+
+    #[test]
+    fn streaming_resynchronises_after_long_gap() {
+        let start = Instant::now();
+        let (mut anim, frames) = synthetic_stream(&[30, 40, 50], start);
+        for (sequence, frame) in frames.into_iter().enumerate() {
+            anim.queue.push_back((sequence, frame));
+        }
+
+        assert!(anim.tick(start).is_some());
+        anim.current_credited = true;
+        let now = anim.next_frame_at + Duration::from_secs(2);
+        let wait = anim.tick(now).expect("stream continues");
+        assert_eq!(anim.current.as_ref().map(|(seq, _)| *seq), Some(1));
+        assert_eq!(anim.next_frame_at, now + Duration::from_millis(40));
+        assert_eq!(wait, Duration::from_millis(40));
+    }
+
+    #[test]
+    fn streaming_late_frame_resynchronises_from_arrival() {
+        let start = Instant::now();
+        let (mut anim, frames) = synthetic_stream(&[30, 40, 50], start);
+        anim.queue.push_back((0, frames[0].clone()));
+        assert!(anim.tick(start).is_some());
+        anim.current_credited = true;
+
+        let deadline = anim.next_frame_at;
+        assert!(anim.tick(deadline).is_none());
+        assert_eq!(anim.current.as_ref().map(|(seq, _)| *seq), Some(0));
+
+        let arrival = deadline + Duration::from_millis(200);
+        anim.queue.push_back((1, frames[1].clone()));
+        let wait = anim.tick(arrival).expect("late frame is shown");
+        assert_eq!(anim.current.as_ref().map(|(seq, _)| *seq), Some(1));
+        assert_eq!(anim.next_frame_at, arrival + Duration::from_millis(40));
+        assert_eq!(wait, Duration::from_millis(40));
     }
 
     #[test]
