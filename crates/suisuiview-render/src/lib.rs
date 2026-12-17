@@ -3,6 +3,7 @@
 //! the upscaler benchmarks that the Auto upscaler probe uses.
 
 mod codecs;
+pub mod cunny_passes;
 pub mod gpu_effect;
 pub mod image_info;
 pub mod upscale_bench;

@@ -1,7 +1,10 @@
-use super::cunny_tables::*;
 use super::{
     align_to, read_texture_bytes, ByteStats, CunnyStageSample, GpuUpscaleOutput, FINAL_OUTPUT_SLOT,
     TEXTURE_FORMAT,
+};
+use crate::cunny_passes::{
+    CunnyPassSpec, CunnyVariantSource, CUNNY_INPUT_SLOTS, CUNNY_OUTPUT_SLOTS, CUNNY_VARIANTS,
+    DUMMY_OUT0, DUMMY_READ,
 };
 use crate::gpu_effect::color_image_to_rgba;
 use egui::ColorImage;
@@ -10,14 +13,6 @@ use std::sync::mpsc;
 use std::time::Instant;
 use suisuiview_state::state::WgpuUpscaleMethod;
 use wgpu::util::DeviceExt;
-
-const CUNNY_INPUT_SLOTS: usize = 8;
-const CUNNY_OUTPUT_SLOTS: usize = 3;
-const CUNNY_INTERMEDIATE_CAPACITY: usize = 16;
-pub(super) const DUMMY_READ: usize = CUNNY_INTERMEDIATE_CAPACITY;
-pub(super) const DUMMY_OUT0: usize = DUMMY_READ + 1;
-pub(super) const DUMMY_OUT1: usize = DUMMY_READ + 2;
-pub(super) const DUMMY_OUT2: usize = DUMMY_READ + 3;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -39,12 +34,6 @@ struct CunnyVariantBench {
     entry_points: &'static [&'static str],
     pass_specs: &'static [CunnyPassSpec],
     pipelines: Vec<wgpu::ComputePipeline>,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct CunnyPassSpec {
-    pub(super) inputs: &'static [usize],
-    pub(super) outputs: &'static [usize],
 }
 
 impl CunnyBench {
@@ -581,185 +570,6 @@ fn intermediate_view<'a>(
         &intermediate_views[index]
     }
 }
-
-struct CunnyVariantSource {
-    method: WgpuUpscaleMethod,
-    name: &'static str,
-    shader: &'static str,
-    entry_points: &'static [&'static str],
-    pass_specs: &'static [CunnyPassSpec],
-}
-
-const CUNNY_VARIANTS: [CunnyVariantSource; 24] = [
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::CunnyVeryfastNvl,
-        name: "CuNNy veryfast NVL",
-        shader: include_str!("../../cunny_veryfast_nvl.wgsl"),
-        entry_points: &CUNNY_VERYFAST_NVL_ENTRY_POINTS,
-        pass_specs: &CUNNY_VERYFAST_NVL_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::CunnyVeryfastSoft,
-        name: "CuNNy veryfast SOFT",
-        shader: include_str!("../../cunny_veryfast_soft.wgsl"),
-        entry_points: &CUNNY_VERYFAST_SOFT_ENTRY_POINTS,
-        pass_specs: &CUNNY_VERYFAST_SOFT_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::CunnyFasterNvl,
-        name: "CuNNy faster NVL",
-        shader: include_str!("../../cunny_faster_nvl.wgsl"),
-        entry_points: &CUNNY_FASTER_NVL_ENTRY_POINTS,
-        pass_specs: &CUNNY_FASTER_NVL_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::CunnyFasterSoft,
-        name: "CuNNy faster SOFT",
-        shader: include_str!("../../cunny_faster_soft.wgsl"),
-        entry_points: &CUNNY_FASTER_SOFT_ENTRY_POINTS,
-        pass_specs: &CUNNY_FASTER_SOFT_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::CunnyFasterDs,
-        name: "CuNNy faster DS",
-        shader: include_str!("../../cunny_faster_ds.wgsl"),
-        entry_points: &CUNNY_FASTER_DS_ENTRY_POINTS,
-        pass_specs: &CUNNY_FASTER_DS_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::CunnyFastNvl,
-        name: "CuNNy fast NVL",
-        shader: include_str!("../../cunny_fast_nvl.wgsl"),
-        entry_points: &CUNNY_FAST_NVL_ENTRY_POINTS,
-        pass_specs: &CUNNY_FAST_NVL_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::CunnyFastSoft,
-        name: "CuNNy fast SOFT",
-        shader: include_str!("../../cunny_fast_soft.wgsl"),
-        entry_points: &CUNNY_FAST_SOFT_ENTRY_POINTS,
-        pass_specs: &CUNNY_FAST_SOFT_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::CunnyFastDs,
-        name: "CuNNy fast DS",
-        shader: include_str!("../../cunny_fast_ds.wgsl"),
-        entry_points: &CUNNY_FAST_DS_ENTRY_POINTS,
-        pass_specs: &CUNNY_FAST_DS_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::Cunny2x12Soft,
-        name: "CuNNy 2x12 SOFT",
-        shader: include_str!("../../cunny_2x12_soft.wgsl"),
-        entry_points: &CUNNY_2X12_SOFT_ENTRY_POINTS,
-        pass_specs: &CUNNY_2X12_MPV_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::Cunny2x12Ds,
-        name: "CuNNy 2x12 DS",
-        shader: include_str!("../../cunny_2x12_ds.wgsl"),
-        entry_points: &CUNNY_2X12_DS_ENTRY_POINTS,
-        pass_specs: &CUNNY_2X12_MPV_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::Cunny3x12Nvl,
-        name: "CuNNy 3x12 NVL",
-        shader: include_str!("../../cunny_3x12_nvl.wgsl"),
-        entry_points: &CUNNY_3X12_NVL_ENTRY_POINTS,
-        pass_specs: &CUNNY_3X12_NVL_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::Cunny3x12Soft,
-        name: "CuNNy 3x12 SOFT",
-        shader: include_str!("../../cunny_3x12_soft.wgsl"),
-        entry_points: &CUNNY_3X12_SOFT_ENTRY_POINTS,
-        pass_specs: &CUNNY_3X12_NVL_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::Cunny3x12Ds,
-        name: "CuNNy 3x12 DS",
-        shader: include_str!("../../cunny_3x12_ds.wgsl"),
-        entry_points: &CUNNY_3X12_DS_ENTRY_POINTS,
-        pass_specs: &CUNNY_3X12_NVL_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::Cunny4x12Nvl,
-        name: "CuNNy 4x12 NVL",
-        shader: include_str!("../../cunny_4x12_nvl.wgsl"),
-        entry_points: &CUNNY_4X12_NVL_ENTRY_POINTS,
-        pass_specs: &CUNNY_4X12_NVL_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::Cunny4x12Soft,
-        name: "CuNNy 4x12 SOFT",
-        shader: include_str!("../../cunny_4x12_soft.wgsl"),
-        entry_points: &CUNNY_4X12_SOFT_ENTRY_POINTS,
-        pass_specs: &CUNNY_4X12_NVL_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::Cunny4x12Ds,
-        name: "CuNNy 4x12 DS",
-        shader: include_str!("../../cunny_4x12_ds.wgsl"),
-        entry_points: &CUNNY_4X12_DS_ENTRY_POINTS,
-        pass_specs: &CUNNY_4X12_NVL_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::Cunny4x16Nvl,
-        name: "CuNNy 4x16 NVL",
-        shader: include_str!("../../cunny_4x16_nvl.wgsl"),
-        entry_points: &CUNNY_4X16_NVL_ENTRY_POINTS,
-        pass_specs: &CUNNY_4X16_NVL_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::Cunny4x16Soft,
-        name: "CuNNy 4x16 SOFT",
-        shader: include_str!("../../cunny_4x16_soft.wgsl"),
-        entry_points: &CUNNY_4X16_SOFT_ENTRY_POINTS,
-        pass_specs: &CUNNY_4X16_NVL_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::Cunny4x16Ds,
-        name: "CuNNy 4x16 DS",
-        shader: include_str!("../../cunny_4x16_ds.wgsl"),
-        entry_points: &CUNNY_4X16_DS_ENTRY_POINTS,
-        pass_specs: &CUNNY_4X16_NVL_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::Cunny4x24Nvl,
-        name: "CuNNy 4x24 NVL",
-        shader: include_str!("../../cunny_4x24_nvl.wgsl"),
-        entry_points: &CUNNY_4X24_NVL_ENTRY_POINTS,
-        pass_specs: &CUNNY_4X24_NVL_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::Cunny4x24Soft,
-        name: "CuNNy 4x24 SOFT",
-        shader: include_str!("../../cunny_4x24_soft.wgsl"),
-        entry_points: &CUNNY_4X24_SOFT_ENTRY_POINTS,
-        pass_specs: &CUNNY_4X24_NVL_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::Cunny4x24Ds,
-        name: "CuNNy 4x24 DS",
-        shader: include_str!("../../cunny_4x24_ds.wgsl"),
-        entry_points: &CUNNY_4X24_DS_ENTRY_POINTS,
-        pass_specs: &CUNNY_4X24_NVL_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::Cunny4x32Nvl,
-        name: "CuNNy 4x32 NVL",
-        shader: include_str!("../../cunny_4x32_nvl.wgsl"),
-        entry_points: &CUNNY_4X32_NVL_ENTRY_POINTS,
-        pass_specs: &CUNNY_4X32_NVL_PASSES,
-    },
-    CunnyVariantSource {
-        method: WgpuUpscaleMethod::Cunny8x32Nvl,
-        name: "CuNNy 8x32 NVL",
-        shader: include_str!("../../cunny_8x32_nvl.wgsl"),
-        entry_points: &CUNNY_8X32_NVL_ENTRY_POINTS,
-        pass_specs: &CUNNY_8X32_NVL_PASSES,
-    },
-];
 
 fn cunny_variant_sources(
     method_filter: Option<WgpuUpscaleMethod>,

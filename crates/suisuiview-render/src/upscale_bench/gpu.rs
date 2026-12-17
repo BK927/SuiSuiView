@@ -13,7 +13,6 @@ mod anime4k;
 mod anime4k_m;
 mod artcnn;
 mod cunny;
-mod cunny_tables;
 mod nvidia_nis;
 use acnet::AcnetBench;
 use anime4k::Anime4kBench;
