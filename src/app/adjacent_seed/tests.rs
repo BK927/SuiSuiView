@@ -1,11 +1,19 @@
 use super::{
-    adjacent_seed_matches_successor, should_skip_memory_aware_adjacent_seed,
-    should_skip_memory_aware_adjacent_seed_source, ADJACENT_SEED_LARGE_SOURCE_BYTES,
-    ADJACENT_SEED_LARGE_SOURCE_LONG_EDGE,
+    adjacent_seed_matches_successor, prepare_seeded_first_page,
+    should_skip_memory_aware_adjacent_seed, should_skip_memory_aware_adjacent_seed_source,
+    AdjacentSeedCache, ADJACENT_SEED_LARGE_SOURCE_BYTES, ADJACENT_SEED_LARGE_SOURCE_LONG_EDGE,
 };
-use crate::core::source::{BookSource, SourceError};
+use crate::app::opening::{OpenFailureAction, OpenOrigin};
+use crate::app::runtime::{AppRuntime, StartupReveal};
+use crate::app::SuiSuiViewApp;
+use crate::core::source::{BookSource, SharedSource, SourceError};
+use crate::core::state::StateStore;
+use crate::core::worker::{DecodeOptions, NavigationDirection};
 use image::{codecs::png::PngEncoder, ColorType, ImageEncoder};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[test]
 fn saved_fit_width_requires_a_larger_seed_than_inherited_fit_page() {
@@ -188,4 +196,180 @@ impl BookSource for TestSource {
     fn read_page_prefix(&self, _index: usize, max_bytes: usize) -> Result<Vec<u8>, SourceError> {
         Ok(self.bytes[..self.bytes.len().min(max_bytes)].to_vec())
     }
+}
+static NEXT_TEST_DIR: AtomicU64 = AtomicU64::new(0);
+
+fn test_app() -> (SuiSuiViewApp, PathBuf) {
+    let serial = NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "suisuiview-adjacent-seed-test-{}-{serial}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ctx = egui::Context::default();
+    let app = SuiSuiViewApp::new(
+        AppRuntime::new(ctx, StartupReveal::HostManaged),
+        StateStore::open_in(&dir),
+        None,
+        None,
+        None,
+    );
+    (app, dir)
+}
+
+fn seeded_cache(base_path: PathBuf, path: PathBuf, source: SharedSource) -> AdjacentSeedCache {
+    let decode = DecodeOptions::default();
+    let target_long_edge = 1024;
+    let seeded_page =
+        prepare_seeded_first_page(source.as_ref(), 0, target_long_edge, decode, false, None)
+            .expect("test seed should prepare");
+    AdjacentSeedCache {
+        base_path,
+        path,
+        direction: 1,
+        origin: OpenOrigin::Folder,
+        source,
+        forced_page: None,
+        target_long_edge,
+        decode,
+        seeded_page,
+        seeded_followup_page: None,
+    }
+}
+
+fn install_seeded_open(app: &mut SuiSuiViewApp, cache: AdjacentSeedCache) {
+    let view_fallback = app.open_view_fallback();
+    app.install_adjacent_seed_cache(
+        cache,
+        NavigationDirection::Forward,
+        view_fallback,
+        None,
+        OpenFailureAction::KeepCurrent,
+    );
+}
+
+fn drain_seeded_loader(app: &mut SuiSuiViewApp) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        app.drain_loader_events();
+        if !app.seeded_loader.pending() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "seeded loader did not finish");
+        std::thread::yield_now();
+    }
+}
+
+struct PanickingBook {
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl BookSource for PanickingBook {
+    fn title(&self) -> &str {
+        "panicking"
+    }
+
+    fn source_path(&self) -> &Path {
+        &self.path
+    }
+
+    fn book_id(&self) -> &str {
+        panic!("synthetic seeded loader failure")
+    }
+
+    fn page_count(&self) -> usize {
+        1
+    }
+
+    fn page_name(&self, _index: usize) -> Option<&str> {
+        Some("page.png")
+    }
+
+    fn read_page(&self, _index: usize) -> Result<Vec<u8>, SourceError> {
+        Ok(self.bytes.clone())
+    }
+}
+
+#[test]
+fn seeded_loader_panic_clears_loading_and_reports_failure() {
+    let (mut app, dir) = test_app();
+    let base = dir.join("base.cbz");
+    let path = dir.join("book.cbz");
+    let source: SharedSource = Arc::new(PanickingBook {
+        path: path.clone(),
+        bytes: png_bytes(2, 2),
+    });
+
+    install_seeded_open(&mut app, seeded_cache(base, path.clone(), source));
+    assert!(app.loader_pending);
+
+    drain_seeded_loader(&mut app);
+
+    assert!(!app.loader_pending);
+    assert!(!app.seeded_loader.pending());
+    let expected = app.i18n().with_vars(
+        "status.open_failed",
+        &[
+            ("path", path.display().to_string()),
+            ("error", "Background read stopped unexpectedly".to_owned()),
+        ],
+    );
+    assert_eq!(app.status, expected);
+    assert!(app.session.source.is_none());
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn seeded_loader_ignores_stale_result() {
+    let (mut app, dir) = test_app();
+    let base = dir.join("base.cbz");
+    let path = dir.join("book.cbz");
+    let source: SharedSource = Arc::new(TestSource {
+        byte_size: None,
+        bytes: png_bytes(2, 2),
+    });
+
+    install_seeded_open(&mut app, seeded_cache(base, path, source));
+    let opening_status = app.status.clone();
+    app.loader_generation = app.loader_generation.wrapping_add(1);
+
+    drain_seeded_loader(&mut app);
+
+    assert!(app.loader_pending);
+    assert_eq!(app.status, opening_status);
+    assert!(app.session.source.is_none());
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn seeded_loader_ignores_stale_failure() {
+    let (mut app, dir) = test_app();
+    let base = dir.join("base.cbz");
+    let path = dir.join("book.cbz");
+    let source: SharedSource = Arc::new(PanickingBook {
+        path: path.clone(),
+        bytes: png_bytes(2, 2),
+    });
+
+    install_seeded_open(&mut app, seeded_cache(base, path, source));
+    let opening_status = app.status.clone();
+    app.loader_generation = app.loader_generation.wrapping_add(1);
+
+    drain_seeded_loader(&mut app);
+
+    assert!(app.loader_pending);
+    assert_eq!(app.status, opening_status);
+    assert!(app.session.source.is_none());
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
 }

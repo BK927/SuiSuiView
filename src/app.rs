@@ -210,7 +210,6 @@ pub struct SuiSuiViewApp {
     worker: PageWorker,
     // The open pipeline outlives sessions: a request starts while the current
     // book is still shown and ends by installing the next one.
-    loader_tx: Sender<LoaderEvent>,
     loader_rx: Receiver<LoaderEvent>,
     loader_pending: bool,
     refresh_job: background_job::BackgroundJob<RefreshOutcome>,
@@ -290,6 +289,8 @@ pub struct SuiSuiViewApp {
     sibling_book_visual_hold_until: Option<Instant>,
     source_task: background_job::BackgroundJob<opening::SourceTaskOutput>,
     source_task_failure_action: opening::OpenFailureAction,
+    retry_loader: opening::LoaderJob,
+    seeded_loader: opening::LoaderJob,
     /// Crosses a switch on purpose: the GPU cleanup it schedules also frees
     /// the outgoing book's large source textures in the renderer's pools.
     pending_original_inspection_cache_cleanup_at: Option<Instant>,
@@ -357,18 +358,17 @@ impl SuiSuiViewApp {
         platform::install_app_fonts(&egui_ctx);
         ui::apply_app_theme(&egui_ctx);
         let startup_open_parts = startup_open.map(StartupOpen::into_parts);
-        let (loader_tx, loader_rx, loader_generation, loader_pending, startup_open_trace) =
+        let (loader_rx, loader_generation, loader_pending, startup_open_trace) =
             match startup_open_parts {
                 Some(parts) => (
-                    parts.loader_tx,
                     parts.loader_rx,
                     parts.generation,
                     true,
                     Some((parts.origin, parts.started_at)),
                 ),
                 None => {
-                    let (loader_tx, loader_rx) = unbounded();
-                    (loader_tx, loader_rx, 0, false, None)
+                    let (_loader_tx, loader_rx) = unbounded();
+                    (loader_rx, 0, false, None)
                 }
             };
         let (adjacent_seed_tx, adjacent_seed_rx) = unbounded();
@@ -402,7 +402,6 @@ impl SuiSuiViewApp {
             about_section: about::AboutSection::default(),
             image_info: ImageInfoState::new(),
             worker: PageWorker::new(egui_ctx.clone()),
-            loader_tx,
             loader_rx,
             loader_pending,
             refresh_job: Default::default(),
@@ -450,6 +449,8 @@ impl SuiSuiViewApp {
             sibling_book_visual_hold_until: None,
             source_task: Default::default(),
             source_task_failure_action: opening::OpenFailureAction::KeepCurrent,
+            retry_loader: Default::default(),
+            seeded_loader: Default::default(),
             pending_original_inspection_cache_cleanup_at: None,
             pending_gpu_original_inspection_cleanup: false,
             fullscreen: false,
@@ -803,6 +804,8 @@ impl SuiSuiViewApp {
 
     fn clear_local_book_state(&mut self, status: impl Into<String>) {
         self.source_task.cancel();
+        self.retry_loader.cancel();
+        self.seeded_loader.cancel();
         self.loader_generation = self.loader_generation.wrapping_add(1);
         self.loader_pending = false;
         self.bookmark_rows.clear();

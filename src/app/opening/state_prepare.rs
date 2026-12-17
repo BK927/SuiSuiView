@@ -181,14 +181,16 @@ impl SuiSuiViewApp {
         let generation = self.loader_generation;
         let store = self.store.fork_for_background();
         let resume_by_file_identity = self.settings.resume_by_file_identity;
-        let tx = self.loader_tx.clone();
-        let ctx = self.egui_ctx.clone();
-        self.set_status(self.i18n().text("status.opening"));
         let failure_action = context.failure_action;
         let failure_path = context.path.clone();
-        let spawn_result = thread::Builder::new()
-            .name("suisuiview-book-state-retry".to_owned())
-            .spawn(move || {
+        self.loader_pending = true;
+        self.set_status(self.i18n().text("status.opening"));
+        self.retry_loader.request(
+            &self.egui_ctx,
+            generation,
+            failure_path,
+            failure_action,
+            move || {
                 let result = prepare_source_open(
                     &store,
                     source,
@@ -198,7 +200,7 @@ impl SuiSuiViewApp {
                     resume_by_file_identity,
                 )
                 .map_err(|error| LoaderFailure::State(error.to_string()));
-                let _ = tx.send(LoaderEvent {
+                LoaderEvent {
                     generation,
                     path: context.path,
                     origin: context.origin,
@@ -210,38 +212,11 @@ impl SuiSuiViewApp {
                     seeded_page: context.seeded_page,
                     seeded_followup_page: context.seeded_followup_page,
                     discovery_attempt: context.discovery_attempt + 1,
-                });
-                ctx.request_repaint();
-            });
-        match spawn_result {
-            Ok(_) => self.loader_pending = true,
-            Err(error) => self.finish_book_state_open_failure(
-                &failure_path,
-                format!("Could not restart book history lookup: {error}"),
-                failure_action,
-            ),
-        }
-    }
-
-    fn finish_book_state_open_failure(
-        &mut self,
-        path: &Path,
-        message: String,
-        failure_action: OpenFailureAction,
-    ) {
-        if self
-            .pending_bookmark_jump
-            .as_ref()
-            .is_some_and(|pending| pending.path == path)
-        {
-            self.pending_bookmark_jump = None;
-        }
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
-        {
-            self.open_to_first_visible_trace = None;
-        }
-        self.sibling_book_visual_pending = false;
-        self.clear_pending_sibling_book_turns();
-        self.handle_open_failure(message, failure_action);
+                }
+            },
+        );
     }
 }
+
+#[cfg(test)]
+mod tests;

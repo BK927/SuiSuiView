@@ -208,7 +208,7 @@ impl SuiSuiViewApp {
                     self.missing_bookmark_files
                         .remove(event.path.to_string_lossy().as_ref());
                 }
-                let _ = self.loader_tx.send(event);
+                self.handle_loader_event(event);
             }
             result => {
                 self.loader_pending = false;

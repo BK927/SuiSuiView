@@ -1,5 +1,6 @@
 use super::{
     adjacent_seed::{prepare_seeded_first_page, SeedTargetView},
+    background_job::{BackgroundJob, BackgroundJobError},
     perf,
     session::OpenedBook,
     viewer::{StripAnchor, ViewMode, SPREAD_GAP_POINTS},
@@ -16,7 +17,7 @@ use crate::core::worker::{
     clamp_navigation_target_long_edge, DecodeOptions, NavigationDirection,
     DEFAULT_TARGET_LONG_EDGE, PREVIEW_TARGET_LONG_EDGE,
 };
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{unbounded, Receiver};
 use egui::Vec2;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -81,6 +82,74 @@ impl LoaderFailure {
     }
 }
 
+struct PendingLoaderRequest {
+    generation: u64,
+    path: PathBuf,
+    failure_action: OpenFailureAction,
+}
+
+enum LoaderJobOutcome {
+    Event(Box<LoaderEvent>),
+    Failed {
+        generation: u64,
+        path: PathBuf,
+        failure_action: OpenFailureAction,
+        error: BackgroundJobError,
+    },
+}
+
+#[derive(Default)]
+pub(in crate::app) struct LoaderJob {
+    job: BackgroundJob<LoaderEvent>,
+    pending: Option<PendingLoaderRequest>,
+}
+
+impl LoaderJob {
+    pub(in crate::app) fn request(
+        &mut self,
+        ctx: &egui::Context,
+        generation: u64,
+        path: PathBuf,
+        failure_action: OpenFailureAction,
+        work: impl FnOnce() -> LoaderEvent + Send + 'static,
+    ) {
+        self.pending = Some(PendingLoaderRequest {
+            generation,
+            path,
+            failure_action,
+        });
+        self.job.request(ctx, work);
+    }
+
+    fn poll_detailed(&mut self) -> Option<LoaderJobOutcome> {
+        match self.job.poll_detailed()? {
+            Ok(event) => {
+                self.pending = None;
+                Some(LoaderJobOutcome::Event(Box::new(event)))
+            }
+            Err(error) => {
+                let pending = self.pending.take()?;
+                Some(LoaderJobOutcome::Failed {
+                    generation: pending.generation,
+                    path: pending.path,
+                    failure_action: pending.failure_action,
+                    error,
+                })
+            }
+        }
+    }
+
+    pub(in crate::app) fn cancel(&mut self) {
+        self.pending = None;
+        self.job.cancel();
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn pending(&self) -> bool {
+        self.job.pending()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum OpenFailureAction {
     KeepCurrent,
@@ -112,7 +181,6 @@ struct ResolvedOpenView {
 }
 
 pub(crate) struct StartupOpen {
-    loader_tx: Sender<LoaderEvent>,
     loader_rx: Receiver<LoaderEvent>,
     generation: u64,
     origin: OpenOrigin,
@@ -120,7 +188,6 @@ pub(crate) struct StartupOpen {
 }
 
 pub(in crate::app) struct StartupOpenParts {
-    pub(in crate::app) loader_tx: Sender<LoaderEvent>,
     pub(in crate::app) loader_rx: Receiver<LoaderEvent>,
     pub(in crate::app) generation: u64,
     pub(in crate::app) origin: OpenOrigin,
@@ -130,7 +197,6 @@ pub(in crate::app) struct StartupOpenParts {
 impl StartupOpen {
     pub(in crate::app) fn into_parts(self) -> StartupOpenParts {
         StartupOpenParts {
-            loader_tx: self.loader_tx,
             loader_rx: self.loader_rx,
             generation: self.generation,
             origin: self.origin,
@@ -141,8 +207,7 @@ impl StartupOpen {
 
 pub(crate) fn start_startup_open_loader(path: PathBuf, store: &StateStore) -> Option<StartupOpen> {
     let origin = open_origin_for_source_kind(classify_path(&path))?;
-    let (loader_tx, loader_rx) = unbounded();
-    let event_tx = loader_tx.clone();
+    let (event_tx, loader_rx) = unbounded();
     let generation = 1;
     let started_at = Instant::now();
     let load_path = path.clone();
@@ -213,7 +278,6 @@ pub(crate) fn start_startup_open_loader(path: PathBuf, store: &StateStore) -> Op
         .ok()?;
 
     Some(StartupOpen {
-        loader_tx,
         loader_rx,
         generation,
         origin,
@@ -325,53 +389,78 @@ impl SuiSuiViewApp {
 
     pub(in crate::app) fn drain_loader_events(&mut self) {
         while let Ok(event) = self.loader_rx.try_recv() {
-            if event.generation != self.loader_generation {
-                continue;
-            }
-            self.loader_pending = false;
+            self.handle_loader_event(event);
+        }
+        loop {
+            let Some(outcome) = self.retry_loader.poll_detailed() else {
+                break;
+            };
+            self.handle_loader_job_outcome(outcome);
+        }
+        loop {
+            let Some(outcome) = self.seeded_loader.poll_detailed() else {
+                break;
+            };
+            self.handle_loader_job_outcome(outcome);
+        }
+    }
 
-            match event.result {
-                Ok(prepared) => {
-                    self.finish_prepared_source_open(
-                        prepared,
-                        PreparedSourceContext {
-                            path: event.path,
-                            origin: event.origin,
-                            initial_direction: event.initial_direction,
-                            view_fallback: event.view_fallback,
-                            explicit_page: event.explicit_page,
-                            failure_action: event.failure_action,
-                            seeded_page: event.seeded_page,
-                            seeded_followup_page: event.seeded_followup_page,
-                            discovery_attempt: event.discovery_attempt,
-                        },
-                    );
+    fn handle_loader_event(&mut self, event: LoaderEvent) {
+        if event.generation != self.loader_generation {
+            return;
+        }
+        self.loader_pending = false;
+        match event.result {
+            Ok(prepared) => {
+                self.finish_prepared_source_open(
+                    prepared,
+                    PreparedSourceContext {
+                        path: event.path,
+                        origin: event.origin,
+                        initial_direction: event.initial_direction,
+                        view_fallback: event.view_fallback,
+                        explicit_page: event.explicit_page,
+                        failure_action: event.failure_action,
+                        seeded_page: event.seeded_page,
+                        seeded_followup_page: event.seeded_followup_page,
+                        discovery_attempt: event.discovery_attempt,
+                    },
+                );
+            }
+            Err(failure) => {
+                let message = self.i18n().with_vars(
+                    "status.open_failed",
+                    &[
+                        ("path", event.path.display().to_string()),
+                        ("error", failure.message().to_string()),
+                    ],
+                );
+                self.finish_book_state_open_failure(&event.path, message, event.failure_action);
+            }
+        }
+    }
+
+    fn handle_loader_job_outcome(&mut self, outcome: LoaderJobOutcome) {
+        match outcome {
+            LoaderJobOutcome::Event(event) => self.handle_loader_event(*event),
+            LoaderJobOutcome::Failed {
+                generation,
+                path,
+                failure_action,
+                error,
+            } => {
+                if generation != self.loader_generation {
+                    return;
                 }
-                Err(failure) => {
-                    if self
-                        .pending_bookmark_jump
-                        .as_ref()
-                        .is_some_and(|pending| pending.path == event.path)
-                    {
-                        self.pending_bookmark_jump = None;
-                    }
-                    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
-                    {
-                        self.open_to_first_visible_trace = None;
-                    }
-                    self.sibling_book_visual_pending = false;
-                    self.clear_pending_sibling_book_turns();
-                    self.handle_open_failure(
-                        self.i18n().with_vars(
-                            "status.open_failed",
-                            &[
-                                ("path", event.path.display().to_string()),
-                                ("error", failure.message().to_string()),
-                            ],
-                        ),
-                        event.failure_action,
-                    );
-                }
+                self.loader_pending = false;
+                let message = self.i18n().with_vars(
+                    "status.open_failed",
+                    &[
+                        ("path", path.display().to_string()),
+                        ("error", error.to_string()),
+                    ],
+                );
+                self.finish_book_state_open_failure(&path, message, failure_action);
             }
         }
     }
@@ -390,6 +479,28 @@ impl SuiSuiViewApp {
             }
             OpenFailureAction::ClearCurrent => self.clear_local_book_state(message),
         }
+    }
+
+    fn finish_book_state_open_failure(
+        &mut self,
+        path: &Path,
+        message: String,
+        failure_action: OpenFailureAction,
+    ) {
+        if self
+            .pending_bookmark_jump
+            .as_ref()
+            .is_some_and(|pending| pending.path == path)
+        {
+            self.pending_bookmark_jump = None;
+        }
+        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        {
+            self.open_to_first_visible_trace = None;
+        }
+        self.sibling_book_visual_pending = false;
+        self.clear_pending_sibling_book_turns();
+        self.handle_open_failure(message, failure_action);
     }
 
     // established call surface; a params struct would be pure boilerplate

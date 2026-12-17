@@ -369,15 +369,16 @@ impl SuiSuiViewApp {
         let resume_by_file_identity = self.settings.resume_by_file_identity;
         let settings = self.settings.clone();
         let seed_plan = self.open_seed_plan();
-        let tx = self.loader_tx.clone();
-        let ctx = self.egui_ctx.clone();
         let event_path = path.clone();
         self.loader_pending = true;
         self.refresh_worker_prefetch();
         self.set_status(self.i18n().text("status.opening"));
-        let spawn_result = thread::Builder::new()
-            .name("suisuiview-adjacent-state-loader".to_owned())
-            .spawn(move || {
+        self.seeded_loader.request(
+            &self.egui_ctx,
+            generation,
+            path,
+            failure_action,
+            move || {
                 let result = prepare_source_open(
                     &store,
                     source,
@@ -434,7 +435,7 @@ impl SuiSuiViewApp {
                     }
                     Err(_) => (None, None),
                 };
-                let _ = tx.send(LoaderEvent {
+                LoaderEvent {
                     generation,
                     path: event_path,
                     origin,
@@ -446,18 +447,9 @@ impl SuiSuiViewApp {
                     seeded_page,
                     seeded_followup_page,
                     discovery_attempt: 1,
-                });
-                ctx.request_repaint();
-            });
-        if let Err(error) = spawn_result {
-            self.loader_pending = false;
-            self.sibling_book_visual_pending = false;
-            self.clear_pending_sibling_book_turns();
-            self.handle_open_failure(
-                format!("Could not start source state loader: {error}"),
-                failure_action,
-            );
-        }
+                }
+            },
+        );
     }
 
     fn take_adjacent_seed_matching(
