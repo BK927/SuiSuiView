@@ -1,9 +1,8 @@
+use super::background_job::{BackgroundJob, BackgroundJobError};
 use super::SuiSuiViewApp;
 use crate::core::image_info::{analyze_image_info, ImageInfo};
 use crate::core::source::SharedSource;
-use crossbeam_channel::{unbounded, Receiver, Sender};
 use std::sync::Arc;
-use std::thread;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ImageInfoKey {
@@ -37,49 +36,61 @@ struct ImageInfoEvent {
 }
 
 pub(super) struct ImageInfoState {
-    tx: Sender<ImageInfoEvent>,
-    rx: Receiver<ImageInfoEvent>,
+    job: BackgroundJob<ImageInfoEvent>,
     inflight: Option<ImageInfoKey>,
     cached: Option<(ImageInfoKey, Result<Arc<ImageInfo>, String>)>,
 }
 
 impl ImageInfoState {
     pub(super) fn new() -> Self {
-        let (tx, rx) = unbounded();
         Self {
-            tx,
-            rx,
+            job: BackgroundJob::default(),
             inflight: None,
             cached: None,
         }
     }
 
-    fn request(&mut self, ctx: egui::Context, source: SharedSource, key: ImageInfoKey) {
+    fn request(&mut self, ctx: &egui::Context, source: SharedSource, key: ImageInfoKey) {
         if self.inflight.as_ref() == Some(&key) {
             return;
         }
         self.inflight = Some(key.clone());
-        let failed_key = key.clone();
-        let tx = self.tx.clone();
-        if let Err(error) = thread::Builder::new()
-            .name("suisuiview-image-info".to_owned())
-            .spawn(move || {
-                let result = source
-                    .read_page(key.page)
-                    .map_err(|error| error.to_string())
-                    .and_then(|bytes| analyze_image_info(&bytes).map(Arc::new));
-                let _ = tx.send(ImageInfoEvent { key, result });
-                ctx.request_repaint();
-            })
-        {
-            self.inflight = None;
-            self.cached = Some((failed_key, Err(error.to_string())));
-        }
+        self.job.request(ctx, move || {
+            let result = source
+                .read_page(key.page)
+                .map_err(|error| error.to_string())
+                .and_then(|bytes| analyze_image_info(&bytes).map(Arc::new));
+            ImageInfoEvent { key, result }
+        });
     }
 
     fn drain(&mut self, active_key: &ImageInfoKey) {
-        while let Ok(event) = self.rx.try_recv() {
-            self.accept_event(active_key, event);
+        if let Some(result) = self.job.poll_detailed() {
+            self.accept_result(active_key, result);
+        }
+    }
+
+    fn accept_result(
+        &mut self,
+        active_key: &ImageInfoKey,
+        result: Result<ImageInfoEvent, BackgroundJobError>,
+    ) {
+        match result {
+            Ok(event) => self.accept_event(active_key, event),
+            Err(error) => {
+                let Some(failed_key) = self.inflight.take() else {
+                    return;
+                };
+                if &failed_key == active_key {
+                    let message = match error {
+                        BackgroundJobError::Start(message) => message,
+                        BackgroundJobError::Stopped => {
+                            "Background read stopped unexpectedly".to_owned()
+                        }
+                    };
+                    self.cached = Some((failed_key, Err(message)));
+                }
+            }
         }
     }
 
@@ -95,9 +106,9 @@ impl ImageInfoState {
     }
 
     fn clear(&mut self) {
+        self.job.cancel();
         self.inflight = None;
         self.cached = None;
-        while self.rx.try_recv().is_ok() {}
     }
 
     fn accept_event(&mut self, active_key: &ImageInfoKey, event: ImageInfoEvent) {
@@ -131,14 +142,86 @@ impl SuiSuiViewApp {
             return status;
         }
 
-        self.image_info.request(ctx.clone(), source, key);
+        self.image_info.request(ctx, source, key);
         ImageInfoStatus::Loading
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ImageInfoEvent, ImageInfoKey, ImageInfoState};
+    use super::{ImageInfoEvent, ImageInfoKey, ImageInfoState, ImageInfoStatus};
+    use crate::core::source::{BookSource, SharedSource, SourceError};
+    use crossbeam_channel::bounded;
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    struct PanickingImageSource;
+
+    impl BookSource for PanickingImageSource {
+        fn title(&self) -> &str {
+            "panicking"
+        }
+
+        fn source_path(&self) -> &Path {
+            Path::new("panicking")
+        }
+
+        fn book_id(&self) -> &str {
+            "book-a"
+        }
+
+        fn page_count(&self) -> usize {
+            1
+        }
+
+        fn page_name(&self, _index: usize) -> Option<&str> {
+            Some("page.png")
+        }
+
+        fn read_page(&self, _index: usize) -> Result<Vec<u8>, SourceError> {
+            panic!("synthetic image info failure")
+        }
+    }
+
+    struct GatedImageSource {
+        started: crossbeam_channel::Sender<()>,
+        release: crossbeam_channel::Receiver<()>,
+    }
+
+    impl BookSource for GatedImageSource {
+        fn title(&self) -> &str {
+            "gated"
+        }
+
+        fn source_path(&self) -> &Path {
+            Path::new("gated")
+        }
+
+        fn book_id(&self) -> &str {
+            "book-a"
+        }
+
+        fn page_count(&self) -> usize {
+            2
+        }
+
+        fn page_name(&self, index: usize) -> Option<&str> {
+            match index {
+                0 => Some("old.png"),
+                1 => Some("new.png"),
+                _ => None,
+            }
+        }
+
+        fn read_page(&self, index: usize) -> Result<Vec<u8>, SourceError> {
+            if index == 0 {
+                let _ = self.started.send(());
+                let _ = self.release.recv();
+            }
+            Ok(Vec::new())
+        }
+    }
 
     #[test]
     fn image_info_key_distinguishes_book_and_page() {
@@ -219,5 +302,65 @@ mod tests {
         assert!(
             matches!(state.status(&refreshed), Some(super::ImageInfoStatus::Failed(message)) if message == "new image")
         );
+    }
+
+    #[test]
+    fn panicking_image_info_request_clears_inflight_and_reports_failure() {
+        let ctx = egui::Context::default();
+        let mut state = ImageInfoState::new();
+        let key = ImageInfoKey::new("book-a".to_owned(), 1, 0);
+        let source: SharedSource = Arc::new(PanickingImageSource);
+        state.request(&ctx, source, key.clone());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            state.drain(&key);
+            if let Some(status) = state.status(&key) {
+                assert!(matches!(
+                    status,
+                    ImageInfoStatus::Failed(message)
+                        if message == "Background read stopped unexpectedly"
+                ));
+                break;
+            }
+            assert!(Instant::now() < deadline, "image info panic did not finish");
+            std::thread::yield_now();
+        }
+        assert!(state.inflight.is_none());
+        assert!(!state.job.pending());
+    }
+
+    #[test]
+    fn superseding_image_info_key_ignores_the_old_result() {
+        let ctx = egui::Context::default();
+        let (started_tx, started_rx) = bounded(1);
+        let (release_tx, release_rx) = bounded(1);
+        let source: SharedSource = Arc::new(GatedImageSource {
+            started: started_tx,
+            release: release_rx,
+        });
+        let mut state = ImageInfoState::new();
+        let old_key = ImageInfoKey::new("book-a".to_owned(), 1, 0);
+        let new_key = ImageInfoKey::new("book-a".to_owned(), 1, 1);
+
+        state.request(&ctx, source.clone(), old_key.clone());
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        state.request(&ctx, source, new_key.clone());
+        assert_eq!(state.inflight.as_ref(), Some(&new_key));
+
+        release_tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            state.drain(&new_key);
+            if state.status(&new_key).is_some() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "replacement image info did not finish"
+            );
+            std::thread::yield_now();
+        }
+        assert!(state.status(&old_key).is_none());
+        assert!(state.inflight.is_none());
     }
 }

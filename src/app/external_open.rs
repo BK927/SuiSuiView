@@ -9,9 +9,9 @@
 //! holds open stays until a later pass. Reading, copying and launching all
 //! run on a short-lived thread.
 
+use super::background_job::{BackgroundJob, BackgroundJobError};
 use super::{platform, SuiSuiViewApp};
 use crate::core::source::SharedSource;
-use crossbeam_channel::{bounded, TryRecvError};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -41,7 +41,7 @@ impl SuiSuiViewApp {
             self.notify(i18n.text("status.no_current_book"));
             return;
         };
-        if self.external_open.is_some() {
+        if self.external_open.pending() {
             return;
         }
         let index = self
@@ -66,33 +66,16 @@ impl SuiSuiViewApp {
                 .filter(|path| !path.is_empty())
                 .map(PathBuf::from),
         };
-        let (sender, receiver) = bounded(1);
-        let ctx = self.egui_ctx.clone();
-        let spawned = std::thread::Builder::new()
-            .name("suisuiview-external-open".to_owned())
-            .spawn(move || {
-                let _ = sender.send(open_externally(request));
-                ctx.request_repaint();
-            });
-        match spawned {
-            Ok(_) => self.external_open = Some(receiver),
-            Err(error) => self.notify(i18n.with_vars(
-                "status.external_open.failed",
-                &[("error", error.to_string())],
-            )),
-        }
+        let _ = start_external_open(&mut self.external_open, &self.egui_ctx, move || {
+            open_externally(request)
+        });
     }
 
     pub(in crate::app) fn poll_external_open(&mut self) {
-        let Some(receiver) = self.external_open.as_ref() else {
+        let Some(result) = self.external_open.poll_detailed() else {
             return;
         };
-        let result = match receiver.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("the worker stopped".to_owned()),
-        };
-        self.external_open = None;
+        let result = external_open_result(result);
         let i18n = self.i18n();
         match result {
             Ok(()) => self.set_status(i18n.text("status.external_open.done")),
@@ -100,6 +83,28 @@ impl SuiSuiViewApp {
                 self.notify(i18n.with_vars("status.external_open.failed", &[("error", error)]))
             }
         }
+    }
+}
+
+fn start_external_open(
+    job: &mut BackgroundJob<Result<(), String>>,
+    ctx: &egui::Context,
+    work: impl FnOnce() -> Result<(), String> + Send + 'static,
+) -> bool {
+    if job.pending() {
+        return false;
+    }
+    job.request(ctx, work);
+    true
+}
+
+fn external_open_result(
+    result: Result<Result<(), String>, BackgroundJobError>,
+) -> Result<(), String> {
+    match result {
+        Ok(result) => result,
+        Err(BackgroundJobError::Start(error)) => Err(error),
+        Err(BackgroundJobError::Stopped) => Err("the worker stopped".to_owned()),
     }
 }
 
@@ -256,9 +261,30 @@ pub(in crate::app) fn spawn_startup_cleanup() {
 
 #[cfg(test)]
 mod tests {
-    use super::{prune_old_copies, shorten_keeping_extension, temp_file_name};
+    use super::{
+        external_open_result, prune_old_copies, shorten_keeping_extension, start_external_open,
+        temp_file_name,
+    };
+    use crate::app::background_job::{BackgroundJob, BackgroundJobError};
+    use crossbeam_channel::bounded;
     use std::fs;
-    use std::time::{Duration, SystemTime};
+    use std::time::{Duration, Instant, SystemTime};
+
+    fn finish_external_open(
+        job: &mut BackgroundJob<Result<(), String>>,
+    ) -> Result<Result<(), String>, BackgroundJobError> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(result) = job.poll_detailed() {
+                return result;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "external open job did not finish"
+            );
+            std::thread::yield_now();
+        }
+    }
 
     #[test]
     fn copy_names_keep_the_page_name_and_differ_per_page() {
@@ -317,5 +343,40 @@ mod tests {
         assert!(!dir.join("a.png").exists());
         assert!(dir.join("nested").is_dir());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn external_open_refuses_a_second_request_while_one_runs() {
+        let ctx = egui::Context::default();
+        let mut job = BackgroundJob::default();
+        let (started_tx, started_rx) = bounded(1);
+        let (release_tx, release_rx) = bounded(1);
+        assert!(start_external_open(&mut job, &ctx, move || {
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            Ok(())
+        }));
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!start_external_open(&mut job, &ctx, || Ok(())));
+        assert!(job.pending());
+        release_tx.send(()).unwrap();
+        assert_eq!(finish_external_open(&mut job), Ok(Ok(())));
+        assert!(!job.pending());
+    }
+
+    #[test]
+    fn external_open_errors_keep_their_existing_messages() {
+        let ctx = egui::Context::default();
+        let mut job = BackgroundJob::default();
+        job.request(&ctx, || panic!("synthetic external open failure"));
+        assert_eq!(
+            external_open_result(finish_external_open(&mut job)),
+            Err("the worker stopped".to_owned())
+        );
+        assert_eq!(
+            external_open_result(Err(BackgroundJobError::Start("denied".to_owned()))),
+            Err("denied".to_owned())
+        );
+        assert!(!job.pending());
     }
 }

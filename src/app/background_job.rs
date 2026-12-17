@@ -1,5 +1,9 @@
 //! A latest-request slot for blocking reads. One running job and one replacement
 //! are retained; cancellation never joins a thread waiting on a disk.
+//!
+//! [`BackgroundJob::poll`] keeps the existing user-facing error strings, while
+//! [`BackgroundJob::poll_detailed`] exposes the same failures as
+//! [`BackgroundJobError`] for callers that preserve their own messages.
 use crossbeam_channel::{bounded, Receiver, TryRecvError};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -19,6 +23,23 @@ impl Cancellation {
 
 type Work<T> = Box<dyn FnOnce() -> T + Send>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::app) enum BackgroundJobError {
+    /// The worker thread could not be started; carries the OS error text.
+    Start(String),
+    /// The worker panicked or stopped without delivering a result.
+    Stopped,
+}
+
+impl std::fmt::Display for BackgroundJobError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Start(error) => write!(f, "Could not start background read: {error}"),
+            Self::Stopped => f.write_str("Background read stopped unexpectedly"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -27,7 +48,7 @@ pub(in crate::app) struct BackgroundJob<T> {
     current: Arc<AtomicU64>,
     running: Option<(u64, Receiver<T>)>,
     queued: Option<(egui::Context, Work<T>)>,
-    error: Option<String>,
+    error: Option<BackgroundJobError>,
 }
 
 impl<T> Default for BackgroundJob<T> {
@@ -87,6 +108,11 @@ impl<T: Send + 'static> BackgroundJob<T> {
     }
 
     pub(in crate::app) fn poll(&mut self) -> Option<Result<T, String>> {
+        self.poll_detailed()
+            .map(|result| result.map_err(|error| error.to_string()))
+    }
+
+    pub(in crate::app) fn poll_detailed(&mut self) -> Option<Result<T, BackgroundJobError>> {
         if let Some(error) = self.error.take() {
             return Some(Err(error));
         }
@@ -94,9 +120,7 @@ impl<T: Send + 'static> BackgroundJob<T> {
         let result = match rx.try_recv() {
             Ok(value) => Ok(value),
             Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => {
-                Err("Background read stopped unexpectedly".to_owned())
-            }
+            Err(TryRecvError::Disconnected) => Err(BackgroundJobError::Stopped),
         };
         let current = *generation == self.generation;
         self.running = None;
@@ -131,7 +155,7 @@ impl<T: Send + 'static> BackgroundJob<T> {
                 ctx.request_repaint();
             }) {
             Ok(_) => self.running = Some((self.generation, rx)),
-            Err(error) => self.error = Some(format!("Could not start background read: {error}")),
+            Err(error) => self.error = Some(BackgroundJobError::Start(error.to_string())),
         }
     }
 }

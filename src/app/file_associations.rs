@@ -1,8 +1,8 @@
+use super::background_job::BackgroundJob;
 use super::settings::{setting_group, SettingsSection};
 use super::ui::theme;
 use super::{platform, SuiSuiViewApp};
 use crate::core::i18n::I18n;
-use crossbeam_channel::{bounded, Receiver};
 use egui::{self, Color32, RichText, Stroke};
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -49,48 +49,41 @@ impl DefaultAppReport {
     }
 }
 
-/// Reads a [`DefaultAppReport`] on a short-lived thread; the registry reads
+/// Starts a [`DefaultAppReport`] read on the background job; the registry reads
 /// never run on the UI thread.
-fn spawn_default_app_report(ctx: &egui::Context, delay: Duration) -> Receiver<DefaultAppReport> {
-    let (sender, receiver) = bounded(1);
-    let ctx = ctx.clone();
-    // If the thread cannot start, the receiver reports a disconnected channel,
-    // which callers treat as "no report".
-    let _ = std::thread::Builder::new()
-        .name("suisuiview-default-apps".to_owned())
-        .spawn(move || {
-            std::thread::sleep(delay);
-            let _ = sender.send(DefaultAppReport::read());
-            ctx.request_repaint();
-        });
-    receiver
+fn start_default_app_report(
+    job: &mut BackgroundJob<DefaultAppReport>,
+    ctx: &egui::Context,
+    delay: Duration,
+) {
+    job.request(ctx, move || {
+        std::thread::sleep(delay);
+        DefaultAppReport::read()
+    });
 }
 
 /// The settings page's view of the default-app state.
 #[derive(Default)]
 pub(in crate::app) struct DefaultAppCheck {
-    pending: Option<Receiver<DefaultAppReport>>,
+    pending: BackgroundJob<DefaultAppReport>,
     report: Option<DefaultAppReport>,
 }
 
 impl DefaultAppCheck {
+    fn checking(&self) -> bool {
+        self.pending.pending()
+    }
+
     fn restart(&mut self, ctx: &egui::Context) {
-        self.pending = Some(spawn_default_app_report(ctx, Duration::ZERO));
+        start_default_app_report(&mut self.pending, ctx, Duration::ZERO);
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        if self.report.is_none() && self.pending.is_none() {
+        if self.report.is_none() && !self.pending.pending() {
             self.restart(ctx);
         }
-        if let Some(pending) = &self.pending {
-            match pending.try_recv() {
-                Ok(report) => {
-                    self.report = Some(report);
-                    self.pending = None;
-                }
-                Err(crossbeam_channel::TryRecvError::Disconnected) => self.pending = None,
-                Err(crossbeam_channel::TryRecvError::Empty) => {}
-            }
+        if let Some(Ok(report)) = self.pending.poll() {
+            self.report = Some(report);
         }
     }
 }
@@ -100,7 +93,7 @@ impl DefaultAppCheck {
 pub(in crate::app) enum DefaultAppHint {
     #[default]
     Inactive,
-    Checking(Receiver<DefaultAppReport>),
+    Checking(BackgroundJob<DefaultAppReport>),
     Visible,
 }
 
@@ -655,7 +648,7 @@ impl SuiSuiViewApp {
                     {
                         self.open_windows_default_apps(i18n);
                     }
-                    let checking = self.default_app_check.pending.is_some();
+                    let checking = self.default_app_check.checking();
                     if ui
                         .add_enabled(
                             !checking,
@@ -672,7 +665,7 @@ impl SuiSuiViewApp {
                 ui.label(
                     RichText::new(default_app_status_text(
                         self.default_app_check.report.as_ref(),
-                        self.default_app_check.pending.is_some(),
+                        self.default_app_check.checking(),
                         i18n,
                     ))
                     .size(12.0)
@@ -687,38 +680,41 @@ impl SuiSuiViewApp {
         if cfg!(test) || self.settings.default_app_hint_shown {
             return;
         }
-        self.default_app_hint = DefaultAppHint::Checking(spawn_default_app_report(
-            &self.egui_ctx,
-            DEFAULT_APP_HINT_DELAY,
-        ));
+        let mut job = BackgroundJob::default();
+        start_default_app_report(&mut job, &self.egui_ctx, DEFAULT_APP_HINT_DELAY);
+        self.default_app_hint = DefaultAppHint::Checking(job);
     }
 
     /// A small card in the corner, shown on one start after SuiSuiView was
     /// registered for file types and is not their default yet. It never
     /// blocks the viewer and is remembered in settings as soon as it shows.
     pub(in crate::app) fn show_default_app_hint(&mut self, ctx: &egui::Context) {
-        if let DefaultAppHint::Checking(pending) = &self.default_app_hint {
-            let report = match pending.try_recv() {
-                Ok(report) => report,
-                Err(crossbeam_channel::TryRecvError::Empty) => return,
-                Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                    self.default_app_hint = DefaultAppHint::Inactive;
-                    return;
-                }
-            };
-            self.default_app_hint = if report.hint_worth_showing() {
-                DefaultAppHint::Visible
-            } else {
-                DefaultAppHint::Inactive
-            };
-            // A registered copy needs the hint at most once; an unregistered
-            // one is checked again on a later start, after a registration.
-            if !report.registered.is_empty() {
-                let mut settings = self.settings.clone();
-                settings.default_app_hint_shown = true;
-                self.apply_settings(ctx, settings);
+        let polled = match &mut self.default_app_hint {
+            DefaultAppHint::Checking(job) => Some(job.poll()),
+            _ => None,
+        };
+        match polled {
+            Some(None) => return,
+            Some(Some(Err(_))) => {
+                self.default_app_hint = DefaultAppHint::Inactive;
+                return;
             }
-            self.default_app_check.report = Some(report);
+            Some(Some(Ok(report))) => {
+                self.default_app_hint = if report.hint_worth_showing() {
+                    DefaultAppHint::Visible
+                } else {
+                    DefaultAppHint::Inactive
+                };
+                // A registered copy needs the hint at most once; an unregistered
+                // one is checked again on a later start, after a registration.
+                if !report.registered.is_empty() {
+                    let mut settings = self.settings.clone();
+                    settings.default_app_hint_shown = true;
+                    self.apply_settings(ctx, settings);
+                }
+                self.default_app_check.report = Some(report);
+            }
+            None => {}
         }
         if !matches!(self.default_app_hint, DefaultAppHint::Visible) || self.settings_open {
             return;
@@ -1109,10 +1105,12 @@ const BASE_TARGETS: &[FileAssociationTarget] = &[
 #[cfg(test)]
 mod tests {
     use super::{
-        available_targets, default_app_status_text, DefaultAppReport, FileAssociationCategory,
-        FileAssociationSelection,
+        available_targets, default_app_status_text, DefaultAppCheck, DefaultAppReport,
+        FileAssociationCategory, FileAssociationSelection,
     };
+    use crate::app::background_job::BackgroundJob;
     use crate::core::i18n::{I18n, ResolvedLanguage};
+    use std::time::{Duration, Instant};
 
     fn report(registered: &[&str], not_default: &[&str]) -> DefaultAppReport {
         DefaultAppReport {
@@ -1126,6 +1124,29 @@ mod tests {
         assert!(!report(&[], &[]).hint_worth_showing());
         assert!(!report(&[".jpg", ".cbz"], &[]).hint_worth_showing());
         assert!(report(&[".jpg", ".cbz"], &[".cbz"]).hint_worth_showing());
+    }
+
+    #[test]
+    fn panicking_default_app_check_clears_checking_without_losing_the_previous_report() {
+        let ctx = egui::Context::default();
+        let previous = report(&[".jpg"], &[]);
+        let mut check = DefaultAppCheck {
+            pending: BackgroundJob::default(),
+            report: Some(previous.clone()),
+        };
+        check
+            .pending
+            .request(&ctx, || panic!("synthetic default app failure"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while check.checking() {
+            check.poll(&ctx);
+            assert!(
+                Instant::now() < deadline,
+                "default app check did not finish"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(check.report, Some(previous));
     }
 
     #[test]

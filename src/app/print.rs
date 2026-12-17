@@ -9,8 +9,8 @@
 //! rotation, flips and effects are not applied, and no color management is
 //! done: Windows and the driver map sRGB as for any other document.
 
+use super::background_job::{BackgroundJob, BackgroundJobError};
 use super::SuiSuiViewApp;
-use crossbeam_channel::{bounded, Receiver, TryRecvError};
 
 /// One page's place on the sheet, in printer pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,8 +28,43 @@ pub(in crate::app) enum PrintOutcome {
     Failed(String),
 }
 
+#[derive(Default)]
 pub(in crate::app) struct PrintJob {
-    outcome: Receiver<PrintOutcome>,
+    outcome: BackgroundJob<PrintOutcome>,
+}
+
+impl PrintJob {
+    fn is_open(&self) -> bool {
+        self.outcome.pending()
+    }
+
+    fn start(
+        &mut self,
+        ctx: &egui::Context,
+        work: impl FnOnce() -> PrintOutcome + Send + 'static,
+    ) -> bool {
+        if self.outcome.pending() {
+            return false;
+        }
+        self.outcome.request(ctx, work);
+        true
+    }
+
+    fn poll(&mut self) -> Option<Result<PrintOutcome, BackgroundJobError>> {
+        self.outcome.poll_detailed()
+    }
+}
+
+fn print_job_outcome(
+    result: Result<PrintOutcome, BackgroundJobError>,
+) -> Result<PrintOutcome, String> {
+    match result {
+        Ok(outcome) => Ok(outcome),
+        Err(BackgroundJobError::Start(error)) => Err(error),
+        Err(BackgroundJobError::Stopped) => {
+            Ok(PrintOutcome::Failed("the print job stopped".to_owned()))
+        }
+    }
 }
 
 /// Places the pages of a spread side by side, in the order given, all at
@@ -102,21 +137,21 @@ pub(in crate::app) fn rgba_to_bgrx_on_white(rgba: &[u8]) -> Vec<u8> {
 impl SuiSuiViewApp {
     /// Is a print dialog or print job open.
     pub(in crate::app) fn print_dialog_open(&self) -> bool {
-        self.print_job.is_some()
+        self.print_job.is_open()
     }
 
     pub(in crate::app) fn poll_print_job(&mut self) {
-        let Some(job) = self.print_job.as_ref() else {
+        let Some(result) = self.print_job.poll() else {
             return;
         };
-        let outcome = match job.outcome.try_recv() {
+        let outcome = match print_job_outcome(result) {
             Ok(outcome) => outcome,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                PrintOutcome::Failed("the print job stopped".to_owned())
+            Err(error) => {
+                let i18n = self.i18n();
+                self.notify(i18n.with_vars("status.print.failed", &[("error", error)]));
+                return;
             }
         };
-        self.print_job = None;
         let i18n = self.i18n();
         match outcome {
             PrintOutcome::Printed => self.notify(i18n.text("status.print.done")),
@@ -129,7 +164,7 @@ impl SuiSuiViewApp {
 
     pub(in crate::app) fn print_current_view(&mut self) {
         let i18n = self.i18n();
-        if self.print_job.is_some() {
+        if self.print_job.is_open() {
             return;
         }
         let Some(source) = self.session.source.clone() else {
@@ -164,20 +199,9 @@ impl SuiSuiViewApp {
             // Auto-crop is display-only; printing renders the uncropped page,
             // matching rotation, flips and effects above.
             decode.auto_crop_margins = false;
-            let ctx = self.egui_ctx.clone();
-            let (sender, outcome) = bounded(1);
-            let spawned = std::thread::Builder::new()
-                .name("suisuiview-print".to_owned())
-                .spawn(move || {
-                    let result = windows::run(owner, &source, &spread, current, &document, decode);
-                    let _ = sender.send(result);
-                    ctx.request_repaint();
-                });
-            match spawned {
-                Ok(_) => self.print_job = Some(PrintJob { outcome }),
-                Err(error) => self
-                    .notify(i18n.with_vars("status.print.failed", &[("error", error.to_string())])),
-            }
+            let _ = self.print_job.start(&self.egui_ctx, move || {
+                windows::run(owner, &source, &spread, current, &document, decode)
+            });
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -252,7 +276,23 @@ mod windows {
 
 #[cfg(test)]
 mod tests {
-    use super::{fit_pages, rgba_to_bgrx_on_white, PrintRect};
+    use super::{
+        fit_pages, print_job_outcome, rgba_to_bgrx_on_white, PrintJob, PrintOutcome, PrintRect,
+    };
+    use crate::app::background_job::BackgroundJobError;
+    use crossbeam_channel::bounded;
+    use std::time::{Duration, Instant};
+
+    fn finish_print_job(job: &mut PrintJob) -> Result<PrintOutcome, BackgroundJobError> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(result) = job.poll() {
+                return result;
+            }
+            assert!(Instant::now() < deadline, "print job did not finish");
+            std::thread::yield_now();
+        }
+    }
 
     #[test]
     fn a_portrait_page_fills_the_height_of_a_portrait_sheet() {
@@ -321,5 +361,43 @@ mod tests {
             rgba_to_bgrx_on_white(&rgba),
             vec![0, 0, 255, 0, 255, 255, 255, 0, 127, 127, 127, 0]
         );
+    }
+
+    #[test]
+    fn print_job_refuses_a_second_start_while_open() {
+        let ctx = egui::Context::default();
+        let mut job = PrintJob::default();
+        let (started_tx, started_rx) = bounded(1);
+        let (release_tx, release_rx) = bounded(1);
+        assert!(job.start(&ctx, move || {
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            PrintOutcome::Printed
+        }));
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(job.is_open());
+        assert!(!job.start(&ctx, || PrintOutcome::Cancelled));
+        release_tx.send(()).unwrap();
+        assert!(matches!(
+            finish_print_job(&mut job),
+            Ok(PrintOutcome::Printed)
+        ));
+        assert!(!job.is_open());
+    }
+
+    #[test]
+    fn panicking_print_job_reports_the_existing_stopped_message() {
+        let ctx = egui::Context::default();
+        let mut job = PrintJob::default();
+        assert!(job.start(&ctx, || panic!("synthetic print failure")));
+        assert!(matches!(
+            print_job_outcome(finish_print_job(&mut job)),
+            Ok(PrintOutcome::Failed(message)) if message == "the print job stopped"
+        ));
+        assert!(matches!(
+            print_job_outcome(Err(BackgroundJobError::Start("denied".to_owned()))),
+            Err(message) if message == "denied"
+        ));
+        assert!(!job.is_open());
     }
 }

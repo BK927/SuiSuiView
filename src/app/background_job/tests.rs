@@ -16,6 +16,17 @@ fn finish<T: Send + 'static>(job: &mut BackgroundJob<T>) -> Result<T, String> {
     }
 }
 
+fn finish_detailed<T: Send + 'static>(job: &mut BackgroundJob<T>) -> Result<T, BackgroundJobError> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(result) = job.poll_detailed() {
+            return result;
+        }
+        assert!(Instant::now() < deadline, "background job did not finish");
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 fn blocked_read_does_not_block_request_or_poll_and_only_latest_replacement_runs() {
     let ctx = egui::Context::default();
@@ -96,4 +107,36 @@ fn cancellation_skips_later_io_phases_before_starting_latest_request() {
     tx.send(()).unwrap();
     assert_eq!(finish(&mut job).unwrap(), 2);
     assert_eq!(later_phases.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn detailed_error_distinguishes_stopped_from_start_failure_and_poll_keeps_strings() {
+    let ctx = egui::Context::default();
+    let mut job = BackgroundJob::<usize>::default();
+    job.request(&ctx, || panic!("synthetic worker failure"));
+    assert_eq!(
+        finish_detailed(&mut job).unwrap_err(),
+        BackgroundJobError::Stopped
+    );
+
+    let mut job = BackgroundJob::<usize>::default();
+    job.request(&ctx, || panic!("synthetic worker failure"));
+    assert_eq!(
+        finish(&mut job).unwrap_err(),
+        "Background read stopped unexpectedly"
+    );
+
+    let mut job = BackgroundJob::<usize>::default();
+    job.error = Some(BackgroundJobError::Start("denied".to_owned()));
+    assert_eq!(
+        finish_detailed(&mut job).unwrap_err(),
+        BackgroundJobError::Start("denied".to_owned())
+    );
+
+    let mut job = BackgroundJob::<usize>::default();
+    job.error = Some(BackgroundJobError::Start("denied".to_owned()));
+    assert_eq!(
+        finish(&mut job).unwrap_err(),
+        "Could not start background read: denied"
+    );
 }

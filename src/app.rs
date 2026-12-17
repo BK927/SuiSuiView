@@ -213,8 +213,7 @@ pub struct SuiSuiViewApp {
     loader_tx: Sender<LoaderEvent>,
     loader_rx: Receiver<LoaderEvent>,
     loader_pending: bool,
-    refresh_tx: Sender<RefreshOutcome>,
-    refresh_rx: Receiver<RefreshOutcome>,
+    refresh_job: background_job::BackgroundJob<RefreshOutcome>,
     // First pages of the books beside the current one, prepared ahead so a
     // sibling turn can install without a cold decode. They serve the switch
     // itself, so they live outside the session.
@@ -268,9 +267,9 @@ pub struct SuiSuiViewApp {
     /// A running slideshow. App state: it carries on into the next book.
     slideshow: Option<slideshow::SlideshowClock>,
     /// The result of an "Open in external editor" still in progress.
-    external_open: Option<Receiver<Result<(), String>>>,
+    external_open: background_job::BackgroundJob<Result<(), String>>,
     /// The print dialog and job, while open; the slideshow waits for it.
-    print_job: Option<print::PrintJob>,
+    print_job: print::PrintJob,
     /// A delete of the current file still running; input waits for it.
     delete_job: Option<deletion::DeleteJob>,
     gpu_effects_available: bool,
@@ -373,7 +372,6 @@ impl SuiSuiViewApp {
                 }
             };
         let (adjacent_seed_tx, adjacent_seed_rx) = unbounded();
-        let (refresh_tx, refresh_rx) = unbounded();
         let settings = store.settings().clone();
         let fast_start_failure_notice = store.fast_start_failure_notice().cloned();
         let initial_window_size = store.window_placement().inner_size;
@@ -407,8 +405,7 @@ impl SuiSuiViewApp {
             loader_tx,
             loader_rx,
             loader_pending,
-            refresh_tx,
-            refresh_rx,
+            refresh_job: Default::default(),
             adjacent_seed_tx,
             adjacent_seed_rx,
             adjacent_seed_generation: 0,
@@ -438,8 +435,8 @@ impl SuiSuiViewApp {
             bookmark_thumbnails: None,
             overview_worker: None,
             slideshow: None,
-            external_open: None,
-            print_job: None,
+            external_open: Default::default(),
+            print_job: Default::default(),
             delete_job: None,
             // Both stages start on Glow; the WGPU stage patches these in
             // `begin_handoff` once its render state is available.

@@ -1,12 +1,27 @@
 use super::{
-    book_tracks_folder_files, folder_page_file_vanished, remap_current_page, ticket_matches,
-    RefreshTicket,
+    book_tracks_folder_files, folder_page_file_vanished, handle_refresh_result, remap_current_page,
+    ticket_matches, RefreshAction, RefreshOutcome, RefreshTicket,
 };
+use crate::app::background_job::{BackgroundJob, BackgroundJobError};
 use crate::app::OpenOrigin;
 use crate::core::source::{open_source_from_path, BookSource, FolderSource};
 use crate::core::worker::NavigationDirection;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+fn finish_refresh_job(
+    job: &mut BackgroundJob<RefreshOutcome>,
+) -> Result<RefreshOutcome, BackgroundJobError> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(result) = job.poll_detailed() {
+            return result;
+        }
+        assert!(Instant::now() < deadline, "refresh job did not finish");
+        std::thread::yield_now();
+    }
+}
 
 fn temp_test_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -174,6 +189,100 @@ fn ticket_matches_requires_book_path_and_instance() {
     ));
     // No book open.
     assert!(!ticket_matches(None, None, None, &ticket));
+}
+
+#[test]
+fn stale_refresh_result_is_dropped_without_touching_inflight() {
+    let stale = RefreshTicket {
+        book_id: "folder:abc".to_owned(),
+        opened_path: PathBuf::from("/books/one"),
+        source_instance_id: 7,
+    };
+    let current = RefreshTicket {
+        book_id: "folder:abc".to_owned(),
+        opened_path: PathBuf::from("/books/one"),
+        source_instance_id: 8,
+    };
+    let mut inflight = Some(current.clone());
+    let action = handle_refresh_result(
+        Ok(RefreshOutcome {
+            ticket: stale,
+            result: None,
+        }),
+        Some("folder:abc"),
+        Some(Path::new("/books/one")),
+        Some(8),
+        &mut inflight,
+    );
+    assert!(matches!(action, RefreshAction::None));
+    assert_eq!(inflight, Some(current));
+}
+
+#[test]
+fn panicking_refresh_for_current_ticket_clears_inflight_and_reports_failure() {
+    let ctx = egui::Context::default();
+    let mut job = BackgroundJob::<RefreshOutcome>::default();
+    job.request(&ctx, || panic!("synthetic refresh failure"));
+    let polled = finish_refresh_job(&mut job);
+    let ticket = RefreshTicket {
+        book_id: "folder:abc".to_owned(),
+        opened_path: PathBuf::from("/books/one"),
+        source_instance_id: 7,
+    };
+    let mut inflight = Some(ticket);
+    let action = handle_refresh_result(
+        polled,
+        Some("folder:abc"),
+        Some(Path::new("/books/one")),
+        Some(7),
+        &mut inflight,
+    );
+    assert!(
+        matches!(action, RefreshAction::Failed(message) if message == "Background read stopped unexpectedly")
+    );
+    assert!(inflight.is_none());
+}
+
+#[test]
+fn stale_panicking_refresh_changes_nothing() {
+    let ctx = egui::Context::default();
+    let mut job = BackgroundJob::<RefreshOutcome>::default();
+    job.request(&ctx, || panic!("synthetic stale refresh failure"));
+    let polled = finish_refresh_job(&mut job);
+    let stale = RefreshTicket {
+        book_id: "folder:abc".to_owned(),
+        opened_path: PathBuf::from("/books/one"),
+        source_instance_id: 7,
+    };
+    let mut inflight = Some(stale.clone());
+    let action = handle_refresh_result(
+        polled,
+        Some("folder:abc"),
+        Some(Path::new("/books/one")),
+        Some(8),
+        &mut inflight,
+    );
+    assert!(matches!(action, RefreshAction::None));
+    assert_eq!(inflight, Some(stale));
+}
+
+#[test]
+fn refresh_start_failure_clears_inflight_without_reporting() {
+    let ticket = RefreshTicket {
+        book_id: "folder:abc".to_owned(),
+        opened_path: PathBuf::from("/books/one"),
+        source_instance_id: 7,
+    };
+    let mut inflight = Some(ticket);
+    let action = handle_refresh_result(
+        Err(BackgroundJobError::Start("denied".to_owned())),
+        Some("folder:abc"),
+        Some(Path::new("/books/one")),
+        Some(7),
+        &mut inflight,
+    );
+    assert!(matches!(action, RefreshAction::None));
+    assert!(inflight.is_none());
 }
 
 #[test]

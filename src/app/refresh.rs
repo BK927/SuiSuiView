@@ -1,8 +1,8 @@
+use super::background_job::BackgroundJobError;
 use super::{opening, OpenOrigin, SuiSuiViewApp};
 use crate::core::source::{BookSource, SharedSource, SourceError};
 use crate::core::worker::NavigationDirection;
-use std::path::PathBuf;
-use std::thread;
+use std::path::{Path, PathBuf};
 
 /// True when the open book is a snapshot of image files on disk, whose pages
 /// can vanish or appear underneath it: an opened folder, or the folder a single
@@ -13,6 +13,7 @@ pub(in crate::app) fn book_tracks_folder_files(origin: Option<OpenOrigin>) -> bo
 }
 
 /// One in-flight snapshot rebuild for the currently open folder book.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::app) struct RefreshTicket {
     pub(in crate::app) book_id: String,
     pub(in crate::app) opened_path: PathBuf,
@@ -36,6 +37,57 @@ pub(in crate::app) fn ticket_matches(
     current_book_id == Some(ticket.book_id.as_str())
         && current_path == Some(ticket.opened_path.as_path())
         && current_instance == Some(ticket.source_instance_id)
+}
+
+enum RefreshAction {
+    None,
+    Apply(SharedSource),
+    CloseEmpty,
+    Failed(String),
+}
+
+fn handle_refresh_result(
+    polled: Result<RefreshOutcome, BackgroundJobError>,
+    current_book_id: Option<&str>,
+    current_path: Option<&Path>,
+    current_instance: Option<u64>,
+    inflight: &mut Option<RefreshTicket>,
+) -> RefreshAction {
+    match polled {
+        Ok(outcome) => {
+            if !ticket_matches(
+                current_book_id,
+                current_path,
+                current_instance,
+                &outcome.ticket,
+            ) {
+                return RefreshAction::None;
+            }
+            *inflight = None;
+            let Some(result) = outcome.result else {
+                return RefreshAction::None;
+            };
+            match result {
+                Ok(new_source) => RefreshAction::Apply(new_source),
+                Err(SourceError::NoPages(_)) => RefreshAction::CloseEmpty,
+                Err(other) => RefreshAction::Failed(other.to_string()),
+            }
+        }
+        Err(BackgroundJobError::Start(_)) => {
+            *inflight = None;
+            RefreshAction::None
+        }
+        Err(error) => {
+            let Some(ticket) = inflight.as_ref() else {
+                return RefreshAction::None;
+            };
+            if !ticket_matches(current_book_id, current_path, current_instance, ticket) {
+                return RefreshAction::None;
+            }
+            *inflight = None;
+            RefreshAction::Failed(error.to_string())
+        }
+    }
 }
 
 /// True when the page at `index` has a backing file that no longer exists on
@@ -106,11 +158,12 @@ impl SuiSuiViewApp {
             return;
         };
         let source_instance_id = source.source_instance_id();
-        if self
-            .session
-            .refresh_inflight
-            .as_ref()
-            .is_some_and(|ticket| ticket.source_instance_id == source_instance_id)
+        if self.refresh_job.pending()
+            && self
+                .session
+                .refresh_inflight
+                .as_ref()
+                .is_some_and(|ticket| ticket.source_instance_id == source_instance_id)
         {
             return;
         }
@@ -120,29 +173,12 @@ impl SuiSuiViewApp {
             source_instance_id,
         };
         let old_source = source.clone();
-        let tx = self.refresh_tx.clone();
         let ctx = self.egui_ctx.clone();
-        self.session.refresh_inflight = Some(RefreshTicket {
-            book_id: ticket.book_id.clone(),
-            opened_path: ticket.opened_path.clone(),
-            source_instance_id,
+        self.session.refresh_inflight = Some(ticket.clone());
+        self.refresh_job.request(&ctx, move || RefreshOutcome {
+            ticket,
+            result: old_source.refresh_snapshot(),
         });
-        let spawned = thread::Builder::new()
-            .name("suisuiview-folder-refresh".to_owned())
-            .spawn(move || {
-                // Always send an outcome (even on None or a panic) so
-                // `refresh_inflight` is never permanently stuck.
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    old_source.refresh_snapshot()
-                }))
-                .ok()
-                .flatten();
-                let _ = tx.send(RefreshOutcome { ticket, result });
-                ctx.request_repaint();
-            });
-        if spawned.is_err() {
-            self.session.refresh_inflight = None;
-        }
     }
 
     /// Applies completed folder-refresh rebuilds. Mirrors the frame-loop drain
@@ -153,36 +189,33 @@ impl SuiSuiViewApp {
         if self.delete_in_progress() {
             return;
         }
-        while let Ok(outcome) = self.refresh_rx.try_recv() {
+        while let Some(polled) = self.refresh_job.poll_detailed() {
+            let current_book_id = self.session.book_id.clone();
+            let current_path = self.session.opened_path.clone();
             let current_instance = self
                 .session
                 .source
                 .as_ref()
                 .map(|source| source.source_instance_id());
-            if !ticket_matches(
-                self.session.book_id.as_deref(),
-                self.session.opened_path.as_deref(),
+            let action = handle_refresh_result(
+                polled,
+                current_book_id.as_deref(),
+                current_path.as_deref(),
                 current_instance,
-                &outcome.ticket,
-            ) {
-                continue;
-            }
-            // Consuming a matching ticket: this rebuild is no longer in flight.
-            self.session.refresh_inflight = None;
-            let Some(result) = outcome.result else {
-                continue;
-            };
-            match result {
-                Ok(new_source) => self.apply_refreshed_source(new_source),
+                &mut self.session.refresh_inflight,
+            );
+            match action {
+                RefreshAction::None => {}
+                RefreshAction::Apply(new_source) => self.apply_refreshed_source(new_source),
                 // Close the book the way the Close command does: clearing only
                 // the session left its decoded pages in the page worker.
-                Err(SourceError::NoPages(_)) => {
+                RefreshAction::CloseEmpty => {
                     self.close_book(self.i18n().text("status.folder_emptied"));
                 }
-                Err(other) => {
+                RefreshAction::Failed(error) => {
                     self.notify(
                         self.i18n()
-                            .with_vars("status.refresh_failed", &[("error", other.to_string())]),
+                            .with_vars("status.refresh_failed", &[("error", error)]),
                     );
                 }
             }
