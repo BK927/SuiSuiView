@@ -125,6 +125,32 @@ function Assert-Unregistered([string]$ProductCode) {
         throw "Windows Installer retained a removed or failed product: $ProductCode"
     }
 }
+function Assert-MsiTablesReadable([string]$MsiPath) {
+    # Windows Installer refuses a table whose rows are out of key order
+    # (error 2211; the install then stops at "Preparing to install"), even
+    # when libmsi reads it fine. Read every row of every table here.
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $db = $installer.OpenDatabase($MsiPath, 0)
+    try {
+        $tv = $db.OpenView('SELECT `Name` FROM `_Tables`')
+        [void]$tv.Execute()
+        $tables = @()
+        while ($row = $tv.Fetch()) { $tables += $row.StringData(1) }
+        [void]$tv.Close()
+        foreach ($table in $tables) {
+            try {
+                $view = $db.OpenView("SELECT * FROM ``$table``")
+                [void]$view.Execute()
+                while ($view.Fetch()) { }
+                [void]$view.Close()
+            } catch { throw "Windows Installer cannot read table $table in $(Split-Path $MsiPath -Leaf)" }
+        }
+        return $tables.Count
+    } finally {
+        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($db)
+        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($installer)
+    }
+}
 function Assert-MsiUiDialogs([string]$MsiPath) {
     $nonTabbable = @('Text', 'Line', 'Bitmap', 'Icon', 'GroupBox', 'ProgressBar')
     $installer = New-Object -ComObject WindowsInstaller.Installer
@@ -318,6 +344,10 @@ try {
     New-Item -Path $openWith -Force | Out-Null
     New-ItemProperty -LiteralPath $openWith -Name 'SuiSuiView.Portable.CITest.png' -Value '' | Out-Null
 
+    foreach ($package in @($candidate, (Join-Path $fixtures 'older.msi'), (Join-Path $fixtures 'rollback.msi'))) {
+        [void](Assert-MsiTablesReadable $package)
+    }
+    $result.tables_readable = $true
     $verifiedDialogs = @(Assert-MsiUiDialogs $candidate)
     $result.ui_dialogs_verified = $true
     $result.verified_dialogs = $verifiedDialogs

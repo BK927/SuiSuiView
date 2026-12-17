@@ -167,8 +167,11 @@ The free Windows candidate is packaged as both a portable ZIP and a per-user
 MSI (no administrator access or automatic updater). The MSI is authored to install
 under `%LocalAppData%\Programs\SuiSuiView`, create a Start menu shortcut, and offer
 repair, manual upgrades, and removal through Windows installed apps. Settings
-and bookmarks are kept when uninstalling. The basic installer uses English
-instructions; the application offers Korean, English, and automatic selection.
+and bookmarks are kept when uninstalling. The installer shows its pages in
+Korean on Korean Windows (Korean system and user locale) and in English
+elsewhere; the application offers Korean, English, and automatic selection.
+Opening the MSI again after installing offers Repair or Remove. If SuiSuiView
+is open during an update, setup lists it and asks you to close it first.
 
 MSI and portable copies use separate per-user file registrations. Registering
 formats makes SuiSuiView available in Open with / Default apps; Windows still
@@ -409,8 +412,8 @@ this without administrator rights and never writes it.
 After the MSI installs SuiSuiView, or after you register a portable copy, the
 next start shows a small hint in the corner of the window that points to this
 section. It never blocks reading, and it is shown only once. The MSI's finish
-page also has an Open Windows Default Apps after setup checkbox, off by
-default.
+page also has a Launch SuiSuiView checkbox, on by default, and an Open
+Windows Default Apps checkbox, off by default.
 
 ## Plugins
 
