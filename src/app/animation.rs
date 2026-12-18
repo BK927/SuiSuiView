@@ -1475,12 +1475,20 @@ impl SuiSuiViewApp {
                             Some(PageAnimationEntry::Streaming(existing)) => {
                                 existing.reload_failed(decode_key);
                             }
-                            _ => {
+                            // Only the request this answers marks the page.
+                            // An upgrade that fails after its page was pruned
+                            // off screen (no entry), or an older request
+                            // answered after a newer Loading, must not stop
+                            // the page from playing on its next visit.
+                            Some(PageAnimationEntry::Loading(requested))
+                                if *requested == decode_key =>
+                            {
                                 self.session
                                     .animations
                                     .entries
                                     .insert(page_id, PageAnimationEntry::NotAnimated);
                             }
+                            _ => {}
                         },
                     }
                 }
@@ -3193,7 +3201,12 @@ mod tests {
         let (mut app, ctx, dir) = test_app_with_pages(2, None);
         prepare_animated_page(&mut app, 0);
         app.session.current_page = 1;
-        app.session.transition = Some(outgoing_transition(vec![0], Instant::now()));
+        // A start in the future keeps the transition live however slowly the
+        // test runs: `elapsed()` saturates to zero until then.
+        app.session.transition = Some(outgoing_transition(
+            vec![0],
+            Instant::now() + Duration::from_secs(60),
+        ));
 
         // The outgoing page's stream was released this pass: no new load,
         // no Loading entry, the static page shows.
@@ -3317,7 +3330,12 @@ mod tests {
             .entries
             .insert(PageId(0), ready_entry(MAX_BOOK_ANIMATION_BYTES + 1, 1));
         app.session.current_page = 1;
-        app.session.transition = Some(outgoing_transition(vec![0], Instant::now()));
+        // A start in the future keeps the transition live however slowly the
+        // test runs: `elapsed()` saturates to zero until then.
+        app.session.transition = Some(outgoing_transition(
+            vec![0],
+            Instant::now() + Duration::from_secs(60),
+        ));
         app.drive_animations(&ctx);
         assert!(
             matches!(
@@ -3589,6 +3607,57 @@ mod tests {
         assert_eq!(anim.decode_key, larger);
         // Still the synthetic 2x2 frames, not the decoded 4x4 ones.
         assert_eq!(anim.data.frames[0].width, 2);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_answer_marks_only_the_request_it_answers() {
+        // The book cannot read its page, so every load answers with no frames.
+        let (mut app, ctx, dir) = test_app_with_pages(1, None);
+        let older = test_decode_key();
+        let newer = AnimationDecodeKey {
+            target_long_edge: 1600,
+            ..older
+        };
+        let answer = |app: &mut SuiSuiViewApp, key: AnimationDecodeKey| {
+            let generation = app.animation_generation;
+            let source = app.session.source.clone().expect("book");
+            let worker = app.ensure_animation_worker().expect("animation worker");
+            assert!(worker.enqueue_load(
+                generation,
+                PageId(0),
+                key,
+                source,
+                0,
+                DecodeOptions::default(),
+            ));
+            sync_worker(worker);
+            app.drain_animation_events(&ctx, true);
+        };
+
+        // An upgrade answered after its page was pruned off screen: the page
+        // asks again on its next visit instead of staying static.
+        answer(&mut app, newer);
+        assert!(!app.session.animations.entries.contains_key(&PageId(0)));
+
+        // An older request answered while a newer one is in flight.
+        app.session
+            .animations
+            .entries
+            .insert(PageId(0), PageAnimationEntry::Loading(newer));
+        answer(&mut app, older);
+        assert!(matches!(
+            app.session.animations.entries.get(&PageId(0)),
+            Some(PageAnimationEntry::Loading(key)) if *key == newer
+        ));
+
+        // The request the entry waits for: the page is not animated.
+        answer(&mut app, newer);
+        assert!(matches!(
+            app.session.animations.entries.get(&PageId(0)),
+            Some(PageAnimationEntry::NotAnimated)
+        ));
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }
