@@ -60,13 +60,14 @@
     ["Resume & bookmarks", "Content-based resume restores reading position after renaming or moving a ZIP/CBZ. Searchable bookmarks include page thumbnails; per-book view mode and vertical offset are saved, with optional zoom memory."]
   ],
   "formats_title": "Supported formats",
-  "formats_intro": "Applies to the default build. Still images and local comics only; format support does not include animation playback or HDR output.",
+  "formats_intro": "Applies to the default Windows build. HDR images are shown in SDR; HDR display output is not supported.",
   "formats": [
-    ["Containers", "Image folders (including subfolders), ZIP, CBZ."],
-    ["Built-in images", "JPEG, PNG, WebP (native decoder), BMP, TIFF, TGA, PNM/PBM/PGM/PPM, ICO, QOI."],
-    ["Still previews", "GIF and APNG as still frames. PSD composite/base image only (no layer or effect rendering)."],
-    ["Experimental / optional", "DDS, OpenEXR, Radiance HDR/RGBE. AVIF and first-page previews of PDF-compatible Illustrator (.ai) files require optional feature builds and native dependencies."],
-    ["Not built in", "CBR/RAR, 7Z/CB7, PDF, HEIC/HEIF, JPEG XL, SVG, JPEG XR, RAW."]
+    ["Containers", "Image folders (including subfolders), ZIP, CBZ, 7Z, CB7, RAR and CBR."],
+    ["Built-in images", "JPEG, PNG, WebP (native decoder), BMP, TIFF, TGA, PNM/PBM/PGM/PPM, ICO, QOI. PSD and Clip Studio Paint (.clip) files show their flattened preview, without layers or effects."],
+    ["Animation", "GIF, APNG and animated WebP play on the page."],
+    ["Windows codecs", "HEIC/HEIF, AVIF, JPEG XR and camera RAW open through the codecs installed in Windows. A page whose codec is missing names the Microsoft Store extension to install, and camera RAW files still show their embedded JPEG preview when they have one."],
+    ["Experimental / optional", "JPEG XL, SVG, DDS, OpenEXR and Radiance HDR/RGBE; compatibility varies. First-page previews of PDF-compatible Illustrator (.ai) files require an optional feature build and native dependencies."],
+    ["Not supported", "PDF, BPG."]
   ],
   "build_title": "Download & build",
   "build_intro": "Free Windows x64 builds are available on GitHub as a portable ZIP or per-user MSI installer. Releases are unsigned, so Windows SmartScreen may warn on first launch. You can also build directly from source.",
@@ -90,7 +91,7 @@
     ["What is SuiSuiView?", "SuiSuiView is an open-source (GPL-3.0) image and comic viewer for Windows written in Rust. It opens image folders, ZIP and CBZ archives directly in single-page, two-page or continuous vertical view, includes GPU upscalers (Anime4K, CuNNy, ACNet) for fit-mode enlargement, and offers customizable keyboard, mouse and toolbar controls. Free Windows builds and source code are on GitHub; the app UI supports English and Korean."],
     ["How do GPU upscalers work, and do they modify my files?", "GPU acceleration is on by default. Select an upscaler and use a fit mode: super-resolution applies to fit-mode enlargement, while manual zoom uses a standard path. All upscaling, rotation and display filters are view-only and never alter source files (and clipboard copy does not export full GPU super-resolution output)."],
     ["Does resume work if I rename or move a ZIP/CBZ?", "Yes. With identity-based resume enabled, reopening the same ZIP or CBZ at a new path restores your reading position, view mode and reading direction (remembering manual zoom is optional). Manual bookmarks also follow when the old path is gone and the move is unambiguous; copies keep separate bookmarks. All state stays local."],
-    ["Are CBR/RAR or PDF files supported?", "Not built in. Image folders, ZIP and CBZ are supported out of the box. Other formats can only be opened through user-installed plugins, which SuiSuiView does not bundle or download. The optional PDF-compatible Illustrator (.ai) preview does not add general PDF reading."],
+    ["Are CBR/RAR or PDF files supported?", "CBR/RAR and 7Z/CB7 open out of the box, like image folders, ZIP and CBZ. PDF is not supported. Formats the app does not open itself can be opened through plugins you install yourself; SuiSuiView does not bundle or download plugins. The optional PDF-compatible Illustrator (.ai) preview does not add general PDF reading."],
     ["How do the GitHub and Microsoft Store editions differ?", "Both share the same core viewer with no restrictions on the free GitHub build. GitHub releases are available now with manual updates; the paid Microsoft Store edition is not public yet and is planned for Store installation convenience and supporting development."],
     ["Which languages does the app UI support?", "English and Korean. This website is also translated into Japanese and Simplified Chinese, but those translations apply only to the site."]
   ],
