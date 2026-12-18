@@ -7,7 +7,7 @@
 //! visible and playback is active, and updates a single `TextureHandle`
 //! in-place per animated page so GPU texture caches never churn.
 
-use super::viewer::{PageRenderInfo, PageVisual};
+use super::viewer::{PageRenderInfo, PageVisual, TRANSITION_MS};
 use super::{PageCacheKey, SuiSuiViewApp};
 use crate::core::effects::{apply_effects_to_image, transformed_page_size, ViewEffects};
 use crate::core::source::{PageId, SharedSource};
@@ -19,7 +19,7 @@ use crate::core::worker::{
 };
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
 use egui::{self, ColorImage, TextureHandle, TextureOptions};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -131,6 +131,32 @@ impl AnimationDecodeKey {
                     .target_long_edge
                     .saturating_add(RELOAD_LONG_EDGE_HYSTERESIS)
     }
+
+    /// Whether frames decoded for `self` would replace `current` with a
+    /// smaller decode under the same metadata settings: a superseded request,
+    /// never an improvement.
+    fn is_superseded_by(self, current: Self) -> bool {
+        self.apply_exif_orientation == current.apply_exif_orientation
+            && self.apply_embedded_icc == current.apply_embedded_icc
+            && self.target_long_edge < current.target_long_edge
+    }
+}
+
+/// The requested decode still worth waiting for once the worker has answered
+/// the request for `answered`. The worker answers requests in order, so a
+/// pending key that `answered` does not cover belongs to a later request that
+/// is still in flight.
+fn pending_after_answer(
+    pending: Option<AnimationDecodeKey>,
+    answered: AnimationDecodeKey,
+) -> Option<AnimationDecodeKey> {
+    pending.filter(|pending| answered.needs_reload(*pending))
+}
+
+/// Rebuild a stream's decoder. A decoder panic on a malformed file counts as
+/// a failed restart: it ends that stream only, never the worker thread.
+fn restart_guarded(restart: impl FnOnce() -> Result<(), PageError>) -> bool {
+    panic::catch_unwind(AssertUnwindSafe(restart)).is_ok_and(|result| result.is_ok())
 }
 
 enum PageAnimationEntry {
@@ -188,7 +214,7 @@ impl ActiveAnimation {
         Self {
             data,
             decode_key,
-            pending_reload: None,
+            pending_reload: pending_after_answer(self.pending_reload, decode_key),
             failed_reload: None,
             frame_index,
             completed_loops: self.completed_loops,
@@ -202,18 +228,22 @@ impl ActiveAnimation {
     }
 
     /// Whether to decode again for `needed`: a clearly larger size or other
-    /// metadata settings, not already requested, and not covered by an
-    /// upgrade that already failed (which would fail again on every pass).
+    /// metadata settings, not covered by a request already in flight (the
+    /// same hysteresis, so wheel zoom does not queue a decode per step), and
+    /// not covered by an upgrade that already failed (which would fail again
+    /// on every pass).
     fn wants_reload(&self, needed: AnimationDecodeKey) -> bool {
         self.decode_key.needs_reload(needed)
-            && self.pending_reload != Some(needed)
+            && self
+                .pending_reload
+                .is_none_or(|pending| pending.needs_reload(needed))
             && self
                 .failed_reload
                 .is_none_or(|failed| failed.needs_reload(needed))
     }
 
     fn reload_failed(&mut self, decode_key: AnimationDecodeKey) {
-        self.pending_reload = None;
+        self.pending_reload = pending_after_answer(self.pending_reload, decode_key);
         self.failed_reload = Some(decode_key);
     }
 
@@ -324,16 +354,19 @@ impl StreamingAnimation {
         }
     }
 
+    /// See [`ActiveAnimation::wants_reload`].
     fn wants_reload(&self, needed: AnimationDecodeKey) -> bool {
         self.decode_key.needs_reload(needed)
-            && self.pending_reload != Some(needed)
+            && self
+                .pending_reload
+                .is_none_or(|pending| pending.needs_reload(needed))
             && self
                 .failed_reload
                 .is_none_or(|failed| failed.needs_reload(needed))
     }
 
     fn reload_failed(&mut self, decode_key: AnimationDecodeKey) {
-        self.pending_reload = None;
+        self.pending_reload = pending_after_answer(self.pending_reload, decode_key);
         self.failed_reload = Some(decode_key);
     }
 
@@ -370,7 +403,15 @@ impl StreamingAnimation {
             return None;
         }
         if self.current.is_none() {
-            let (sequence, frame) = self.queue.pop_front()?;
+            let Some((sequence, frame)) = self.queue.pop_front() else {
+                if self.ended {
+                    // The stream ended before its first frame (a replay whose
+                    // restart failed, or a broken first frame): finished, so
+                    // a replay can ask again.
+                    self.finished = true;
+                }
+                return None;
+            };
             self.show_frame(sequence, frame, now);
             return Some(self.next_wait(now));
         }
@@ -436,9 +477,12 @@ enum AnimationCommand {
     SetStreamPlayback {
         active: bool,
     },
+    /// Drops `stream_id` only: an upgrade load queued earlier may already
+    /// have replaced it with a newer stream for the same page.
     DropStream {
         generation: u64,
         page_id: PageId,
+        stream_id: u64,
     },
     RestartStream {
         generation: u64,
@@ -483,6 +527,16 @@ enum AnimationEvent {
         effects: ViewEffects,
         max_side: usize,
         image: Arc<ColorImage>,
+    },
+    /// Rendering a frame panicked: the app stops waiting for it.
+    FrameRenderFailed {
+        generation: u64,
+        effects_revision: u64,
+        page_id: PageId,
+        decode_key: AnimationDecodeKey,
+        frame_index: usize,
+        effects: ViewEffects,
+        max_side: usize,
     },
 }
 
@@ -601,9 +655,7 @@ impl WorkerState {
                                 stream.completed_loops < max_loops
                             }
                         };
-                    let restarted = can_continue
-                        && panic::catch_unwind(AssertUnwindSafe(|| stream.stream.restart()))
-                            .is_ok_and(|result| result.is_ok());
+                    let restarted = can_continue && restart_guarded(|| stream.stream.restart());
                     if !restarted {
                         stream.finished = true;
                         return DecodeStep::Event(AnimationEvent::StreamEnded {
@@ -645,12 +697,11 @@ impl WorkerState {
             AnimationCommand::DropStream {
                 generation,
                 page_id,
+                stream_id,
             } => {
-                if self
-                    .streams
-                    .get(&page_id)
-                    .is_some_and(|stream| stream.generation == generation)
-                {
+                if self.streams.get(&page_id).is_some_and(|stream| {
+                    stream.generation == generation && stream.stream_id == stream_id
+                }) {
                     self.streams.remove(&page_id);
                 }
                 true
@@ -684,7 +735,7 @@ impl WorkerState {
                 else {
                     return true;
                 };
-                let ended = if stream.stream.restart().is_ok() {
+                let ended = if restart_guarded(|| stream.stream.restart()) {
                     stream.finished = false;
                     stream.completed_loops = 0;
                     stream.frames_in_pass = 0;
@@ -878,7 +929,17 @@ impl WorkerState {
                 image
             }
         })) else {
-            return true;
+            // Answer anyway: the app waits for every render it asked for, and
+            // a stream holds its next frame until this one is answered.
+            return self.send_event(AnimationEvent::FrameRenderFailed {
+                generation,
+                effects_revision,
+                page_id,
+                decode_key,
+                frame_index,
+                effects,
+                max_side,
+            });
         };
         if generation != self.current_generation()
             || effects_revision != self.effects_revision.load(Ordering::Acquire)
@@ -1025,11 +1086,12 @@ impl AnimationWorker {
             .is_ok()
     }
 
-    fn drop_stream(&self, generation: u64, page_id: PageId) -> bool {
+    fn drop_stream(&self, generation: u64, page_id: PageId, stream_id: u64) -> bool {
         self.tx
             .send(AnimationCommand::DropStream {
                 generation,
                 page_id,
+                stream_id,
             })
             .is_ok()
     }
@@ -1192,6 +1254,58 @@ impl SuiSuiViewApp {
             .unwrap_or_default()
     }
 
+    /// Whether the page at `index` is on screen, the only place an animation
+    /// decode starts. The outgoing leg of a page-turn transition also paints
+    /// pages already off screen, whose streams `drive_animations` released
+    /// this pass: asking for them again would send a load and leave a Loading
+    /// entry behind on every turn. Called only when a decode would start.
+    fn animation_page_on_screen(&self, index: usize) -> bool {
+        self.visible_page_indices().contains(&index)
+    }
+
+    /// Pages the outgoing leg of an unfinished page-turn transition still
+    /// paints, and the time until it settles. `None` once the transition has
+    /// run its course, even before `show_viewer` drops it.
+    fn transition_animation_page_ids(&self) -> Option<(Vec<PageId>, Duration)> {
+        let transition = self.session.transition.as_ref()?;
+        let elapsed_ms = transition.started_at.elapsed().as_secs_f32() * 1000.0;
+        if elapsed_ms >= TRANSITION_MS {
+            return None;
+        }
+        let source = self.session.source.as_ref()?;
+        let ids = transition
+            .from_indices
+            .iter()
+            .filter_map(|&index| source.page_id(index))
+            .collect();
+        Some((
+            ids,
+            Duration::from_secs_f32((TRANSITION_MS - elapsed_ms) / 1000.0),
+        ))
+    }
+
+    /// Keep the decoded animations of pages off screen within the book
+    /// budget. Runs every pass, so turning to another page releases a large
+    /// animation at once. Pages still painted by the outgoing leg of a
+    /// page-turn transition count as on screen until it settles; a repaint is
+    /// scheduled for then so the release does not wait for unrelated input.
+    fn release_offscreen_animations(&mut self, ctx: &egui::Context, visible_ids: &[PageId]) {
+        let transition_ids = match self.transition_animation_page_ids() {
+            Some((ids, remaining)) => {
+                let entries = &self.session.animations.entries;
+                if ids.iter().any(|page_id| {
+                    !visible_ids.contains(page_id)
+                        && matches!(entries.get(page_id), Some(PageAnimationEntry::Ready(_)))
+                }) {
+                    ctx.request_repaint_after(remaining);
+                }
+                ids
+            }
+            None => Vec::new(),
+        };
+        self.prune_animation_cache(visible_ids, &transition_ids);
+    }
+
     pub(in crate::app) fn drive_animations(&mut self, ctx: &egui::Context) {
         let can_tick = self.animations_can_tick(ctx);
         self.drain_animation_events(ctx, can_tick);
@@ -1201,6 +1315,7 @@ impl SuiSuiViewApp {
         }
         let visible_ids = self.animation_visible_page_ids();
         self.drop_invisible_streams(&visible_ids);
+        self.release_offscreen_animations(ctx, &visible_ids);
         self.sync_stream_playback(can_tick);
 
         let now = Instant::now();
@@ -1298,6 +1413,7 @@ impl SuiSuiViewApp {
         let current_max_side = ctx.input(|input| input.max_texture_side);
         let mut added_ready = false;
         let mut uploaded_frame = false;
+        let mut render_failed = false;
         let mut received_stream_frame = false;
         let mut credits = Vec::new();
         for event in events {
@@ -1313,6 +1429,18 @@ impl SuiSuiViewApp {
                     }
                     match decoded {
                         Some(data) => {
+                            // A superseded smaller decode never replaces frames
+                            // already decoded larger. (A stream cannot be kept
+                            // that way: the worker dropped it for these frames.)
+                            if let Some(PageAnimationEntry::Ready(existing)) =
+                                self.session.animations.entries.get_mut(&page_id)
+                            {
+                                if decode_key.is_superseded_by(existing.decode_key) {
+                                    existing.pending_reload =
+                                        pending_after_answer(existing.pending_reload, decode_key);
+                                    continue;
+                                }
+                            }
                             let previous = self.session.animations.entries.remove(&page_id);
                             let entry = match previous {
                                 Some(PageAnimationEntry::Ready(existing)) => {
@@ -1323,11 +1451,19 @@ impl SuiSuiViewApp {
                                         ActiveAnimation::new(data, decode_key, now, pass);
                                     anim.texture = existing.texture;
                                     anim.last_used_pass = existing.last_used_pass;
+                                    anim.pending_reload =
+                                        pending_after_answer(existing.pending_reload, decode_key);
                                     PageAnimationEntry::Ready(anim)
                                 }
-                                _ => PageAnimationEntry::Ready(ActiveAnimation::new(
-                                    data, decode_key, now, pass,
-                                )),
+                                previous => {
+                                    let mut anim =
+                                        ActiveAnimation::new(data, decode_key, now, pass);
+                                    if let Some(PageAnimationEntry::Loading(requested)) = previous {
+                                        anim.pending_reload =
+                                            pending_after_answer(Some(requested), decode_key);
+                                    }
+                                    PageAnimationEntry::Ready(anim)
+                                }
                             };
                             self.session.animations.entries.insert(page_id, entry);
                             added_ready = true;
@@ -1359,33 +1495,81 @@ impl SuiSuiViewApp {
                         continue;
                     }
                     if !self.animation_visible_page_ids().contains(&page_id) {
+                        // The page left the screen while its stream opened:
+                        // release the stream and forget the request it
+                        // answered, so a later visit asks again. A newer
+                        // request still in flight stays.
                         if let Some(worker) = self.animation_worker.as_ref() {
-                            let _ = worker.drop_stream(generation, page_id);
+                            let _ = worker.drop_stream(generation, page_id, stream_id);
+                        }
+                        let entries = &mut self.session.animations.entries;
+                        let answered_loading = matches!(
+                            entries.get(&page_id),
+                            Some(PageAnimationEntry::Loading(requested)) if *requested == decode_key
+                        );
+                        if answered_loading {
+                            entries.remove(&page_id);
+                        } else {
+                            match entries.get_mut(&page_id) {
+                                Some(PageAnimationEntry::Ready(existing)) => {
+                                    existing.pending_reload =
+                                        pending_after_answer(existing.pending_reload, decode_key);
+                                }
+                                Some(PageAnimationEntry::Streaming(existing)) => {
+                                    existing.pending_reload =
+                                        pending_after_answer(existing.pending_reload, decode_key);
+                                }
+                                _ => {}
+                            }
                         }
                         continue;
                     }
+                    // A superseded smaller stream never replaces frames already
+                    // decoded larger. (A playing stream cannot be kept that
+                    // way: the worker replaced it with this one.)
+                    if let Some(PageAnimationEntry::Ready(existing)) =
+                        self.session.animations.entries.get_mut(&page_id)
+                    {
+                        if decode_key.is_superseded_by(existing.decode_key) {
+                            existing.pending_reload =
+                                pending_after_answer(existing.pending_reload, decode_key);
+                            if let Some(worker) = self.animation_worker.as_ref() {
+                                let _ = worker.drop_stream(generation, page_id, stream_id);
+                            }
+                            continue;
+                        }
+                    }
                     let previous = self.session.animations.entries.remove(&page_id);
-                    let (texture, last_used_pass) = match previous {
-                        Some(PageAnimationEntry::Ready(existing)) => {
-                            (existing.texture, existing.last_used_pass)
+                    let (texture, last_used_pass, pending_reload) = match previous {
+                        Some(PageAnimationEntry::Ready(existing)) => (
+                            existing.texture,
+                            existing.last_used_pass,
+                            existing.pending_reload,
+                        ),
+                        Some(PageAnimationEntry::Streaming(existing)) => (
+                            existing.texture,
+                            existing.last_used_pass,
+                            existing.pending_reload,
+                        ),
+                        Some(PageAnimationEntry::Loading(requested)) => {
+                            (None, pass, Some(requested))
                         }
-                        Some(PageAnimationEntry::Streaming(existing)) => {
-                            (existing.texture, existing.last_used_pass)
-                        }
-                        _ => (None, pass),
+                        _ => (None, pass, None),
                     };
-                    self.session.animations.entries.insert(
-                        page_id,
-                        PageAnimationEntry::Streaming(StreamingAnimation::new(
-                            stream_id,
-                            decode_key,
-                            metadata,
-                            now,
-                            pass,
-                            texture,
-                            last_used_pass,
-                        )),
+                    let mut anim = StreamingAnimation::new(
+                        stream_id,
+                        decode_key,
+                        metadata,
+                        now,
+                        pass,
+                        texture,
+                        last_used_pass,
                     );
+                    anim.pending_reload = pending_after_answer(pending_reload, decode_key);
+                    self.session
+                        .animations
+                        .entries
+                        .insert(page_id, PageAnimationEntry::Streaming(anim));
                 }
                 AnimationEvent::StreamFrame {
                     generation,
@@ -1477,9 +1661,10 @@ impl SuiSuiViewApp {
                             upload_animation_texture(ctx, &mut anim.texture, page_id, image);
                             anim.uploaded_state = Some((frame_index, effects, max_side));
                             if !anim.current_credited {
-                                let delay = anim.current_delay();
+                                // `show_frame` already scheduled the next frame
+                                // from this one's deadline; rendering off-thread
+                                // must not push it back.
                                 anim.current_credited = true;
-                                anim.next_frame_at = now + delay;
                                 credits.push(anim.stream_id);
                             }
                             uploaded_frame = true;
@@ -1487,27 +1672,76 @@ impl SuiSuiViewApp {
                         _ => continue,
                     }
                 }
+                AnimationEvent::FrameRenderFailed {
+                    generation,
+                    effects_revision,
+                    page_id,
+                    decode_key,
+                    frame_index,
+                    effects,
+                    max_side,
+                } => {
+                    if generation != self.animation_generation
+                        || effects_revision != active_effects_revision
+                    {
+                        continue;
+                    }
+                    let state = (frame_index, effects, max_side);
+                    // Keep the previous texture on screen and mark this state
+                    // done, so the same frame is not asked for again on every
+                    // pass; a new frame or other effects ask again.
+                    match self.session.animations.entries.get_mut(&page_id) {
+                        Some(PageAnimationEntry::Ready(anim))
+                            if anim.decode_key == decode_key
+                                && anim.pending_render == Some(state) =>
+                        {
+                            anim.pending_render = None;
+                            anim.uploaded_state = Some(state);
+                        }
+                        Some(PageAnimationEntry::Streaming(anim))
+                            if anim.decode_key == decode_key
+                                && anim.pending_render == Some(state) =>
+                        {
+                            anim.pending_render = None;
+                            if anim
+                                .current
+                                .as_ref()
+                                .is_some_and(|(sequence, _)| *sequence == frame_index)
+                            {
+                                anim.uploaded_state = Some(state);
+                                if !anim.current_credited {
+                                    // Playback moves on to the next frame.
+                                    anim.current_credited = true;
+                                    credits.push(anim.stream_id);
+                                }
+                            }
+                        }
+                        _ => continue,
+                    }
+                    render_failed = true;
+                }
             }
-        }
-        if added_ready {
-            self.prune_animation_cache();
         }
         if !credits.is_empty() {
             self.send_stream_credits(credits);
         }
-        if added_ready || uploaded_frame || (received_stream_frame && can_tick) {
+        if added_ready || uploaded_frame || render_failed || (received_stream_frame && can_tick) {
             ctx.request_repaint();
         }
     }
 
-    fn prune_animation_cache(&mut self) {
-        let visible: HashSet<PageId> = self.animation_visible_page_ids().into_iter().collect();
-
+    /// Evict decoded animations of pages off screen, least recently shown
+    /// first, until they fit the book budget. One that alone exceeds the
+    /// budget goes first, so smaller ones that fit stay cached. Pages on
+    /// screen (`on_screen`) and pages a page-turn transition still paints
+    /// (`transition`) are exempt.
+    fn prune_animation_cache(&mut self, on_screen: &[PageId], transition: &[PageId]) {
+        let exempt = |page_id: &PageId| on_screen.contains(page_id) || transition.contains(page_id);
         loop {
             let (cached_count, total_bytes) = self.session.animations.entries.iter().fold(
                 (0usize, 0usize),
-                |(count, bytes), (&page_id, entry)| match entry {
-                    PageAnimationEntry::Ready(anim) if !visible.contains(&page_id) => {
+                |(count, bytes), (page_id, entry)| match entry {
+                    PageAnimationEntry::Ready(anim) if !exempt(page_id) => {
                         (count + 1, bytes.saturating_add(anim.data.total_bytes))
                     }
                     _ => (count, bytes),
@@ -1522,13 +1756,15 @@ impl SuiSuiViewApp {
                 .entries
                 .iter()
                 .filter_map(|(&page_id, entry)| match entry {
-                    PageAnimationEntry::Ready(anim) if !visible.contains(&page_id) => {
-                        Some((page_id, anim.last_used_pass))
-                    }
+                    PageAnimationEntry::Ready(anim) if !exempt(&page_id) => Some((
+                        page_id,
+                        anim.data.total_bytes <= MAX_BOOK_ANIMATION_BYTES,
+                        anim.last_used_pass,
+                    )),
                     _ => None,
                 })
-                .min_by_key(|(_, pass)| *pass)
-                .map(|(page_id, _)| page_id);
+                .min_by_key(|&(_, fits_budget, pass)| (fits_budget, pass))
+                .map(|(page_id, _, _)| page_id);
             let Some(victim) = victim else {
                 break;
             };
@@ -1538,22 +1774,24 @@ impl SuiSuiViewApp {
 
     fn drop_invisible_streams(&mut self, visible_ids: &[PageId]) {
         let mut dropped = Vec::new();
-        self.session.animations.entries.retain(|page_id, entry| {
-            if matches!(entry, PageAnimationEntry::Streaming(_)) && !visible_ids.contains(page_id) {
-                dropped.push(*page_id);
-                false
-            } else {
-                true
-            }
-        });
+        self.session
+            .animations
+            .entries
+            .retain(|page_id, entry| match entry {
+                PageAnimationEntry::Streaming(anim) if !visible_ids.contains(page_id) => {
+                    dropped.push((*page_id, anim.stream_id));
+                    false
+                }
+                _ => true,
+            });
         if dropped.is_empty() {
             return;
         }
         let generation = self.animation_generation;
         let mut failed = false;
         if let Some(worker) = self.animation_worker.as_ref() {
-            for page_id in dropped {
-                if !worker.drop_stream(generation, page_id) {
+            for (page_id, stream_id) in dropped {
+                if !worker.drop_stream(generation, page_id, stream_id) {
                     failed = true;
                     break;
                 }
@@ -1587,8 +1825,11 @@ impl SuiSuiViewApp {
         let mut dropped = Vec::new();
         self.session.animations.entries.retain(|page_id, entry| {
             let keep = source.page_index_for_id(*page_id).is_some();
-            if !keep && matches!(entry, PageAnimationEntry::Streaming(_)) {
-                dropped.push(*page_id);
+            match entry {
+                PageAnimationEntry::Streaming(anim) if !keep => {
+                    dropped.push((*page_id, anim.stream_id));
+                }
+                _ => {}
             }
             keep
         });
@@ -1598,8 +1839,8 @@ impl SuiSuiViewApp {
         let generation = self.animation_generation;
         let mut failed = false;
         if let Some(worker) = self.animation_worker.as_ref() {
-            for page_id in dropped {
-                if !worker.drop_stream(generation, page_id) {
+            for (page_id, stream_id) in dropped {
+                if !worker.drop_stream(generation, page_id, stream_id) {
                     failed = true;
                     break;
                 }
@@ -1634,7 +1875,12 @@ impl SuiSuiViewApp {
             Some(PageAnimationEntry::NotAnimated) => return None,
             Some(PageAnimationEntry::Ready(_) | PageAnimationEntry::Streaming(_)) => false,
         };
+        // Only a page on screen starts a decode (see `animation_page_on_screen`);
+        // other paints show the existing texture, or the static page.
         if initial_load_needed {
+            if !self.animation_page_on_screen(index) {
+                return None;
+            }
             if let Some(source) = self.session.source.clone() {
                 let generation = self.animation_generation;
                 if let Some(worker) = self.ensure_animation_worker() {
@@ -1672,7 +1918,7 @@ impl SuiSuiViewApp {
             Some(PageAnimationEntry::Streaming(anim)) => anim.wants_reload(needed_key),
             _ => false,
         };
-        if upgrade_needed {
+        if upgrade_needed && self.animation_page_on_screen(index) {
             if let Some(source) = self.session.source.clone() {
                 let generation = self.animation_generation;
                 if let Some(worker) = self.ensure_animation_worker() {
@@ -1838,6 +2084,19 @@ impl SuiSuiViewApp {
                 != Some((effects, max_side));
             if bump_revision {
                 self.session.animations.last_render_effects = Some((effects, max_side));
+                // Every other render still in flight was asked for under the
+                // old revision: the worker skips it and its result is dropped,
+                // so none of them will answer. Ask again on the next paint.
+                for (&other_id, entry) in self.session.animations.entries.iter_mut() {
+                    if other_id == page_id {
+                        continue;
+                    }
+                    match entry {
+                        PageAnimationEntry::Ready(anim) => anim.pending_render = None,
+                        PageAnimationEntry::Streaming(anim) => anim.pending_render = None,
+                        _ => {}
+                    }
+                }
             }
             let queued = if let Some(worker) = self.ensure_animation_worker() {
                 worker.set_generation(generation);
@@ -2228,6 +2487,68 @@ mod tests {
         }
     }
 
+    /// Wait until the worker has handled every command sent before this
+    /// call, so the events they produce are already in its channel.
+    fn sync_worker(worker: &AnimationWorker) {
+        let (done_tx, done_rx) = bounded(1);
+        assert!(worker.tx.send(AnimationCommand::Sync(done_tx)).is_ok());
+        done_rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("worker synced");
+    }
+
+    /// The decode key the app asks for when it paints prepared page `index`.
+    fn needed_decode_key(app: &SuiSuiViewApp, index: usize) -> AnimationDecodeKey {
+        let key = app
+            .page_key_at(index, app.session.target_long_edge)
+            .expect("page key");
+        let page = app
+            .session
+            .decoded_pages
+            .peek(&key)
+            .cloned()
+            .expect("prepared page");
+        AnimationDecodeKey::for_page(app.session.target_long_edge, &page, app.decode_options())
+    }
+
+    fn ready_entry(total_bytes: usize, pass: u64) -> PageAnimationEntry {
+        let mut data = (*synthetic_animation(&[50, 50], AnimationLoopCount::Infinite)).clone();
+        data.total_bytes = total_bytes;
+        PageAnimationEntry::Ready(ActiveAnimation::new(
+            Arc::new(data),
+            test_decode_key(),
+            Instant::now(),
+            pass,
+        ))
+    }
+
+    fn outgoing_transition(
+        from_indices: Vec<usize>,
+        started_at: Instant,
+    ) -> crate::app::viewer::Transition {
+        crate::app::viewer::Transition {
+            from_indices,
+            target_long_edge: 1024,
+            started_at,
+            screen_sign: 1.0,
+            style: crate::core::state::PageTransitionStyle::SlideFade,
+        }
+    }
+
+    fn streaming_entry(app: &mut SuiSuiViewApp, page_id: PageId) -> &mut StreamingAnimation {
+        match app.session.animations.entries.get_mut(&page_id) {
+            Some(PageAnimationEntry::Streaming(anim)) => anim,
+            _ => panic!("expected a streaming entry"),
+        }
+    }
+
+    fn ready_entry_of(app: &SuiSuiViewApp, page_id: PageId) -> &ActiveAnimation {
+        match app.session.animations.entries.get(&page_id) {
+            Some(PageAnimationEntry::Ready(anim)) => anim,
+            _ => panic!("expected a ready entry"),
+        }
+    }
+
     #[test]
     fn infinite_animation_loops_and_schedules_next_frame_delay() {
         let t0 = Instant::now();
@@ -2380,6 +2701,7 @@ mod tests {
                 page_id, decoded, ..
             } => (page_id, decoded),
             AnimationEvent::FrameRendered { .. }
+            | AnimationEvent::FrameRenderFailed { .. }
             | AnimationEvent::StreamLoaded { .. }
             | AnimationEvent::StreamFrame { .. }
             | AnimationEvent::StreamEnded { .. } => panic!("expected a load result"),
@@ -2730,7 +3052,7 @@ mod tests {
                 _ => panic!("expected a stream frame"),
             }
         }
-        assert!(worker.drop_stream(1, page_id));
+        assert!(worker.drop_stream(1, page_id, stream_id));
         for _ in 0..STREAM_FRAMES_AHEAD {
             assert!(worker.enqueue_stream_credit(1, stream_id));
         }
@@ -2831,6 +3153,535 @@ mod tests {
     }
 
     #[test]
+    fn returning_after_an_offscreen_stream_load_starts_a_new_load() {
+        let bytes = gif_with_frames(&[500; 16], gif::Repeat::Infinite);
+        let (mut app, ctx, dir) = test_app_with_pages(2, Some(bytes));
+        app.session.animations.all_frames_allowance_bytes = 0;
+        prepare_animated_page(&mut app, 0);
+        request_animated_page(&mut app, &ctx, 0);
+        assert!(matches!(
+            app.session.animations.entries.get(&PageId(0)),
+            Some(PageAnimationEntry::Loading(_))
+        ));
+
+        // Turn away before the stream opens: its answer arrives off screen.
+        app.session.current_page = 1;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.session.animations.entries.contains_key(&PageId(0)) {
+            assert!(
+                Instant::now() < deadline,
+                "the answered load stayed Loading off screen"
+            );
+            app.drive_animations(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Back on the page, the animation asks again and plays.
+        app.session.current_page = 0;
+        request_animated_page(&mut app, &ctx, 0);
+        assert!(matches!(
+            app.session.animations.entries.get(&PageId(0)),
+            Some(PageAnimationEntry::Loading(_))
+        ));
+        wait_for_stream_readahead(&mut app, &ctx, PageId(0));
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outgoing_transition_paint_does_not_start_a_load() {
+        let (mut app, ctx, dir) = test_app_with_pages(2, None);
+        prepare_animated_page(&mut app, 0);
+        app.session.current_page = 1;
+        app.session.transition = Some(outgoing_transition(vec![0], Instant::now()));
+
+        // The outgoing page's stream was released this pass: no new load,
+        // no Loading entry, the static page shows.
+        request_animated_page(&mut app, &ctx, 0);
+        assert!(!app.session.animations.entries.contains_key(&PageId(0)));
+        assert!(
+            app.animation_worker.is_none(),
+            "an off-screen paint sent a load"
+        );
+
+        // A cached animation keeps its texture on the outgoing leg, and its
+        // smaller decode does not ask for an upgrade from off screen.
+        let mut anim = ActiveAnimation::new(
+            synthetic_animation(&[50, 50], AnimationLoopCount::Infinite),
+            AnimationDecodeKey {
+                target_long_edge: 1,
+                ..needed_decode_key(&app, 0)
+            },
+            Instant::now(),
+            1,
+        );
+        let frame = &anim.data.frames[0];
+        let image = color_image_within_texture_limit(
+            &frame.pixels,
+            [frame.width, frame.height],
+            4096,
+            CpuScaleFilter::default(),
+        );
+        upload_animation_texture(&ctx, &mut anim.texture, PageId(0), Arc::new(image));
+        let texture_id = anim.texture.as_ref().expect("texture").id();
+        app.session
+            .animations
+            .entries
+            .insert(PageId(0), PageAnimationEntry::Ready(anim));
+        let key = app
+            .page_key_at(0, app.session.target_long_edge)
+            .expect("page key");
+        let page = app
+            .session
+            .decoded_pages
+            .get(&key)
+            .cloned()
+            .expect("prepared page");
+        match app.animated_page_visual(&ctx, 0, key, &page) {
+            Some(PageVisual::Ready { texture, .. }) => assert_eq!(texture.id(), texture_id),
+            _ => panic!("expected the cached animation texture"),
+        }
+        assert!(ready_entry_of(&app, PageId(0)).pending_reload.is_none());
+        assert!(app.animation_worker.is_none());
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dropping_an_old_stream_id_keeps_the_newer_stream() {
+        let bytes = gif_with_frames(&[500; 16], gif::Repeat::Infinite);
+        let (worker, page_id, old_stream_id, _) = load_streaming_worker(&bytes);
+        // An upgrade load replaces the stream before the app's drop of the
+        // old one reaches the worker.
+        assert!(worker.enqueue_load(
+            1,
+            page_id,
+            test_decode_key(),
+            Arc::new(OnePageBook {
+                path: std::path::PathBuf::from("book.cbz"),
+                page: Some(bytes),
+                reads: None,
+            }),
+            0,
+            DecodeOptions::default(),
+        ));
+        let new_stream_id = match recv_animation_event(&worker) {
+            AnimationEvent::StreamLoaded { stream_id, .. } => stream_id,
+            _ => panic!("expected the upgraded stream"),
+        };
+        assert_ne!(new_stream_id, old_stream_id);
+        assert!(worker.drop_stream(1, page_id, old_stream_id));
+        assert!(worker.set_stream_playback(true));
+        match recv_animation_event(&worker) {
+            AnimationEvent::StreamFrame {
+                stream_id,
+                sequence,
+                ..
+            } => {
+                assert_eq!(stream_id, new_stream_id);
+                assert_eq!(sequence, 0);
+            }
+            _ => panic!("expected the newer stream to keep decoding"),
+        }
+    }
+
+    #[test]
+    fn turning_away_releases_an_offscreen_animation_over_budget() {
+        let (mut app, ctx, dir) = test_app_with_pages(4, None);
+        let entries = &mut app.session.animations.entries;
+        entries.insert(PageId(2), ready_entry(1024, 1));
+        entries.insert(PageId(0), ready_entry(MAX_BOOK_ANIMATION_BYTES + 1, 2));
+        app.drive_animations(&ctx);
+        assert!(app.session.animations.entries.contains_key(&PageId(0)));
+
+        app.session.current_page = 1;
+        app.drive_animations(&ctx);
+        assert!(
+            !app.session.animations.entries.contains_key(&PageId(0)),
+            "an off-screen animation over the book budget stayed in memory"
+        );
+        // A small one viewed earlier fits the budget and stays cached.
+        assert!(matches!(
+            app.session.animations.entries.get(&PageId(2)),
+            Some(PageAnimationEntry::Ready(_))
+        ));
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outgoing_transition_keeps_its_animation_until_it_settles() {
+        let (mut app, ctx, dir) = test_app_with_pages(2, None);
+        app.session
+            .animations
+            .entries
+            .insert(PageId(0), ready_entry(MAX_BOOK_ANIMATION_BYTES + 1, 1));
+        app.session.current_page = 1;
+        app.session.transition = Some(outgoing_transition(vec![0], Instant::now()));
+        app.drive_animations(&ctx);
+        assert!(
+            matches!(
+                app.session.animations.entries.get(&PageId(0)),
+                Some(PageAnimationEntry::Ready(_))
+            ),
+            "the outgoing animation was evicted mid-transition"
+        );
+
+        // Past its duration the transition no longer paints the page, even
+        // before `show_viewer` drops it.
+        let settled = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .expect("clock past one second");
+        app.session.transition = Some(outgoing_transition(vec![0], settled));
+        app.drive_animations(&ctx);
+        assert!(!app.session.animations.entries.contains_key(&PageId(0)));
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_panicking_frame_render_is_answered_and_the_stream_moves_on() {
+        let (mut app, ctx, dir) = test_app_with_pages(2, None);
+        let generation = app.animation_generation;
+        let effects = app.display_effects();
+        let max_side = ctx.input(|input| input.max_texture_side);
+        let state = (0, effects, max_side);
+        let mut ready = ActiveAnimation::new(
+            synthetic_animation(&[50, 50], AnimationLoopCount::Infinite),
+            test_decode_key(),
+            Instant::now(),
+            1,
+        );
+        ready.pending_render = Some(state);
+        app.session
+            .animations
+            .entries
+            .insert(PageId(0), PageAnimationEntry::Ready(ready));
+        let now = Instant::now();
+        let (mut stream, frames) = synthetic_stream(&[50, 50], now);
+        stream.show_frame(0, frames[0].clone(), now);
+        stream.queue.push_back((1, frames[1].clone()));
+        stream.pending_render = Some(state);
+        app.session
+            .animations
+            .entries
+            .insert(PageId(1), PageAnimationEntry::Streaming(stream));
+        {
+            let worker = app.ensure_animation_worker().expect("animation worker");
+            let revision = worker.current_effects_revision();
+            for page in 0..2 {
+                // Too few pixels for a 4x4 frame: rendering panics.
+                assert!(worker.enqueue_render_frame(
+                    generation,
+                    revision,
+                    PageId(page),
+                    test_decode_key(),
+                    0,
+                    PagePixels::Rgba(Arc::new(vec![0; 16])),
+                    4,
+                    4,
+                    effects,
+                    max_side,
+                    CpuScaleFilter::default(),
+                ));
+            }
+            sync_worker(worker);
+        }
+        app.drain_animation_events(&ctx, true);
+
+        let ready = ready_entry_of(&app, PageId(0));
+        assert!(ready.pending_render.is_none());
+        // Not asked for again on every pass.
+        assert_eq!(ready.uploaded_state, Some(state));
+        let stream = streaming_entry(&mut app, PageId(1));
+        assert!(stream.pending_render.is_none());
+        assert!(stream.current_credited);
+        let deadline = stream.next_frame_at;
+        assert!(stream.tick(deadline).is_some());
+        assert_eq!(
+            stream.current.as_ref().map(|(sequence, _)| *sequence),
+            Some(1)
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_effects_revision_change_lets_a_paused_animation_render_again() {
+        let (mut app, ctx, dir) = test_app_with_pages(2, None);
+        app.session.animations.playing = false;
+        let max_side = ctx.input(|input| input.max_texture_side);
+        for index in 0..2 {
+            prepare_animated_page(&mut app, index);
+            let decode_key = needed_decode_key(&app, index);
+            app.session.animations.entries.insert(
+                PageId(index as u32),
+                PageAnimationEntry::Ready(ActiveAnimation::new(
+                    synthetic_animation(&[50, 50], AnimationLoopCount::Infinite),
+                    decode_key,
+                    Instant::now(),
+                    1,
+                )),
+            );
+        }
+        let inverted = ViewEffects {
+            invert_colors: true,
+            ..ViewEffects::default()
+        };
+        let flipped = ViewEffects {
+            transform: crate::core::effects::ViewTransform {
+                flip_horizontal: true,
+                ..Default::default()
+            },
+            ..inverted
+        };
+
+        // Page 0 asks for its frame under the first effects...
+        app.session.effects = inverted;
+        let first = app.display_effects();
+        request_animated_page(&mut app, &ctx, 0);
+        assert_eq!(
+            ready_entry_of(&app, PageId(0)).pending_render,
+            Some((0, first, max_side))
+        );
+        // ...the effects change and another page renders under them...
+        app.session.effects = flipped;
+        request_animated_page(&mut app, &ctx, 1);
+        // ...and change back before page 0 paints again.
+        app.session.effects = inverted;
+        request_animated_page(&mut app, &ctx, 0);
+
+        sync_worker(app.animation_worker.as_ref().expect("animation worker"));
+        app.drain_animation_events(&ctx, false);
+        let anim = ready_entry_of(&app, PageId(0));
+        assert_eq!(
+            anim.uploaded_state,
+            Some((0, first, max_side)),
+            "the paused animation never rendered with the current effects"
+        );
+        assert!(anim.pending_render.is_none());
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_reload_covers_nearby_sizes_with_the_same_hysteresis() {
+        let key = |target_long_edge| AnimationDecodeKey {
+            target_long_edge,
+            ..test_decode_key()
+        };
+        let now = Instant::now();
+        let mut ready = ActiveAnimation::new(
+            synthetic_animation(&[50, 50], AnimationLoopCount::Infinite),
+            key(1000),
+            now,
+            1,
+        );
+        ready.pending_reload = Some(key(1600));
+        let (mut stream, _) = synthetic_stream(&[50, 50], now);
+        stream.decode_key = key(1000);
+        stream.pending_reload = Some(key(1600));
+        for (needed, expected) in [(1450, false), (1664, false), (1800, true)] {
+            assert_eq!(ready.wants_reload(key(needed)), expected, "ready, {needed}");
+            assert_eq!(
+                stream.wants_reload(key(needed)),
+                expected,
+                "stream, {needed}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_earlier_answer_keeps_a_later_request_pending() {
+        let key = |target_long_edge| AnimationDecodeKey {
+            target_long_edge,
+            ..test_decode_key()
+        };
+        let data = || synthetic_animation(&[50, 50], AnimationLoopCount::Infinite);
+        // 1210 and then 1464 were asked for.
+        let mut anim = ActiveAnimation::new(data(), key(1000), Instant::now(), 1);
+        anim.pending_reload = Some(key(1464));
+        let anim = anim.upgraded(data(), key(1210));
+        assert_eq!(anim.decode_key, key(1210));
+        assert_eq!(anim.pending_reload, Some(key(1464)));
+        assert!(!anim.wants_reload(key(1464)));
+        let anim = anim.upgraded(data(), key(1464));
+        assert_eq!(anim.pending_reload, None);
+
+        let mut anim = ActiveAnimation::new(data(), key(1000), Instant::now(), 1);
+        anim.pending_reload = Some(key(1464));
+        anim.reload_failed(key(1210));
+        assert_eq!(anim.pending_reload, Some(key(1464)));
+        assert!(!anim.wants_reload(key(1464)));
+        anim.reload_failed(key(1464));
+        assert_eq!(anim.pending_reload, None);
+    }
+
+    #[test]
+    fn a_stream_for_an_earlier_request_keeps_the_later_one_pending() {
+        let bytes = gif_with_frames(&[500; 16], gif::Repeat::Infinite);
+        let (mut app, ctx, dir) = test_app_with_pages(1, Some(bytes));
+        app.session.animations.all_frames_allowance_bytes = 0;
+        prepare_animated_page(&mut app, 0);
+        let later = needed_decode_key(&app, 0);
+        let earlier = AnimationDecodeKey {
+            target_long_edge: later.target_long_edge - RELOAD_LONG_EDGE_HYSTERESIS - 1,
+            ..later
+        };
+        // `earlier` is in flight; the app has since asked for `later`.
+        app.session
+            .animations
+            .entries
+            .insert(PageId(0), PageAnimationEntry::Loading(later));
+        {
+            let generation = app.animation_generation;
+            let source = app.session.source.clone().expect("book");
+            let decode_options = app.decode_options();
+            let worker = app.ensure_animation_worker().expect("animation worker");
+            assert!(worker.enqueue_load(generation, PageId(0), earlier, source, 0, decode_options));
+            sync_worker(worker);
+        }
+        app.drain_animation_events(&ctx, true);
+        let anim = streaming_entry(&mut app, PageId(0));
+        assert_eq!(anim.decode_key, earlier);
+        assert_eq!(anim.pending_reload, Some(later));
+        assert!(!anim.wants_reload(later));
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_superseded_smaller_decode_does_not_replace_a_larger_one() {
+        let (mut app, ctx, dir) = test_app_with_pages(1, Some(two_frame_gif()));
+        let larger = AnimationDecodeKey {
+            target_long_edge: 1600,
+            ..test_decode_key()
+        };
+        let smaller = AnimationDecodeKey {
+            target_long_edge: 1000,
+            ..larger
+        };
+        app.session.animations.entries.insert(
+            PageId(0),
+            PageAnimationEntry::Ready(ActiveAnimation::new(
+                synthetic_animation(&[50, 50], AnimationLoopCount::Infinite),
+                larger,
+                Instant::now(),
+                1,
+            )),
+        );
+        {
+            let generation = app.animation_generation;
+            let source = app.session.source.clone().expect("book");
+            let worker = app.ensure_animation_worker().expect("animation worker");
+            assert!(worker.enqueue_load(
+                generation,
+                PageId(0),
+                smaller,
+                source,
+                0,
+                DecodeOptions::default(),
+            ));
+            sync_worker(worker);
+        }
+        app.drain_animation_events(&ctx, true);
+        let anim = ready_entry_of(&app, PageId(0));
+        assert_eq!(anim.decode_key, larger);
+        // Still the synthetic 2x2 frames, not the decoded 4x4 ones.
+        assert_eq!(anim.data.frames[0].width, 2);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restart_guard_turns_a_decoder_panic_into_a_failed_restart() {
+        assert!(restart_guarded(|| Ok(())));
+        assert!(!restart_guarded(|| Err(PageError::DecoderPanicked)));
+        assert!(!restart_guarded(|| -> Result<(), PageError> {
+            panic!("synthetic restart panic")
+        }));
+    }
+
+    #[test]
+    fn a_replay_whose_restart_fails_finishes_so_space_can_retry() {
+        let (mut app, _ctx, dir) = test_app_with_pages(1, None);
+        let (mut anim, _) = synthetic_stream(&[50, 50], Instant::now());
+        anim.finished = true;
+        app.session
+            .animations
+            .entries
+            .insert(PageId(0), PageAnimationEntry::Streaming(anim));
+
+        // Space pauses, Space again replays the finished stream...
+        app.toggle_animation_playback();
+        app.toggle_animation_playback();
+        let anim = streaming_entry(&mut app, PageId(0));
+        assert!(!anim.finished);
+        assert!(anim.current.is_none());
+        // ...but the worker cannot restart it and reports its end.
+        anim.ended = true;
+        assert!(anim.tick(Instant::now()).is_none());
+        assert!(anim.finished, "a failed replay left the stream unfinished");
+
+        // Space can ask for the replay again.
+        app.toggle_animation_playback();
+        app.toggle_animation_playback();
+        let anim = streaming_entry(&mut app, PageId(0));
+        assert!(!anim.finished);
+        assert!(!anim.ended);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_off_thread_stream_frame_keeps_its_show_frame_deadline() {
+        let (mut app, ctx, dir) = test_app_with_pages(1, None);
+        let effects = app.display_effects();
+        let max_side = ctx.input(|input| input.max_texture_side);
+        let shown_at = Instant::now();
+        let (mut anim, frames) = synthetic_stream(&[80, 80], shown_at);
+        anim.show_frame(0, frames[0].clone(), shown_at);
+        let deadline = anim.next_frame_at;
+        assert_eq!(deadline, shown_at + Duration::from_millis(80));
+        anim.pending_render = Some((0, effects, max_side));
+        app.session
+            .animations
+            .entries
+            .insert(PageId(0), PageAnimationEntry::Streaming(anim));
+        {
+            let generation = app.animation_generation;
+            let worker = app.ensure_animation_worker().expect("animation worker");
+            let revision = worker.current_effects_revision();
+            assert!(worker.enqueue_render_frame(
+                generation,
+                revision,
+                PageId(0),
+                test_decode_key(),
+                0,
+                frames[0].pixels.clone(),
+                frames[0].width,
+                frames[0].height,
+                effects,
+                max_side,
+                CpuScaleFilter::default(),
+            ));
+            sync_worker(worker);
+        }
+        // The render took time; the frame's deadline must not move with it.
+        std::thread::sleep(Duration::from_millis(2));
+        app.drain_animation_events(&ctx, true);
+        let anim = streaming_entry(&mut app, PageId(0));
+        assert_eq!(anim.uploaded_state, Some((0, effects, max_side)));
+        assert!(anim.current_credited);
+        assert_eq!(
+            anim.next_frame_at, deadline,
+            "the off-thread render pushed the frame deadline back"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn visible_all_frames_animation_over_cache_budget_is_not_evicted() {
         let (mut app, _ctx, dir) = test_app_with_pages(8, None);
         let now = Instant::now();
@@ -2856,7 +3707,8 @@ mod tests {
                 )),
             );
         }
-        app.prune_animation_cache();
+        let visible = app.animation_visible_page_ids();
+        app.prune_animation_cache(&visible, &[]);
         assert!(matches!(
             app.session.animations.entries.get(&PageId(0)),
             Some(PageAnimationEntry::Ready(_))

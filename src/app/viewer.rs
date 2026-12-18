@@ -42,7 +42,7 @@ pub(in crate::app) use transition::{
     paint_book_flip_shadow, transition_paint_params, transition_screen_sign,
 };
 
-const TRANSITION_MS: f32 = 120.0;
+pub(in crate::app) const TRANSITION_MS: f32 = 120.0;
 pub(in crate::app) const SPREAD_GAP_POINTS: f32 = 14.0;
 /// GPU draw-slots (see `GpuPaintRequest::slot`): the settled spread and a
 /// transition's to-leg share 0; the from-leg uses a distinct slot so the two
