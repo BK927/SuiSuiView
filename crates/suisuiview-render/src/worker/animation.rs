@@ -19,6 +19,7 @@ use image::{
     AnimationDecoder, ImageDecoder, RgbaImage,
 };
 use lcms2::Transform;
+use std::collections::VecDeque;
 use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
@@ -109,11 +110,21 @@ pub struct AnimationStream {
     icc_transform: Option<Transform<u8, u8>>,
     orientation: Option<Orientation>,
     frames: image::Frames<'static>,
+    /// The first frames of the current pass, decoded while planning;
+    /// `next_frame` returns them before decoding further.
+    prefetched: VecDeque<AnimatedFrame>,
 }
 
 impl AnimationStream {
     /// Decode the next frame of the current pass, or `None` after its last frame.
     pub fn next_frame(&mut self) -> Result<Option<AnimatedFrame>, PageError> {
+        if let Some(frame) = self.prefetched.pop_front() {
+            return Ok(Some(frame));
+        }
+        self.decode_next_frame()
+    }
+
+    fn decode_next_frame(&mut self) -> Result<Option<AnimatedFrame>, PageError> {
         let Some(frame_result) = self.frames.next() else {
             return Ok(None);
         };
@@ -158,6 +169,7 @@ impl AnimationStream {
 
     /// Rebuild the decoder from the first frame of the owned bytes.
     pub fn restart(&mut self) -> Result<(), PageError> {
+        self.prefetched.clear();
         let opened = open_animation(&self.bytes, self.format)?
             .ok_or_else(|| PageError::Detail("Animation decoder could not restart".to_owned()))?;
         self.frames = opened.frames;
@@ -276,6 +288,7 @@ pub fn plan_animation(
         icc_transform,
         orientation,
         frames: opened.frames,
+        prefetched: VecDeque::new(),
     };
     let frame_bytes = frame_width.saturating_mul(frame_height).saturating_mul(4);
     let declared_bytes = declared_frame_count.saturating_mul(frame_bytes);
@@ -326,16 +339,18 @@ pub fn plan_animation(
     if is_cancelled() {
         return Ok(AnimationPlan::Cancelled);
     }
-    if stream.next_frame()?.is_none() {
+    let Some(first) = stream.next_frame()? else {
         return Ok(AnimationPlan::NotAnimated);
-    }
+    };
     if is_cancelled() {
         return Ok(AnimationPlan::Cancelled);
     }
-    if stream.next_frame()?.is_none() {
+    let Some(second) = stream.next_frame()? else {
         return Ok(AnimationPlan::NotAnimated);
-    }
-    stream.restart()?;
+    };
+    // Playback starts with the two frames that proved this is an animation
+    // instead of decoding them again after a restart.
+    stream.prefetched.extend([first, second]);
     Ok(AnimationPlan::Stream(stream))
 }
 
@@ -1157,6 +1172,46 @@ mod tests {
             assert_eq!(stream.declared_frame_count(), frame_count);
             let streamed = drain_frames(&mut stream);
             assert_frames_equal(&streamed, &all.frames);
+        }
+    }
+
+    #[test]
+    fn streams_start_with_the_planning_frames_and_restart_drops_them() {
+        for bytes in [
+            synthetic_gif(3, 10, gif::Repeat::Infinite),
+            synthetic_animated_webp(3),
+            synthetic_apng(3, 0),
+        ] {
+            let AnimationPlan::AllFrames(all) =
+                plan_for_test(&bytes, 1024, DecodeOptions::default(), usize::MAX)
+            else {
+                panic!("expected all frames");
+            };
+
+            // Over the allowance: the two frames decoded while planning are
+            // played first, and the sequence is unchanged.
+            let AnimationPlan::Stream(mut stream) =
+                plan_for_test(&bytes, 1024, DecodeOptions::default(), 0)
+            else {
+                panic!("expected stream");
+            };
+            assert_eq!(stream.prefetched.len(), 2);
+            assert_frames_equal(&drain_frames(&mut stream), &all.frames);
+            stream.restart().unwrap();
+            assert_frames_equal(&drain_frames(&mut stream), &all.frames);
+
+            // A restart while planning frames are still queued drops them, so
+            // the next pass does not replay a stale frame.
+            let AnimationPlan::Stream(mut stream) =
+                plan_for_test(&bytes, 1024, DecodeOptions::default(), 0)
+            else {
+                panic!("expected stream");
+            };
+            stream.next_frame().unwrap().expect("first frame");
+            assert_eq!(stream.prefetched.len(), 1);
+            stream.restart().unwrap();
+            assert!(stream.prefetched.is_empty());
+            assert_frames_equal(&drain_frames(&mut stream), &all.frames);
         }
     }
 
