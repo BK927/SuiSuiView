@@ -164,10 +164,12 @@ fn extract_clip_preview_bytes_within(bytes: &[u8], deadline: Duration) -> Result
 
     // A view (or a virtual table) named CanvasPreview could run arbitrary
     // queries, such as an endless recursive CTE; real files store a table.
+    // Triggers have names of their own and may share this one.
     let kind: Option<(String, Option<String>)> = conn
         .query_row(
             "SELECT type, sql FROM main.sqlite_schema \
-             WHERE name = 'CanvasPreview' COLLATE NOCASE LIMIT 1",
+             WHERE type IN ('table', 'view') \
+             AND name = 'CanvasPreview' COLLATE NOCASE LIMIT 1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -179,11 +181,7 @@ fn extract_clip_preview_bytes_within(bytes: &[u8], deadline: Duration) -> Result
     let Some((kind, sql)) = kind else {
         return Err("CLIP file does not contain a CanvasPreview table".to_owned());
     };
-    let is_virtual = sql.as_deref().is_none_or(|sql| {
-        sql.trim_start()
-            .get(..14)
-            .is_some_and(|head| head.eq_ignore_ascii_case("CREATE VIRTUAL"))
-    });
+    let is_virtual = sql.as_deref().is_none_or(sql_creates_virtual_table);
     if kind != "table" || is_virtual {
         return Err("CLIP CanvasPreview is not an ordinary table".to_owned());
     }
@@ -210,6 +208,49 @@ fn extract_clip_preview_bytes_within(bytes: &[u8], deadline: Duration) -> Result
         ));
     }
     Ok(preview)
+}
+
+/// Whether a stored schema statement begins `CREATE VIRTUAL` as SQLite's
+/// tokenizer reads it: keywords in any case, separated by any whitespace or
+/// comments. SQLite re-parses the stored text, so a crafted file can write
+/// `CREATE/**/VIRTUAL` or `create  virtual` and still get a virtual table.
+///
+/// SQLite's own `pragma_table_list` would report the type, but it prepares a
+/// query on every view and virtual table to count their columns, which
+/// connects the virtual-table modules this check keeps away.
+fn sql_creates_virtual_table(sql: &str) -> bool {
+    let mut rest = sql;
+    let mut keywords = std::iter::from_fn(|| {
+        rest = skip_sql_space(rest);
+        let end = rest
+            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .unwrap_or(rest.len());
+        let (word, tail) = rest.split_at(end);
+        rest = tail;
+        (!word.is_empty()).then_some(word)
+    });
+    keywords
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("CREATE"))
+        && keywords
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("VIRTUAL"))
+}
+
+/// Skips whitespace, `--` line comments and `/* */` block comments, as
+/// SQLite's tokenizer does between tokens. An unclosed comment runs to the
+/// end, as in SQLite.
+fn skip_sql_space(mut sql: &str) -> &str {
+    loop {
+        let trimmed = sql.trim_start_matches(|ch: char| ch.is_ascii_whitespace() || ch == '\u{b}');
+        if let Some(comment) = trimmed.strip_prefix("--") {
+            sql = comment.find('\n').map_or("", |end| &comment[end + 1..]);
+        } else if let Some(comment) = trimmed.strip_prefix("/*") {
+            sql = comment.find("*/").map_or("", |end| &comment[end + 2..]);
+        } else {
+            return trimmed;
+        }
+    }
 }
 
 /// Deserialize the embedded database read-only into a connection configured
@@ -360,6 +401,82 @@ mod tests {
             "unexpected error: {err}"
         );
         assert!(elapsed < CLIP_QUERY_DEADLINE, "took {elapsed:?}");
+    }
+
+    /// An ordinary CanvasPreview table whose stored schema text is then
+    /// replaced, as a crafted file can do.
+    fn sqlite_with_rewritten_canvas_preview(stored_sql: &str) -> Vec<u8> {
+        let mut conn = Connection::open_in_memory().expect("create test sqlite");
+        conn.execute_batch(
+            "CREATE TABLE CanvasPreview (MainId INTEGER PRIMARY KEY, ImageData BLOB); \
+             INSERT INTO CanvasPreview (ImageData) VALUES (x'89504E47'); \
+             PRAGMA writable_schema = ON;",
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE sqlite_schema SET sql = ?1, rootpage = 0 \
+             WHERE type = 'table' AND name = 'CanvasPreview'",
+            [stored_sql],
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA writable_schema = OFF;").unwrap();
+        conn.serialize(MAIN_DB)
+            .expect("serialize test sqlite")
+            .to_vec()
+    }
+
+    #[test]
+    fn virtual_canvas_preview_is_refused_however_its_keywords_are_spaced() {
+        for stored_sql in [
+            "CREATE VIRTUAL TABLE CanvasPreview USING fts5(ImageData)",
+            "CREATE/**/VIRTUAL TABLE CanvasPreview USING fts5(ImageData)",
+            "CREATE  VIRTUAL TABLE CanvasPreview USING fts5(ImageData)",
+            "create\t\nvirtual table CanvasPreview using fts5(ImageData)",
+            "CREATE -- note\nVIRTUAL TABLE CanvasPreview USING fts5(ImageData)",
+            "CREATE /* a */ /* b */ VIRTUAL TABLE CanvasPreview USING fts5(ImageData)",
+        ] {
+            let clip = clip_container(&sqlite_with_rewritten_canvas_preview(stored_sql));
+            let err = extract_clip_preview_bytes(&clip).unwrap_err();
+            assert!(
+                err.contains("not an ordinary table"),
+                "{stored_sql:?}: unexpected error: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn virtual_table_check_reads_keywords_like_sqlite() {
+        for sql in [
+            "CREATE VIRTUAL TABLE t USING m",
+            "create/*x*/virtual table t using m",
+            "CREATE\u{b}VIRTUAL TABLE t USING m",
+            "CREATE --\n  VIRTUAL TABLE t USING m",
+        ] {
+            assert!(sql_creates_virtual_table(sql), "{sql:?}");
+        }
+        for sql in [
+            "CREATE TABLE CanvasPreview (ImageData BLOB)",
+            "CREATE TABLE \"VIRTUAL\" (ImageData BLOB)",
+            "CREATE TABLE t (x) /* VIRTUAL */",
+            "CREATE -- VIRTUAL\nTABLE t (x)",
+        ] {
+            assert!(!sql_creates_virtual_table(sql), "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn trigger_sharing_the_canvas_preview_name_is_ignored() {
+        // The trigger's schema row comes first; the table is what is read.
+        let clip = clip_container(&sqlite_with_schema(
+            "CREATE TABLE Other (x); \
+             CREATE TRIGGER CanvasPreview AFTER INSERT ON Other BEGIN SELECT 1; END; \
+             CREATE TABLE CanvasPreview (MainId INTEGER PRIMARY KEY, ImageData BLOB); \
+             INSERT INTO CanvasPreview (ImageData) VALUES (x'89504E47');",
+        ));
+        assert_eq!(
+            extract_clip_preview_bytes(&clip).unwrap(),
+            b"\x89PNG".to_vec()
+        );
     }
 
     #[test]
