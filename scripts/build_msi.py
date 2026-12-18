@@ -50,13 +50,18 @@ KOREAN_UI = 'UserLanguageID = 1042 AND SystemLanguageID = 1042'
 # Korean Windows "Malgun Gothic" falls back to Gulim, "맑은 고딕" does not. The
 # XML carries the English name (wixl cannot store Hangul); build() swaps it.
 KOREAN_FONT_PLACEHOLDER, KOREAN_FONT = 'Malgun Gothic', '맑은 고딕'
-# Set by the maintenance dialog's Remove button, or by `msiexec /x` with UI.
+# Set by the maintenance dialog's Remove button, or by a command-line removal
+# with UI (`msiexec /x`, or REMOVE=ALL or REMOVE=Application with /i).
 REMOVING_PROPERTY = 'SuiRemoving'
 PRIMARY_BUTTON_PROPERTY = 'SuiPrimaryButton'
 INSTALL_MODE = 'NOT Installed AND NOT WIX_UPGRADE_DETECTED'
 UPGRADE_MODE = 'NOT Installed AND WIX_UPGRADE_DETECTED'
 REPAIR_MODE = f'Installed AND NOT {REMOVING_PROPERTY}'
 REMOVE_MODE = f'Installed AND {REMOVING_PROPERTY}'
+# The package has one feature, so removing it by name from the command line
+# (`msiexec /i ... REMOVE=Application`) uninstalls the product like REMOVE=ALL.
+FEATURE_ID = 'Application'
+FULL_REMOVE = f'(REMOVE~="ALL" OR REMOVE~="{FEATURE_ID}")'
 # Key: (English, Korean). Each key becomes the property SuiStr_<key>, English
 # in the Property table and Korean set by one type 51 action in the UI
 # sequence. Use the app's own words (설정, 읽기 기록, 연결 프로그램, 기본 앱).
@@ -318,7 +323,7 @@ def add_ui(product, fragment):
     for action, prop, value, sequence, condition in [
         ('SuiPrimaryInstall', PRIMARY_BUTTON_PROPERTY, ui_string('Install'), 1010, '1'),
         ('SuiPrimaryUpdate', PRIMARY_BUTTON_PROPERTY, ui_string('Update'), 1011, 'WIX_UPGRADE_DETECTED'),
-        ('SuiRemovingFromCommandLine', REMOVING_PROPERTY, '1', 1012, 'REMOVE~="ALL"'),
+        ('SuiRemovingFromCommandLine', REMOVING_PROPERTY, '1', 1012, FULL_REMOVE),
     ]:
         node(product, 'CustomAction', Id=action, Property=prop, Value=value)
         node(seq, 'Custom', Action=action, Sequence=sequence).text = condition
@@ -357,6 +362,11 @@ def add_ui(product, fragment):
     def text(d, control_id, value, x, y, width, height, show=None, hide=None):
         # Transparent: the white page bitmap shows through.
         attrs = {'NoPrefix': 'yes', 'Transparent': 'yes'}
+        # ControlCondition has no order column, and Windows Installer does not
+        # say which of a Show and a Hide row wins when both hold: a control
+        # gets one or the other.
+        if show and hide:
+            raise ValueError(f'{control_id}: fold the hide condition into the show condition')
         if show:
             attrs.update(Hidden='yes', ShowCondition=show)
         if hide:
@@ -364,15 +374,14 @@ def add_ui(product, fragment):
         node(d, 'Control', Id=control_id, Type='Text', X=x, Y=y, Width=width, Height=height,
              Text=value, **attrs)
 
-    def styled(d, control_id, value, style, x, y, width, height, condition=None, hide=None):
+    def styled(d, control_id, value, style, x, y, width, height, condition=None):
         """The control twice, in the Segoe UI and the Malgun Gothic style.
 
         A text style cannot follow the language the way DefaultUIFont does.
         """
         for language, suffix, holds in (('', '', f'NOT ({KOREAN_UI})'), ('Ko', 'Ko', f'({KOREAN_UI})')):
             show = holds if condition is None else f'({condition}) AND {holds}'
-            text(d, control_id + language, f'{{\\{style}{suffix}}}' + value, x, y, width, height, show=show,
-                 hide=hide)
+            text(d, control_id + language, f'{{\\{style}{suffix}}}' + value, x, y, width, height, show=show)
 
     def variants(d, control_id, keys, x, y, width, height):
         """One control per (condition, string key); exactly one condition holds."""
@@ -496,7 +505,7 @@ def add_ui(product, fragment):
                      ('Downgrade', downgrade, 'ErrorBodyDowngrade')], BODY_Y, 50)
     text(d, 'LogHint', ui_string('ErrorLog'), CONTENT_X, 122, CONTENT_WIDTH, 26, hide=downgrade)
     styled(d, 'LogCommand', 'msiexec /i "[OriginalDatabase]" /l*v "[TempFolder]suisuiview-setup.log"',
-           'SuiMuted', CONTENT_X, 150, CONTENT_WIDTH, 40, hide=downgrade)
+           'SuiMuted', CONTENT_X, 150, CONTENT_WIDTH, 40, f'NOT {downgrade}')
 
     node(seq, 'Show', Dialog='MaintenanceDlg', Sequence=1296).text = 'Installed AND NOT REMOVE'
     node(seq, 'Show', Dialog='WelcomeDlg', Sequence=1297).text = 'NOT Installed'
@@ -636,6 +645,25 @@ def export_table(msi: Path, table: str) -> list[dict[str, str]]:
     return parse_idt(raw.decode('utf-8'))
 
 
+# CustomAction.Type as Windows Installer runs it. 65 = DLL from the Binary
+# table (1) + msidbCustomActionTypeContinue (64): a failure of the unsigned
+# cleanup helper must not roll the uninstall back (error 1723). 226 = EXE
+# with a working directory (34) + asynchronous, no wait (192).
+EXPECTED_CUSTOM_ACTION_TYPES = {'AddOwnedAssociationCleanup': 65, LAUNCH_APP_ACTION: 226}
+
+
+def check_custom_action_types(rows: list[dict[str, str]]) -> None:
+    """The compiled types, not only the WiX attributes, must be the reviewed ones."""
+    types = {row['Action']: int(row['Type']) for row in rows}
+    for action, expected in EXPECTED_CUSTOM_ACTION_TYPES.items():
+        if types.get(action) != expected:
+            raise RuntimeError(f'CustomAction {action} has Type {types.get(action)}, expected {expected}')
+
+
+def verify_custom_action_types(msi: Path) -> None:
+    check_custom_action_types(export_table(msi, 'CustomAction'))
+
+
 def verify_ui_dialogs(msi: Path) -> None:
     validate_ui_tables(export_table(msi, 'Dialog'), export_table(msi, 'Control'))
 
@@ -673,7 +701,7 @@ def make_xml(payload: Path, manifest: dict, version: str, destination: Path, cle
     programs = node(local, 'Directory', Id='UserProgramsDir', Name='Programs')
     install = node(programs, 'Directory', Id='INSTALLDIR', Name='SuiSuiView')
     menu = node(node(root, 'Directory', Id='ProgramMenuFolder'), 'Directory', Id='MenuDir', Name='SuiSuiView')
-    feature = node(product, 'Feature', Id='Application', Title='SuiSuiView', Level='1')
+    feature = node(product, 'Feature', Id=FEATURE_ID, Title='SuiSuiView', Level='1')
     directories = {'': install}
     def directory(relative):
         if relative not in directories:
@@ -810,7 +838,7 @@ def build(payload: Path, associations: dict, version: str, output: Path, cleanup
         rows.append(('Registry', {'Registry': f'cleanup{index}', 'Root': 1, 'Key': key, 'Name': name,
                                   'Component_': 'Registration'}))
     rows.append(('InstallExecuteSequence', {'Action': 'AddOwnedAssociationCleanup', 'Sequence': 2500,
-                                            'Condition': 'REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE'}))
+                                            'Condition': f'{FULL_REMOVE} AND NOT UPGRADINGPRODUCTCODE'}))
     # wixl writes EXE actions only from a property or a file key; type 226 runs
     # a quoted command line in INSTALLDIR, asynchronously, ignoring failures.
     rows.append(('CustomAction', {'Action': LAUNCH_APP_ACTION, 'Type': 226, 'Source': 'INSTALLDIR',
@@ -831,6 +859,7 @@ def build(payload: Path, associations: dict, version: str, output: Path, cleanup
     # Validate UI dialog focus/tab-loop tables before extraction so wixl
     # Control_First / Control_Next regressions (MSI error 2834) fail fast.
     verify_ui_dialogs(output)
+    verify_custom_action_types(output)
     # Extracting the MSI and comparing every payload byte catches missing CAB
     # entries and accidental harvest omissions before the Windows install job.
     with tempfile.TemporaryDirectory(prefix='msi-extract-', dir=output.parent) as temp:

@@ -6,6 +6,8 @@ import xml.etree.ElementTree as ET
 from build_msi import (
     APP_ID,
     DATABASE_CODEPAGE,
+    EXPECTED_CUSTOM_ACTION_TYPES,
+    FULL_REMOVE,
     INSTALL_MODE,
     KOREAN_UI,
     LAUNCH_APP_PROPERTY,
@@ -17,6 +19,7 @@ from build_msi import (
     UI_STRINGS,
     UPGRADE_CODE,
     UPGRADE_MODE,
+    check_custom_action_types,
     make_xml,
     korean_placeholder,
     korean_targets,
@@ -154,6 +157,26 @@ class InstallerAuthoring(unittest.TestCase):
             # Error 1723 (helper blocked) must not roll the whole uninstall back.
             self.assertEqual(helper.get('Return'), 'ignore')
 
+    def test_compiled_custom_action_types_are_checked(self):
+        rows = [{'Action': action, 'Type': str(kind)} for action, kind in EXPECTED_CUSTOM_ACTION_TYPES.items()]
+        check_custom_action_types(rows)
+        # 1 = the same DLL action without msidbCustomActionTypeContinue.
+        broken = [dict(row, Type='1') if row['Action'] == 'AddOwnedAssociationCleanup' else row for row in rows]
+        with self.assertRaises(RuntimeError):
+            check_custom_action_types(broken)
+        with self.assertRaises(RuntimeError):
+            check_custom_action_types(rows[1:])
+
+    def test_removing_the_only_feature_by_name_counts_as_full_removal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tree = self._setup_xml(Path(temp))
+            ns = {'w': 'http://schemas.microsoft.com/wix/2006/wi'}
+            features = tree.findall('.//w:Feature', ns)
+            self.assertEqual(len(features), 1)
+            self.assertIn(f'REMOVE~="{features[0].get("Id")}"', FULL_REMOVE)
+            sequence = {e.get('Action'): e for e in tree.findall('.//w:InstallUISequence/w:Custom', ns)}
+            self.assertEqual(sequence['SuiRemovingFromCommandLine'].text, FULL_REMOVE)
+
     def test_every_ui_string_has_english_and_korean_text_in_the_database_code_page(self):
         with tempfile.TemporaryDirectory() as temp:
             tree = self._setup_xml(Path(temp))
@@ -233,6 +256,9 @@ class InstallerAuthoring(unittest.TestCase):
                     x, y, w, h = (int(c.get(k)) for k in ('X', 'Y', 'Width', 'Height'))
                     self.assertTrue(0 <= x and x + w <= width and 0 <= y and y + h <= height,
                                     f'{name}.{c.get("Id")} leaves the dialog')
+                    # No precedence between ControlCondition rows: never both.
+                    self.assertFalse(c.get('ShowCondition') and c.get('HideCondition'),
+                                     f'{name}.{c.get("Id")} has both a show and a hide condition')
                     # Page bitmaps lie under the page's text by design.
                     (pages if c.get('Type') == 'Bitmap' else boxes).append((c, x, y, w, h))
                 for a, ax, ay, aw, ah in boxes:
