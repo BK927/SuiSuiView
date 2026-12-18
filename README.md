@@ -252,9 +252,9 @@ stops it; while it runs, `Esc` stops the slideshow instead of quitting.
 | --- | --- |
 | Built in | Folders, single images, `.zip`, `.cbz`, `.7z`, `.cb7`, `.rar`, `.cbr`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.png`, `.apng`, `.webp`, `.bmp`, `.dib`, `.gif`, `.tif`, `.tiff`, `.tga`, `.pnm`, `.pbm`, `.pgm`, `.ppm`, `.ico`, `.qoi`, `.psd`, `.clip` (Clip Studio Paint preview) |
 | Experimental decoders included | `.dds`, `.exr`, `.hdr`, `.rgbe`, `.jxl`, `.svg`, `.svgz`; compatibility varies and HDR display output is not supported |
-| Optional builds only | PDF-compatible `.ai` first-page preview with `native-ai` and an app-local PDFium library |
+| Optional builds only | Read-only `.pdf` books with `format-pdf`, and PDF-compatible `.ai` first-page preview with `native-ai`; both need an app-local PDFium library |
 | Through Windows codecs | `.heic`, `.heif`, `.hif` (needs "HEIF Image Extensions" and "HEVC Video Extensions" from the Microsoft Store), `.avif` (needs "AV1 Video Extension"; `native-avif` builds decode it themselves), `.jxr`, `.wdp`, `.hdp` (JPEG XR, part of Windows), camera RAW `.dng`, `.cr2`, `.cr3`, `.crw`, `.nef`, `.nrw`, `.orf`, `.rw2`, `.pef`, `.sr2`, `.arw`, `.raf`, `.raw` (needs "Raw Image Extension" from the Microsoft Store) |
-| Not currently supported | `.pdf`, `.bpg` |
+| Not currently supported | `.pdf` in default builds, `.bpg` |
 
 Archive formats outside the built-in tiers can be opened through a plugin (see
 Plugins below). Plugins provide book sources only; decoding images is never a
@@ -293,7 +293,7 @@ Store page, and can retry after you install it. Without the Raw Image
 Extension, camera RAW files still show the JPEG preview stored in the file
 when one is found. These pages decode at full size before scaling, so large
 RAW files take longer than JPEGs; HDR JPEG XR and HEIC are clipped to SDR.
-Optional `.ai` support does not add general PDF reading. Some unsupported file
+Optional `.ai` support alone does not add general PDF reading. Some unsupported file
 extensions are recognized to explain why they cannot be opened. Animated GIF, APNG
 and WebP files play on the page, and playback pauses while the window is in
 the background. Animations play whole at display resolution; long or large
@@ -308,8 +308,8 @@ override individual formats from Settings.
 
 WebP support, including the native `libwebp` backend, is enabled by default.
 AVIF opens through Windows codecs by default; the bundled AVIF decoder
-(`native-avif`) and the PDF-compatible `.ai` preview backend are optional and
-off by default. 7Z/CB7 (sevenz-rust2), JPEG XL (jxl-oxide) and SVG (resvg) are pure
+(`native-avif`), PDF books (`format-pdf`) and the PDF-compatible `.ai` preview
+backend are optional and off by default. 7Z/CB7 (sevenz-rust2), JPEG XL (jxl-oxide) and SVG (resvg) are pure
 Rust, on by default, and can be left out of a build through the `format-7z`,
 `format-jxl` and `format-svg` Cargo features. JPEG XL follows the EXIF
 orientation and embedded ICC settings; SVG ignores both. The `format-wic`
@@ -735,6 +735,6 @@ does not establish that the UI was unresponsive.
 ## License
 
 SuiSuiView is licensed under `GPL-3.0-only`. See [LICENSE](./LICENSE) and
-[third-party notices](./THIRD_PARTY_NOTICES.txt). The planned free GitHub and
-paid Microsoft Store editions use the same core open-source viewer; neither
-executable distribution is publicly available yet. See [Availability](#availability).
+[third-party notices](./THIRD_PARTY_NOTICES.txt). Free Windows x64 builds are
+available on GitHub Releases, and a paid Microsoft Store edition with the same
+core open-source viewer is planned. See [Availability](#availability).
