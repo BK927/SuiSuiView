@@ -970,7 +970,7 @@ strum_macros 0.26.4
 License: MIT
 Source: https://github.com/Peternator7/strum
 
-suisuiview 1.2.1
+suisuiview 1.2.2
 License: GPL-3.0-only
 Source: https://crates.io/crates/suisuiview
 
