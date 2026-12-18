@@ -123,6 +123,52 @@ fn svgz_root_after_a_long_prolog_is_detected() {
     assert_eq!(detect_format(&gzip), Some(DecoderFormat::Svg));
 }
 
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+#[test]
+fn svgz_probe_stops_once_the_root_is_seen() {
+    let mut svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\">".to_vec();
+    while svg.len() < 3 * 1024 * 1024 {
+        svg.extend_from_slice(b"<rect width=\"1\" height=\"1\"/>\n");
+    }
+    svg.extend_from_slice(b"</svg>");
+    let compressed = gzip(&svg);
+    assert_eq!(super::svgz_signature_len(&compressed), Some(4 * 1024));
+    assert_eq!(detect_format(&compressed), Some(DecoderFormat::Svg));
+}
+
+#[test]
+fn svgz_root_split_across_a_probe_step_is_detected() {
+    // `<svg` ends exactly at the first 4 KiB step, so only the next step
+    // shows where the element name ends.
+    let mut svg = b"<!--".to_vec();
+    svg.resize(4 * 1024 - 7, b'x');
+    svg.extend_from_slice(b"--><svg");
+    assert_eq!(svg.len(), 4 * 1024);
+    svg.extend_from_slice(b" xmlns=\"http://www.w3.org/2000/svg\"/>");
+    let compressed = gzip(&svg);
+    assert_eq!(super::svgz_signature_len(&compressed), Some(svg.len()));
+    assert_eq!(detect_format(&compressed), Some(DecoderFormat::Svg));
+}
+
+#[test]
+fn gzip_that_is_not_svg_is_not_detected() {
+    let mut text = Vec::new();
+    while text.len() < 2 * 1024 * 1024 {
+        text.extend_from_slice(b"plain log line, not markup\n");
+    }
+    let compressed = gzip(&text);
+    assert_eq!(super::svgz_signature_len(&compressed), None);
+    assert_eq!(detect_format(&compressed), None);
+    assert_eq!(detect_format(&gzip(b"<html><svg/></html>")), None);
+}
+
 #[test]
 fn svg_like_text_is_not_detected_as_svg() {
     let html = b"<!DOCTYPE html>\n<html><body><svg><circle/></svg></body></html>";

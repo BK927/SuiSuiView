@@ -189,11 +189,19 @@ fn prepare_image_without_metadata(
     detected_format: Option<DecoderFormat>,
 ) -> Result<PreparedPage, PageError> {
     match options.strategy {
-        DecodeStrategy::Auto => {
-            selection::prepare_image_with_selected_decoder(bytes, target_long_edge, options)
-        }
+        DecodeStrategy::Auto => selection::prepare_image_with_selected_decoder(
+            bytes,
+            target_long_edge,
+            options,
+            detected_format,
+        ),
         DecodeStrategy::ImageCrate if requires_specialized_decoder(detected_format) => {
-            selection::prepare_image_with_selected_decoder(bytes, target_long_edge, options)
+            selection::prepare_image_with_selected_decoder(
+                bytes,
+                target_long_edge,
+                options,
+                detected_format,
+            )
         }
         DecodeStrategy::ImageCrate => {
             prepare_image_with_image_crate(bytes, target_long_edge, options)
@@ -323,12 +331,7 @@ fn prepared_page_from_pixels(
     // page of the same dimensions. The oversized-page guard uses the expanded RGBA footprint so the
     // cap still reflects the memory a consumer will transiently allocate on upload.
     let byte_size = pixels.byte_len();
-    let expanded_rgba_bytes = display_width
-        .checked_mul(display_height)
-        .and_then(|pixels| pixels.checked_mul(4))
-        .map(|bytes| bytes as usize)
-        .unwrap_or(usize::MAX)
-        .max(byte_size);
+    let expanded_rgba_bytes = prepared_rgba_bytes(display_width, display_height).max(byte_size);
     prepared_page_byte_size(expanded_rgba_bytes)?;
 
     Ok(PreparedPage {
@@ -408,6 +411,26 @@ pub(in crate::worker) fn decoded_byte_size(width: u32, height: u32) -> Result<us
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
         .ok_or_else(|| "Decoded image dimensions overflow memory limits".to_owned())
+}
+
+/// The RGBA bytes of a display-size page, the size the per-page limit checks.
+/// Luma pages count as RGBA because they are expanded on upload. Saturates,
+/// so an overflow reads as too large.
+pub(in crate::worker) fn prepared_rgba_bytes(display_width: u32, display_height: u32) -> usize {
+    (display_width as usize)
+        .checked_mul(display_height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .unwrap_or(usize::MAX)
+}
+
+/// Rejects a display size whose prepared page would be over the per-page
+/// limit. Decoders that write straight to the display size call this before
+/// decoding, so an oversized target is a page error up front.
+pub(in crate::worker) fn reject_oversized_prepared(
+    display_width: u32,
+    display_height: u32,
+) -> Result<(), PageError> {
+    prepared_page_byte_size(prepared_rgba_bytes(display_width, display_height)).map(|_| ())
 }
 
 fn prepared_page_byte_size(upload_bytes: usize) -> Result<usize, PageError> {

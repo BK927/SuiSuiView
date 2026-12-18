@@ -5,8 +5,8 @@ use super::{
 };
 
 /// Stream BMP rows through a banded resize with the configured display filter.
-/// Working memory is bounded by `display_width x source_height` instead of the
-/// full decoded image.
+/// Working memory is the display-size output plus the rows the filter still
+/// needs, not the full decoded image.
 pub(super) fn prepare_image_with_sampled_bmp(
     bytes: &[u8],
     target_long_edge: u32,
@@ -111,7 +111,7 @@ fn sample_bmp_to_rgba(
     display_width: u32,
     display_height: u32,
     options: DecodeOptions,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, PageError> {
     let bytes_per_pixel = usize::from(header.bits_per_pixel / 8);
     let source_width = header.width as usize;
     let source_height = header.height as usize;
@@ -146,7 +146,7 @@ fn sample_bmp_to_rgba(
             .checked_add(header.row_stride)
             .ok_or_else(|| "BMP row end overflows memory limits".to_owned())?;
         if row_end > bytes.len() {
-            return Err("BMP pixel data ended unexpectedly".to_owned());
+            return Err("BMP pixel data ended unexpectedly".to_owned().into());
         }
         let row = &bytes[row_start..row_end];
         match header.bits_per_pixel {
@@ -161,12 +161,16 @@ fn sample_bmp_to_rgba(
                     ]);
                 }
             }
-            _ => return Err("Unsupported BMP bit depth reached sampled path".to_owned()),
+            _ => {
+                return Err("Unsupported BMP bit depth reached sampled path"
+                    .to_owned()
+                    .into())
+            }
         }
         resizer.push_row(&rgba_row)?;
     }
 
-    resizer.finish()
+    Ok(resizer.finish()?)
 }
 
 fn le_u16(bytes: &[u8], offset: usize) -> Result<u16, String> {

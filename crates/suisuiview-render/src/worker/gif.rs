@@ -7,8 +7,8 @@ use gif::{ColorOutput as GifColorOutput, DecodeOptions as GifDecodeOptions};
 use std::io::Cursor;
 
 /// Stream GIF rows through a banded resize with the configured display filter.
-/// Working memory is bounded by `display_width x source_height` instead of the
-/// full decoded image.
+/// The resize keeps the display-size output and the rows the filter still
+/// needs, not a second full-size image.
 pub(super) fn prepare_image_with_sampled_gif(
     bytes: &[u8],
     target_long_edge: u32,
@@ -88,14 +88,16 @@ fn sample_indexed_gif_to_rgba(
     display_width: u32,
     display_height: u32,
     options: DecodeOptions,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, PageError> {
     let source_width = width as usize;
     let source_height = height as usize;
     let source_pixels = source_width
         .checked_mul(source_height)
         .ok_or_else(|| "GIF dimensions overflow memory limits".to_owned())?;
     if indices.len() != source_pixels {
-        return Err("GIF frame buffer did not match dimensions".to_owned());
+        return Err("GIF frame buffer did not match dimensions"
+            .to_owned()
+            .into());
     }
 
     let resize_filter = options.scale_filter_for(width, height, display_width, display_height);
@@ -116,14 +118,16 @@ fn sample_indexed_gif_to_rgba(
         let source_row = &indices[source_row_start..source_row_end];
         for (&palette_index, rgba) in source_row.iter().zip(rgba_row.as_chunks_mut::<4>().0) {
             let Some(color) = rgba_palette.get(usize::from(palette_index)) else {
-                return Err("GIF frame referenced a missing palette entry".to_owned());
+                return Err("GIF frame referenced a missing palette entry"
+                    .to_owned()
+                    .into());
             };
             rgba.copy_from_slice(color);
         }
         resizer.push_row(&rgba_row)?;
     }
 
-    resizer.finish()
+    Ok(resizer.finish()?)
 }
 
 fn rgba_palette_lut(palette: &[u8], transparent: Option<u8>) -> Vec<[u8; 4]> {

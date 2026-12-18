@@ -1,8 +1,9 @@
 use super::{
-    band_resize::{LumaBandResizer, RgbaBandResizer},
+    band_resize::{BandResizeError, LumaBandResizer, RgbaBandResizer},
     clamp_target_long_edge, decoded_byte_size, display_dimensions, prepared_page_from_luma,
-    prepared_page_from_rgba, reject_oversized_dimensions, reject_oversized_original, DecodeBackend,
-    DecodeOptions, PageError, PreparedPage, MAX_TARGET_LONG_EDGE, PNG_SAMPLED_MIN_RATIO,
+    prepared_page_from_rgba, reject_oversized_dimensions, reject_oversized_original,
+    reject_oversized_prepared, DecodeBackend, DecodeOptions, PageError, PreparedPage,
+    MAX_TARGET_LONG_EDGE, PNG_SAMPLED_MIN_RATIO,
 };
 use png::{
     BitDepth as PngBitDepth, ColorType as PngColorType, Decoder as PngDecoder, Reader as PngReader,
@@ -121,6 +122,12 @@ fn prepare_image_with_png_rows_for_mode(
     }
     if exact_original_target {
         reject_oversized_original(width, height).map_err(PngRowError::ExactOriginal)?;
+    } else {
+        // The sampled path decodes straight to the display size, so check that
+        // size before any row is read. A full decode would need more memory,
+        // so it is not tried either.
+        reject_oversized_prepared(display_width, display_height)
+            .map_err(PngRowError::ExactOriginal)?;
     }
 
     let (color_type, bit_depth) = reader.output_color_type();
@@ -156,7 +163,7 @@ fn prepare_image_with_png_rows_for_mode(
         let raw = if exact_original_target {
             copy_png_rows_to_luma(&mut reader, &mut row, plan).map_err(map_row_error)?
         } else {
-            sample_png_rows_to_luma(&mut reader, &mut row, plan, options).map_err(map_row_error)?
+            sample_png_rows_to_luma(&mut reader, &mut row, plan, options)?
         };
         prepared_page_from_luma(
             raw,
@@ -171,7 +178,7 @@ fn prepare_image_with_png_rows_for_mode(
         let raw = if exact_original_target {
             copy_png_rows_to_rgba(&mut reader, &mut row, plan).map_err(map_row_error)?
         } else {
-            sample_png_rows_to_rgba(&mut reader, &mut row, plan, options).map_err(map_row_error)?
+            sample_png_rows_to_rgba(&mut reader, &mut row, plan, options)?
         };
         prepared_page_from_rgba(
             raw,
@@ -202,7 +209,12 @@ pub(super) enum PngRowResult {
 
 #[derive(Debug)]
 pub(super) enum PngRowError {
+    /// The page error is final: callers do not try a full-image decode. Used
+    /// for exact-original targets and for pages whose display-size buffers
+    /// are too large or could not be reserved, where a full decode would need
+    /// more memory.
     ExactOriginal(PageError),
+    /// The row decoder failed; a full-image decoder may still read the file.
     FallbackAllowed(PageError),
 }
 
@@ -213,6 +225,16 @@ impl PngRowError {
 
     fn fallback(error: impl Into<PageError>) -> Self {
         Self::FallbackAllowed(error.into())
+    }
+}
+
+impl From<BandResizeError> for PngRowError {
+    fn from(error: BandResizeError) -> Self {
+        match error {
+            BandResizeError::Invalid(detail) => Self::fallback(detail),
+            too_large @ (BandResizeError::PreparedTooLarge { .. }
+            | BandResizeError::OutOfMemory { .. }) => Self::exact(too_large),
+        }
     }
 }
 
@@ -334,16 +356,15 @@ fn copy_png_rows_to_luma<R: BufRead + Seek>(
     Ok(raw)
 }
 
-/// Stream 8-bit grayscale rows through a banded horizontal resize with the
-/// configured display filter, retain one channel in the display-width
-/// intermediate, then resize that intermediate vertically. Working memory is
-/// bounded by `display_width x source_height` instead of the full image.
+/// Stream 8-bit grayscale rows through the banded resize with the configured
+/// display filter, one byte per pixel. Working memory is the display-size
+/// output plus the rows the filter still needs, not the full image.
 fn sample_png_rows_to_luma<R: BufRead + Seek>(
     reader: &mut PngReader<R>,
     row: &mut [u8],
     plan: PngSamplePlan,
     options: DecodeOptions,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, PngRowError> {
     let source_width = plan.width as usize;
     let source_height = plan.height as usize;
     let resize_filter = options.scale_filter_for(
@@ -363,30 +384,33 @@ fn sample_png_rows_to_luma<R: BufRead + Seek>(
     for _ in 0..source_height {
         if reader
             .read_row(row)
-            .map_err(|error| error.to_string())?
+            .map_err(|error| PngRowError::fallback(error.to_string()))?
             .is_none()
         {
-            return Err("PNG ended before all rows were decoded".to_owned());
+            return Err(PngRowError::fallback(
+                "PNG ended before all rows were decoded".to_owned(),
+            ));
         }
         if row.len() < source_width {
-            return Err("PNG row ended unexpectedly".to_owned());
+            return Err(PngRowError::fallback(
+                "PNG row ended unexpectedly".to_owned(),
+            ));
         }
         resizer.push_row(&row[..source_width])?;
     }
 
-    resizer.finish()
+    Ok(resizer.finish()?)
 }
 
-/// Stream RGBA rows through a banded horizontal resize with the configured
-/// display filter, then resize the `display_width x source_height` intermediate
-/// vertically. Working memory is bounded by `display_width x source_height`
-/// instead of the full image.
+/// Stream RGBA rows through the banded resize with the configured display
+/// filter. Working memory is the display-size output plus the rows the filter
+/// still needs, not the full image.
 fn sample_png_rows_to_rgba<R: BufRead + Seek>(
     reader: &mut PngReader<R>,
     row: &mut [u8],
     plan: PngSamplePlan,
     options: DecodeOptions,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, PngRowError> {
     let source_width = plan.width as usize;
     let source_height = plan.height as usize;
     let resize_filter = options.scale_filter_for(
@@ -402,18 +426,20 @@ fn sample_png_rows_to_rgba<R: BufRead + Seek>(
         plan.display_height,
         resize_filter,
     )?;
-    let rgba_row_bytes = source_width
-        .checked_mul(4)
-        .ok_or_else(|| "PNG RGBA row size overflows memory limits".to_owned())?;
+    let rgba_row_bytes = source_width.checked_mul(4).ok_or_else(|| {
+        PngRowError::fallback("PNG RGBA row size overflows memory limits".to_owned())
+    })?;
     let mut rgba_row = vec![0u8; rgba_row_bytes];
 
     for _ in 0..source_height {
         if reader
             .read_row(row)
-            .map_err(|error| error.to_string())?
+            .map_err(|error| PngRowError::fallback(error.to_string()))?
             .is_none()
         {
-            return Err("PNG ended before all rows were decoded".to_owned());
+            return Err(PngRowError::fallback(
+                "PNG ended before all rows were decoded".to_owned(),
+            ));
         }
         copy_png_row_to_rgba(
             row,
@@ -421,11 +447,12 @@ fn sample_png_rows_to_rgba<R: BufRead + Seek>(
             plan.color_type,
             plan.channels,
             source_width,
-        )?;
+        )
+        .map_err(PngRowError::fallback)?;
         resizer.push_row(&rgba_row)?;
     }
 
-    resizer.finish()
+    Ok(resizer.finish()?)
 }
 
 #[allow(dead_code)]
@@ -660,6 +687,58 @@ mod tests {
             ),
             "{error}"
         );
+    }
+
+    #[test]
+    fn sampled_png_rejects_an_oversized_display_size_before_decoding() {
+        // A ~100-byte header claiming 100,000 x 100,000 at a 16,384 target
+        // would prepare 1 GiB of display pixels.
+        let bytes = png_header_only(100_000, 100_000);
+        let expected = PageError::PreparedTooLarge {
+            bytes: 16_384 * 16_384 * 4,
+        };
+
+        match super::prepare_image_with_png_rows(&bytes, 16_384, DecodeOptions::default()) {
+            Err(super::PngRowError::ExactOriginal(error)) => assert_eq!(error, expected),
+            Err(super::PngRowError::FallbackAllowed(error)) => {
+                panic!("oversized display may fall back to a full decode: {error}")
+            }
+            Ok(_) => panic!("oversized display unexpectedly decoded"),
+        }
+        assert_eq!(
+            prepare_image_with_strategy(&bytes, 16_384, DecodeStrategy::Auto).err(),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn crafted_tall_png_header_ends_in_a_page_error() {
+        // The rows never arrive. The banded resize reserves the 4096 x 4096
+        // output and a few filter rows, not a 4096 x 100,000 intermediate.
+        let bytes = png_header_only(100_000, 100_000);
+        assert!(matches!(
+            super::prepare_image_with_png_rows(&bytes, 4096, DecodeOptions::default()),
+            Err(super::PngRowError::FallbackAllowed(_))
+        ));
+        assert!(prepare_image_with_strategy(&bytes, 4096, DecodeStrategy::Auto).is_err());
+    }
+
+    #[test]
+    fn banded_resize_memory_errors_do_not_fall_back() {
+        use super::super::band_resize::BandResizeError;
+
+        assert!(matches!(
+            super::PngRowError::from(BandResizeError::OutOfMemory { bytes: 64 }),
+            super::PngRowError::ExactOriginal(PageError::PreparedTooLarge { bytes: 64 })
+        ));
+        assert!(matches!(
+            super::PngRowError::from(BandResizeError::PreparedTooLarge { bytes: 64 }),
+            super::PngRowError::ExactOriginal(PageError::PreparedTooLarge { bytes: 64 })
+        ));
+        assert!(matches!(
+            super::PngRowError::from(BandResizeError::Invalid("bad row".to_owned())),
+            super::PngRowError::FallbackAllowed(PageError::Detail(_))
+        ));
     }
 
     #[test]

@@ -201,7 +201,7 @@ fn fast_filter_type(resize_filter: CpuScaleFilter) -> FastFilterType {
     }
 }
 
-fn sinc_filter(x: f64) -> f64 {
+pub(super) fn sinc_filter(x: f64) -> f64 {
     if x == 0.0 {
         1.0
     } else {
@@ -210,7 +210,7 @@ fn sinc_filter(x: f64) -> f64 {
     }
 }
 
-fn lanczos2_filter(x: f64) -> f64 {
+pub(super) fn lanczos2_filter(x: f64) -> f64 {
     if (-2.0..2.0).contains(&x) {
         sinc_filter(x) * sinc_filter(x / 2.0)
     } else {

@@ -864,17 +864,41 @@ fn is_camera_raw_signature(bytes: &[u8]) -> bool {
 /// Prolog, comments and a DOCTYPE can come before the root `<svg>` element;
 /// SVGZ is probed through a bounded inflate of its start.
 const SVG_PROBE_BYTES: usize = 1024 * 1024;
+/// The first SVGZ inflate step; later steps double up to `SVG_PROBE_BYTES`.
+const SVGZ_FIRST_PROBE_BYTES: usize = 4 * 1024;
 
 fn is_svg_signature(bytes: &[u8]) -> bool {
     if bytes.starts_with(&[0x1F, 0x8B]) {
-        use std::io::Read;
-        let mut prefix = Vec::with_capacity(SVG_PROBE_BYTES);
-        let mut inflated = flate2::read::GzDecoder::new(bytes).take(SVG_PROBE_BYTES as u64);
-        // A short or damaged stream still leaves what it inflated.
-        let _ = inflated.read_to_end(&mut prefix);
-        return is_svg_text(&prefix);
+        return svgz_signature_len(bytes).is_some();
     }
     is_svg_text(bytes)
+}
+
+/// Inflates the start of a gzip stream in doubling steps and returns how many
+/// bytes were inflated when the text so far is recognized as SVG. A prefix
+/// that passes the check passes whatever follows it, so stopping early
+/// changes no answer; anything else is still read up to `SVG_PROBE_BYTES`.
+fn svgz_signature_len(bytes: &[u8]) -> Option<usize> {
+    use std::io::Read;
+    let mut inflated = flate2::read::GzDecoder::new(bytes).take(SVG_PROBE_BYTES as u64);
+    let mut prefix = Vec::new();
+    let mut step_end = SVGZ_FIRST_PROBE_BYTES;
+    loop {
+        let wanted = step_end - prefix.len();
+        prefix.reserve_exact(wanted);
+        // A short or damaged stream still leaves what it inflated.
+        let filled = matches!(
+            (&mut inflated).take(wanted as u64).read_to_end(&mut prefix),
+            Ok(read) if read == wanted
+        );
+        if is_svg_text(&prefix) {
+            return Some(prefix.len());
+        }
+        if !filled || step_end == SVG_PROBE_BYTES {
+            return None;
+        }
+        step_end = (step_end * 2).min(SVG_PROBE_BYTES);
+    }
 }
 
 fn is_svg_text(bytes: &[u8]) -> bool {

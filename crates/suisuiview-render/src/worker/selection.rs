@@ -11,12 +11,15 @@ use suisuiview_foundation::decoder_backend::{self, DecodedRgba, DecoderFormat};
 use suisuiview_foundation::formats::SystemCodec;
 use suisuiview_state::state::DecoderPreference;
 
+/// `detected_format` is `decoder_backend::detect_format(bytes)`, which the
+/// caller has already run.
 pub(super) fn prepare_image_with_selected_decoder(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
+    detected_format: Option<DecoderFormat>,
 ) -> Result<PreparedPage, PageError> {
-    let Some(format) = decoder_backend::detect_format(bytes) else {
+    let Some(format) = detected_format else {
         return prepare_image_with_image_crate(bytes, target_long_edge, options);
     };
 
@@ -195,10 +198,12 @@ fn prepare_gif_with_preference(
                 .gif
                 .enabled(options.fast_sampled_scaled_decode)
             {
-                if let Ok(Some(page)) =
-                    gif::prepare_image_with_sampled_gif(bytes, target_long_edge, options)
-                {
-                    return Ok(page);
+                match gif::prepare_image_with_sampled_gif(bytes, target_long_edge, options) {
+                    Ok(Some(page)) => return Ok(page),
+                    // The display-size buffers could not be reserved; a full
+                    // decode would need more memory.
+                    Err(error @ PageError::PreparedTooLarge { .. }) => return Err(error),
+                    Ok(None) | Err(_) => {}
                 }
             }
             prepare_direct_or_image_fallback(
@@ -235,10 +240,12 @@ fn prepare_bmp_with_preference(
                 .bmp
                 .enabled(options.fast_sampled_scaled_decode)
             {
-                if let Ok(Some(page)) =
-                    bmp::prepare_image_with_sampled_bmp(bytes, target_long_edge, options)
-                {
-                    return Ok(page);
+                match bmp::prepare_image_with_sampled_bmp(bytes, target_long_edge, options) {
+                    Ok(Some(page)) => return Ok(page),
+                    // The display-size buffers could not be reserved; a full
+                    // decode would need more memory.
+                    Err(error @ PageError::PreparedTooLarge { .. }) => return Err(error),
+                    Ok(None) | Err(_) => {}
                 }
             }
             prepare_direct_or_image_fallback(
