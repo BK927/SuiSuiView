@@ -105,7 +105,12 @@ impl ImageInfoState {
         })
     }
 
-    fn clear(&mut self) {
+    /// Drops the cached result and a request still waiting to run, with the
+    /// book source it holds; a read already running cannot be cut off.
+    pub(super) fn clear(&mut self) {
+        if self.inflight.is_none() && self.cached.is_none() && !self.job.pending() {
+            return;
+        }
         self.job.cancel();
         self.inflight = None;
         self.cached = None;
@@ -362,5 +367,74 @@ mod tests {
         }
         assert!(state.status(&old_key).is_none());
         assert!(state.inflight.is_none());
+    }
+
+    /// Parks a request behind one whose read is running and returns the
+    /// parked request's own source. The running read keeps the job's slot
+    /// until it is polled, so the second request waits in the queue.
+    fn park_request(
+        state: &mut ImageInfoState,
+        ctx: &egui::Context,
+        running: &SharedSource,
+    ) -> SharedSource {
+        state.request(
+            ctx,
+            running.clone(),
+            ImageInfoKey::new("book-a".to_owned(), 1, 0),
+        );
+        let parked: SharedSource = Arc::new(PanickingImageSource);
+        state.request(
+            ctx,
+            parked.clone(),
+            ImageInfoKey::new("book-a".to_owned(), 1, 1),
+        );
+        assert_eq!(Arc::strong_count(&parked), 2, "the request is parked");
+        parked
+    }
+
+    #[test]
+    fn a_parked_image_info_request_lets_go_of_its_book() {
+        use crate::app::runtime::{AppRuntime, StartupReveal};
+        use crate::app::{OpenOrigin, SuiSuiViewApp};
+        use crate::core::state::StateStore;
+
+        let ctx = egui::Context::default();
+        let (started_tx, _started_rx) = bounded(4);
+        let (release_tx, release_rx) = bounded(4);
+        let running: SharedSource = Arc::new(GatedImageSource {
+            started: started_tx,
+            release: release_rx,
+        });
+
+        let mut state = ImageInfoState::new();
+        let parked = park_request(&mut state, &ctx, &running);
+        state.clear();
+        assert_eq!(Arc::strong_count(&parked), 1);
+
+        let dir = std::env::temp_dir().join(format!(
+            "suisuiview-image-info-release-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = SuiSuiViewApp::new(
+            AppRuntime::new(ctx.clone(), StartupReveal::HostManaged),
+            StateStore::open_in(&dir),
+            None,
+            None,
+            None,
+        );
+        let parked = park_request(&mut app.image_info, &ctx, &running);
+        let _pending = app.release_handles_for_delete(&dir.join("book.cbz"), OpenOrigin::ZipCbz);
+        assert_eq!(Arc::strong_count(&parked), 1, "delete releases it");
+
+        let parked = park_request(&mut app.image_info, &ctx, &running);
+        app.replace_session(None);
+        assert_eq!(Arc::strong_count(&parked), 1, "closing releases it");
+
+        for _ in 0..3 {
+            let _ = release_tx.send(());
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

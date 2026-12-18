@@ -140,3 +140,20 @@ fn detailed_error_distinguishes_stopped_from_start_failure_and_poll_keeps_string
         "Could not start background read: denied"
     );
 }
+
+#[test]
+fn a_thread_that_cannot_start_wakes_the_ui_to_show_the_error() {
+    let ctx = egui::Context::default();
+    let repaints = Arc::new(AtomicUsize::new(0));
+    let counted = repaints.clone();
+    ctx.set_request_repaint_callback(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    let mut job = BackgroundJob::<usize>::default();
+    job.fail_start(&ctx, &std::io::Error::other("no threads left"));
+    assert!(repaints.load(Ordering::SeqCst) >= 1);
+    assert_eq!(
+        job.poll_detailed().unwrap().unwrap_err(),
+        BackgroundJobError::Start("no threads left".to_owned())
+    );
+}

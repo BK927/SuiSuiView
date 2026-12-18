@@ -93,6 +93,9 @@ impl SuiSuiViewApp {
         self.session.pending_delete_dialog = None;
         self.loader_generation = self.loader_generation.wrapping_add(1);
         let generation = self.loader_generation;
+        // Their results would be stale now; drop what they hold at once.
+        self.retry_loader.cancel();
+        self.seeded_loader.cancel();
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         {
             self.open_to_first_visible_trace =

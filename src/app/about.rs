@@ -59,6 +59,9 @@ impl SuiSuiViewApp {
 
     pub(super) fn show_about_window(&mut self, ctx: &egui::Context) {
         if !self.about_open {
+            // However the window closed, nothing draws the Image section now,
+            // so its read must not keep the book source.
+            self.image_info.clear();
             return;
         }
 
@@ -159,6 +162,9 @@ impl SuiSuiViewApp {
 
         self.about_section = active_section;
         self.about_open = open;
+        if !open || active_section != AboutSection::Image {
+            self.image_info.clear();
+        }
     }
 
     fn has_image_info_target(&self) -> bool {

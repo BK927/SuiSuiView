@@ -141,6 +141,7 @@ impl<T: Send + 'static> BackgroundJob<T> {
         let Some((ctx, work)) = self.queued.take() else {
             return;
         };
+        let repaint = ctx.clone();
         let (tx, rx) = bounded(1);
         match std::thread::Builder::new()
             .name("suisuiview-background-read".to_owned())
@@ -155,8 +156,14 @@ impl<T: Send + 'static> BackgroundJob<T> {
                 ctx.request_repaint();
             }) {
             Ok(_) => self.running = Some((self.generation, rx)),
-            Err(error) => self.error = Some(BackgroundJobError::Start(error.to_string())),
+            Err(error) => self.fail_start(&repaint, &error),
         }
+    }
+
+    fn fail_start(&mut self, ctx: &egui::Context, error: &std::io::Error) {
+        self.error = Some(BackgroundJobError::Start(error.to_string()));
+        // No thread will repaint, and an idle UI would never show the error.
+        ctx.request_repaint();
     }
 }
 

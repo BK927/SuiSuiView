@@ -357,6 +357,7 @@ impl SuiSuiViewApp {
         perf::record_adjacent_seed_prefetch_hit(true, target_long_edge);
         self.pending_bookmark_jump = None;
         self.source_task.cancel();
+        self.retry_loader.cancel();
         self.loader_generation = self.loader_generation.wrapping_add(1);
         let generation = self.loader_generation;
         self.clear_adjacent_seed_cache();

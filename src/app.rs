@@ -799,6 +799,8 @@ impl SuiSuiViewApp {
             worker.set_generation(self.strip_dim_scan_generation);
         }
         self.bump_animation_generation();
+        // A parked image-info request would keep the outgoing book open.
+        self.image_info.clear();
         self.session = self.session.successor(&self.settings, next);
     }
 

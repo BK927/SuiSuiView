@@ -302,7 +302,6 @@ impl SuiSuiViewApp {
     ) -> PendingHandleRelease {
         let deadline = Instant::now() + DELETE_RELEASE_UI_WAIT;
         let mut pending = PendingHandleRelease::default();
-        pending.push(self.cancel_strip_dim_scan(deadline));
         if let Some(worker) = self.debug_compare_worker.as_ref() {
             pending.push(worker.begin_release());
         }
@@ -314,10 +313,12 @@ impl SuiSuiViewApp {
         if let Some(thumbnails) = self.bookmark_thumbnails.as_ref() {
             pending.push(thumbnails.begin_evict_source(target));
         }
+        self.image_info.clear();
         self.drop_adjacent_seed_matching_path(target);
         if matches!(origin, OpenOrigin::ZipCbz | OpenOrigin::PluginFile) {
             self.session.source = None;
         }
+        pending.push(self.cancel_strip_dim_scan());
         // Waits on its own; the workers above release meanwhile.
         self.cancel_animation_worker_blocking();
         pending.wait_until(deadline);

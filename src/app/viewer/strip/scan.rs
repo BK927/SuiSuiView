@@ -27,7 +27,6 @@ use std::io::Cursor;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Instant;
 
 /// Header prefix read per page; enough for every supported format's dimension
 /// fields without pulling the whole image.
@@ -56,9 +55,14 @@ pub(in crate::app) struct StripDimBatch {
 }
 
 pub(in crate::app) struct StripDimScanWorker {
+    /// The only sender of requests: this handle lives on the UI thread.
     tx: Sender<StripDimScanCommand>,
+    /// The worker's request queue, so `cancel` can drop stale requests itself.
+    requests: Receiver<StripDimScanCommand>,
     rx: Receiver<StripDimBatch>,
     generation: Arc<AtomicU64>,
+    /// `None` when the thread could not start.
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 impl StripDimScanWorker {
@@ -67,8 +71,9 @@ impl StripDimScanWorker {
         let (event_tx, event_rx) = bounded::<StripDimBatch>(STRIP_DIM_EVENT_QUEUE);
         let generation = Arc::new(AtomicU64::new(0));
         let worker_generation = generation.clone();
+        let requests = request_rx.clone();
 
-        let _ = thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("suisuiview-strip-dims".to_owned())
             .spawn(move || {
                 while let Ok(command) = request_rx.recv() {
@@ -95,13 +100,28 @@ impl StripDimScanWorker {
                         |dims| deliver_batch(&event_tx, &ctx, job.generation, dims),
                     );
                 }
-            });
+            })
+            .ok();
 
         Self {
             tx: request_tx,
+            requests,
             rx: event_rx,
             generation,
+            thread,
         }
+    }
+
+    /// Holding `requests` keeps the queue open after the thread is gone, so
+    /// sends no longer fail on their own: check that someone still reads it.
+    fn worker_running(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+    }
+
+    fn drop_queued_requests(&self) {
+        while self.requests.try_recv().is_ok() {}
     }
 
     pub(in crate::app) fn set_generation(&self, generation: u64) {
@@ -114,6 +134,11 @@ impl StripDimScanWorker {
         source: SharedSource,
         page_ids: Vec<PageId>,
     ) {
+        if !self.worker_running() {
+            // Nothing would read it, and a queued job holds its book open.
+            self.drop_queued_requests();
+            return;
+        }
         // Best-effort: a full queue only holds stale jobs the worker will skip.
         let _ = self.tx.try_send(StripDimScanCommand::Scan(StripDimScanJob {
             generation,
@@ -124,20 +149,22 @@ impl StripDimScanWorker {
 
     /// Stops the current scan and asks the worker to confirm it let go of the
     /// scanned source; the confirmation arrives on the returned receiver.
-    /// Blocks at most until `deadline`, and only when the request queue is
-    /// full of stale jobs.
-    pub(in crate::app) fn cancel(
-        &self,
-        next_generation: u64,
-        deadline: Instant,
-    ) -> Option<Receiver<()>> {
+    /// Never blocks. `None` means no worker thread runs to hold a source.
+    pub(in crate::app) fn cancel(&self, next_generation: u64) -> Option<Receiver<()>> {
         self.set_generation(next_generation);
         // Drain any buffered batches so a worker blocked on `deliver_batch`
         // wakes immediately and drops its source handle.
         while self.rx.try_recv().is_ok() {}
+        // Every queued request is stale now; dropping them here also drops
+        // the sources they hold. With this handle the only sender, the queue
+        // then has room, so the confirmation request is never lost.
+        self.drop_queued_requests();
+        if !self.worker_running() {
+            return None;
+        }
         let (done_tx, done_rx) = bounded(1);
         self.tx
-            .send_deadline(StripDimScanCommand::Sync(done_tx), deadline)
+            .try_send(StripDimScanCommand::Sync(done_tx))
             .ok()
             .map(|()| done_rx)
     }
@@ -280,14 +307,11 @@ impl SuiSuiViewApp {
     /// Cancels the prescan (see `StripDimScanWorker::cancel`); the receiver
     /// confirms the worker let go of the book. The book may be scanned again:
     /// a delete that fails keeps reading it.
-    pub(in crate::app) fn cancel_strip_dim_scan(
-        &mut self,
-        deadline: Instant,
-    ) -> Option<Receiver<()>> {
+    pub(in crate::app) fn cancel_strip_dim_scan(&mut self) -> Option<Receiver<()>> {
         self.session.strip_dim_scan_started = false;
         self.strip_dim_scan_generation = self.strip_dim_scan_generation.wrapping_add(1);
         let worker = self.strip_dim_scan.as_ref()?;
-        worker.cancel(self.strip_dim_scan_generation, deadline)
+        worker.cancel(self.strip_dim_scan_generation)
     }
 
     pub(in crate::app) fn drain_strip_dim_scan_events(&mut self) {
@@ -450,5 +474,73 @@ mod tests {
         let selected = validated_scan_source(&original, Ok(None)).unwrap();
 
         assert!(Arc::ptr_eq(&selected, &original));
+    }
+
+    /// Reads of page 0 wait until the test lets them go.
+    struct GatedSource {
+        started: crossbeam_channel::Sender<()>,
+        release: crossbeam_channel::Receiver<()>,
+    }
+
+    impl BookSource for GatedSource {
+        fn title(&self) -> &str {
+            "gated"
+        }
+
+        fn source_path(&self) -> &Path {
+            Path::new("gated")
+        }
+
+        fn book_id(&self) -> &str {
+            "gated"
+        }
+
+        fn page_count(&self) -> usize {
+            2
+        }
+
+        fn page_name(&self, _index: usize) -> Option<&str> {
+            Some("page.png")
+        }
+
+        fn read_page(&self, _index: usize) -> Result<Vec<u8>, SourceError> {
+            let _ = self.started.try_send(());
+            let _ = self.release.recv();
+            Ok(Vec::new())
+        }
+
+        fn reads_page_prefix_cheaply(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn cancel_gets_its_confirmation_through_a_queue_full_of_stale_scans() {
+        use super::{StripDimScanWorker, STRIP_DIM_REQUEST_QUEUE};
+        use crate::core::source::PageId;
+        use crossbeam_channel::bounded;
+        use std::time::Duration;
+
+        let (started_tx, started_rx) = bounded(1);
+        let (release_tx, release_rx) = bounded(1);
+        let worker = StripDimScanWorker::new(egui::Context::default());
+        let busy: SharedSource = Arc::new(GatedSource {
+            started: started_tx,
+            release: release_rx,
+        });
+        worker.enqueue(0, busy, vec![PageId(0)]);
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let stale = source("stale", 2);
+        for _ in 0..STRIP_DIM_REQUEST_QUEUE {
+            worker.enqueue(0, stale.clone(), vec![PageId(0)]);
+        }
+        assert_eq!(Arc::strong_count(&stale), 1 + STRIP_DIM_REQUEST_QUEUE);
+
+        let confirmed = worker.cancel(1).expect("the confirmation request is sent");
+        assert_eq!(Arc::strong_count(&stale), 1, "stale scans let go");
+        release_tx.send(()).unwrap();
+        confirmed
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker confirms it let go");
     }
 }
