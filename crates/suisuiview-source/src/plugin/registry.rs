@@ -227,8 +227,17 @@ fn load_plugin(dir_name: &str, dir: &Path) -> Result<InstalledPlugin, ProblemRea
     if !command_path.is_file() {
         return Err(ProblemReason::MissingCommand);
     }
-    // What a launch of the command starts.
-    let launched = exe_substitute(&command_path).unwrap_or(command_path);
+    // What a launch of the command starts. Windows picks `<command>.exe`
+    // whatever it is, so one that is not a file leaves nothing to start.
+    let launched = match exe_substitute(&command_path) {
+        Some(substitute) if !substitute.is_file() => {
+            return Err(ProblemReason::Manifest(ManifestError::Invalid(
+                "\"command\" is shadowed by a same-named .exe that is not a file".into(),
+            )));
+        }
+        Some(substitute) => substitute,
+        None => command_path,
+    };
     let program = program_inside_dir(fs::canonicalize(dir), fs::canonicalize(&launched))?;
     let (settings, settings_problem) = super::settings::load(dir, &manifest.contributes.settings);
     Ok(InstalledPlugin {

@@ -149,6 +149,9 @@ pub fn save_settings_in_background(
     done: impl FnOnce(Result<(), String>) + Send + 'static,
 ) {
     let revision = begin_settings_save(&LATEST_SETTINGS_SAVE, &plugin_id);
+    // Moved into the thread: if the thread cannot start (the closure is then
+    // dropped here) or the save panics, it still answers `done`.
+    let done = SaveDone::new(done);
     let _ = std::thread::Builder::new()
         .name("suisuiview-plugin-settings".to_owned())
         .spawn(move || {
@@ -162,14 +165,38 @@ pub fn save_settings_in_background(
                 &values,
             ) else {
                 // A later save of this plugin's settings writes its own values.
-                done(Ok(()));
+                done.finish(Ok(()));
                 return;
             };
             if result.is_ok() {
                 rescan_now();
             }
-            done(result);
+            done.finish(result);
         });
+}
+
+/// Calls the settings-save callback exactly once, with a failure if the save
+/// ends without an outcome.
+pub(crate) struct SaveDone<F: FnOnce(Result<(), String>)>(Option<F>);
+
+impl<F: FnOnce(Result<(), String>)> SaveDone<F> {
+    pub(crate) fn new(done: F) -> Self {
+        Self(Some(done))
+    }
+
+    pub(crate) fn finish(mut self, result: Result<(), String>) {
+        if let Some(done) = self.0.take() {
+            done(result);
+        }
+    }
+}
+
+impl<F: FnOnce(Result<(), String>)> Drop for SaveDone<F> {
+    fn drop(&mut self) {
+        if let Some(done) = self.0.take() {
+            done(Err("the settings save stopped unexpectedly".to_owned()));
+        }
+    }
 }
 
 /// Records a new settings save of `plugin_id` as its latest and returns its
@@ -316,15 +343,22 @@ fn run_idle_reaper(
             && runtime().is_some_and(|runtime| runtime.has_running_host())
     };
     loop {
-        std::thread::sleep(poll);
-        if SHUTDOWN.load(Ordering::Acquire) {
-            break;
-        }
-        if let Some(current) = runtime() {
-            stop_idle_hosts(current.idle_hosts(idle_for), idle_for);
-        }
-        if still_running() {
-            continue;
+        // This thread holds `running` here. A panic must release it, or no
+        // reaper would start again and idle plugins would never be stopped.
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            std::thread::sleep(poll);
+            if SHUTDOWN.load(Ordering::Acquire) {
+                return None;
+            }
+            if let Some(current) = runtime() {
+                stop_idle_hosts(current.idle_hosts(idle_for), idle_for);
+            }
+            Some(still_running())
+        }));
+        match checked {
+            Ok(Some(true)) => continue,
+            Ok(Some(false)) => {}
+            Ok(None) | Err(_) => break,
         }
         running.store(false, Ordering::Release);
         // A plugin may have started between the check and the store; keep

@@ -76,15 +76,21 @@ pub fn save(
         let _ = fs::remove_file(&temporary);
         return Err(error);
     }
+    let mut set_aside = None;
     if matches!(read_file(&path), FileRead::Problem(_)) {
         let unreadable = plugin_dir.join(SETTINGS_UNREADABLE_FILE_NAME);
         if let Err(error) = fs::rename(&path, &unreadable) {
             let _ = fs::remove_file(&temporary);
             return Err(error);
         }
+        set_aside = Some(unreadable);
     }
     if let Err(error) = fs::rename(&temporary, &path) {
         let _ = fs::remove_file(&temporary);
+        // Best effort: put the user's file back rather than leave none.
+        if let Some(unreadable) = set_aside {
+            let _ = fs::rename(&unreadable, &path);
+        }
         return Err(error);
     }
     Ok(effective(&stored, specs))

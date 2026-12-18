@@ -148,6 +148,25 @@ fn the_launched_program_is_the_file_the_scan_checked() {
 
 #[cfg(windows)]
 #[test]
+fn a_same_named_exe_folder_rejects_the_plugin_instead_of_falling_back() {
+    let root = temp_test_dir("registry-exe-folder");
+    command_plugin(&root, "folder", "run.cmd", &["run.cmd"]);
+    fs::create_dir(root.join("folder").join("run.cmd.exe")).unwrap();
+    let registry = PluginRegistry::scan(&root);
+
+    // Windows would pick the folder over `run.cmd`; nothing could start.
+    assert!(registry.get("folder").is_none());
+    let problem = &registry.problems()[0];
+    assert_eq!(problem.dir_name, "folder");
+    let ProblemReason::Manifest(ManifestError::Invalid(detail)) = &problem.reason else {
+        panic!("{problem:?}");
+    };
+    assert!(detail.contains("not a file"), "{detail}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(windows)]
+#[test]
 fn a_program_that_appears_after_the_scan_does_not_launch_instead() {
     use crate::plugin::transport::Launcher;
 

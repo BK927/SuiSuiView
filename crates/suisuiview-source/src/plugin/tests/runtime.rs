@@ -515,6 +515,57 @@ fn the_idle_reaper_leaves_a_recently_used_plugin_running() {
 }
 
 #[test]
+fn a_panicking_idle_check_lets_a_later_reaper_start() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    static REAPER: AtomicBool = AtomicBool::new(false);
+    assert!(runtime::start_idle_reaper(
+        &REAPER,
+        || panic!("synthetic idle check failure"),
+        Duration::ZERO,
+        Duration::from_millis(1),
+    ));
+    assert!(super::wait_for(Duration::from_secs(5), || !REAPER.load(Ordering::Acquire)));
+}
+
+#[test]
+fn a_plugin_settings_save_always_answers_once() {
+    use std::sync::mpsc;
+
+    type Outcome = Result<(), String>;
+    fn watched() -> (
+        runtime::SaveDone<impl FnOnce(Outcome) + Send + 'static>,
+        mpsc::Receiver<Outcome>,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        let done = runtime::SaveDone::new(move |outcome| {
+            let _ = tx.send(outcome);
+        });
+        (done, rx)
+    }
+
+    let (done, outcomes) = watched();
+    done.finish(Ok(()));
+    assert_eq!(outcomes.try_iter().collect::<Vec<_>>(), [Ok(())]);
+
+    // A save thread that never starts drops its closure, and the guard in it.
+    let (done, outcomes) = watched();
+    drop(done);
+    let answered: Vec<Outcome> = outcomes.try_iter().collect();
+    assert!(matches!(answered.as_slice(), [Err(_)]), "{answered:?}");
+
+    let (done, outcomes) = watched();
+    let save = std::thread::spawn(move || {
+        let _done = done;
+        panic!("synthetic settings save failure");
+    });
+    assert!(save.join().is_err());
+    let answered: Vec<Outcome> = outcomes.try_iter().collect();
+    assert!(matches!(answered.as_slice(), [Err(_)]), "{answered:?}");
+}
+
+#[test]
 fn unclaimable_extensions_are_dropped_and_recorded_while_book_sources_load() {
     let root = temp_test_dir("runtime-ignored-extensions");
     install(
