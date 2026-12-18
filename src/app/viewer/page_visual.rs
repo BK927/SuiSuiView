@@ -31,7 +31,6 @@ impl SuiSuiViewApp {
             }
             return PageVisual::Loading { size: None };
         };
-        let use_wgsl_effects = self.can_paint_wgsl_effects();
         let sampling = self.texture_sampling_for_page_key(best_key);
         let texture_key = TextureCacheKey {
             page: best_key,
@@ -51,6 +50,8 @@ impl SuiSuiViewApp {
             .decoded_pages
             .peek(&best_key)
             .is_some_and(|page| page.is_animated);
+        let use_wgsl_effects =
+            page_size.is_some_and(|size| self.page_uses_wgsl_paint(size, max_side));
         if let Some(page_size) = page_size {
             let expected_texture_size = fitted_texture_size(
                 page_size,
@@ -261,6 +262,20 @@ impl SuiSuiViewApp {
         }
     }
 
+    /// Whether a decoded page of `image_size` is painted by the WGSL path
+    /// (`PageVisual::ReadyGpu`). A page above the device texture limit can
+    /// never be a WGSL source texture, so it takes the CPU texture path and its
+    /// adjustments run on the CPU worker, not on the UI thread at paint time.
+    /// The debug comparison keeps its own WGSL handling of such pages.
+    pub(in crate::app) fn page_uses_wgsl_paint(
+        &self,
+        image_size: [usize; 2],
+        max_side: usize,
+    ) -> bool {
+        self.can_paint_wgsl_effects()
+            && (self.debug_compare.enabled || !exceeds_texture_limit(image_size, max_side))
+    }
+
     pub(super) fn original_texture_only_visual(
         &mut self,
         index: usize,
@@ -307,6 +322,10 @@ impl SuiSuiViewApp {
             render_info: None,
         })
     }
+}
+
+fn exceeds_texture_limit(size: [usize; 2], max_side: usize) -> bool {
+    max_side > 0 && (size[0] > max_side || size[1] > max_side)
 }
 
 fn fitted_texture_size(

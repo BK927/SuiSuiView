@@ -306,6 +306,9 @@ fn cpu_adjustment_reservation_uses_texture_limit_fitted_size() {
     let fitted = fit_size_within_limit(size, 64);
     let source_bytes = size[0] * size[1] * 4;
     let fitted_bytes = fitted[0] * fitted[1] * 4;
+    // The pinned source, its full-size RGBA expansion, and the resized output
+    // beside its ColorImage copy, all alive while the page is fitted.
+    let fitting_peak = source_bytes + source_bytes + fitted_bytes * 2;
     let mut request = input(0);
     request.pixels = patterned_pixels(size[0], size[1]);
     request.size = size;
@@ -314,16 +317,23 @@ fn cpu_adjustment_reservation_uses_texture_limit_fitted_size() {
         gamma: true,
         ..Default::default()
     };
-    assert_eq!(
-        request.reservation_bytes(),
-        Some(source_bytes + fitted_bytes)
-    );
+    assert_eq!(request.reservation_bytes(), Some(fitting_peak));
 
     request.key.effects.transform.rotation_quadrants = 1;
+    assert_eq!(request.reservation_bytes(), Some(fitting_peak));
+
+    // A Luma page is pinned at one byte per pixel but still expands to RGBA.
+    let luma_bytes = size[0] * size[1];
+    request.pixels = PagePixels::Luma(vec![128; luma_bytes].into());
     assert_eq!(
         request.reservation_bytes(),
-        Some(source_bytes + fitted_bytes * 2)
+        Some(luma_bytes + source_bytes + fitted_bytes * 2)
     );
+
+    // Within the limit the page converts straight to its output.
+    request.max_texture_side = 4096;
+    request.key.effects.transform.rotation_quadrants = 0;
+    assert_eq!(request.reservation_bytes(), Some(luma_bytes + source_bytes));
 }
 
 #[test]

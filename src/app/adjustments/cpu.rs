@@ -52,9 +52,22 @@ impl Input {
             || transform.flip_horizontal
             || transform.flip_vertical;
         let buffers = if extra_buffer { 2 } else { 1 };
+        let effects_peak = rgba.checked_mul(buffers)?;
+        // Fitting an oversized page first expands it to one full-size RGBA
+        // buffer (`to_rgba_vec`, four bytes per pixel even for a Luma page),
+        // which lives beside the resized output and its `ColorImage` copy
+        // until the resize returns.
+        let fit_peak = if fitted == self.size {
+            0
+        } else {
+            self.size[0]
+                .checked_mul(self.size[1])?
+                .checked_mul(4)?
+                .checked_add(rgba.checked_mul(2)?)?
+        };
         self.pixels
             .byte_len()
-            .checked_add(rgba.checked_mul(buffers)?)
+            .checked_add(effects_peak.max(fit_peak))
     }
 }
 
@@ -393,10 +406,7 @@ impl SuiSuiViewApp {
         };
         let book = self.gpu_paint_book_key();
         let effects = self.display_effects();
-        if self.session.source.is_none()
-            || self.can_paint_wgsl_effects()
-            || effects == ViewEffects::default()
-        {
+        if self.session.source.is_none() || effects == ViewEffects::default() {
             worker.retain(book, &[]);
             return;
         }
@@ -418,16 +428,18 @@ impl SuiSuiViewApp {
                     .decoded_pages
                     .peek(&page)
                     .is_some_and(|decoded| {
-                        Input {
-                            book,
-                            key,
-                            pixels: decoded.pixels.clone(),
-                            size: decoded.image_size(),
-                            max_texture_side,
-                            downscale_filter,
-                        }
-                        .reservation_bytes()
-                        .is_some()
+                        // WGSL-painted pages adjust on the GPU and never ask.
+                        !self.page_uses_wgsl_paint(decoded.image_size(), max_texture_side)
+                            && Input {
+                                book,
+                                key,
+                                pixels: decoded.pixels.clone(),
+                                size: decoded.image_size(),
+                                max_texture_side,
+                                downscale_filter,
+                            }
+                            .reservation_bytes()
+                            .is_some()
                     })
                 {
                     keys.push(key);
@@ -494,6 +506,20 @@ impl SuiSuiViewApp {
         if uploaded {
             self.prune_texture_cache();
         }
+    }
+
+    /// Whether the worker has this exact request queued or running.
+    #[cfg(test)]
+    pub(in crate::app) fn cpu_adjustment_wanted(&self, key: TextureCacheKey) -> bool {
+        let book = self.gpu_paint_book_key();
+        self.adjustments.cpu.as_ref().is_some_and(|worker| {
+            worker.queue.lock().is_ok_and(|queue| {
+                queue
+                    .wanted
+                    .get(&(book, key.page))
+                    .is_some_and(|wanted| wanted.key == key)
+            })
+        })
     }
 }
 

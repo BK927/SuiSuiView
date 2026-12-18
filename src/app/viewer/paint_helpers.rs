@@ -114,7 +114,7 @@ impl SuiSuiViewApp {
         let image = if effects == ViewEffects::default() {
             base_image
         } else {
-            crate::core::effects::apply_effects_to_image(&base_image, effects)
+            crate::core::effects::apply_effects_to_owned_image(base_image, effects)
         };
         let texture_byte_size = image
             .size

@@ -1,8 +1,7 @@
-//! An animated page whose frames are not playing must behave like a static
-//! page: one texture upload, then texture-cache hits.
+//! How `page_visual` picks a page's texture path, without a GPU or a window.
 use crate::app::runtime::{AppRuntime, StartupReveal};
 use crate::app::viewer::PageVisual;
-use crate::app::SuiSuiViewApp;
+use crate::app::{SuiSuiViewApp, TextureCacheKey};
 use crate::core::source::{BookSource, SourceError};
 use crate::core::state::StateStore;
 use crate::core::worker::{DecodeBackend, PagePixels, PreparedPage};
@@ -72,6 +71,8 @@ fn ready_texture_id(visual: PageVisual) -> egui::TextureId {
     }
 }
 
+/// An animated page whose frames are not playing must behave like a static
+/// page: one texture upload, then texture-cache hits.
 #[test]
 fn animated_page_without_playable_frames_reuses_its_static_texture() {
     let stamp = SystemTime::now()
@@ -125,6 +126,131 @@ fn animated_page_without_playable_frames_reuses_its_static_texture() {
     }
     assert_eq!(ready_texture_id(app.page_visual(&ctx, 0, target)), first);
     assert_eq!(ready_texture_id(app.page_visual(&ctx, 0, target)), first);
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct OneStaticBook {
+    path: PathBuf,
+}
+
+impl BookSource for OneStaticBook {
+    fn title(&self) -> &str {
+        "static"
+    }
+    fn source_path(&self) -> &Path {
+        &self.path
+    }
+    fn book_id(&self) -> &str {
+        "oversized-static"
+    }
+    fn page_count(&self) -> usize {
+        1
+    }
+    fn page_name(&self, index: usize) -> Option<&str> {
+        (index == 0).then_some("page.png")
+    }
+    fn read_page(&self, _index: usize) -> Result<Vec<u8>, SourceError> {
+        unreachable!("the decoded page is inserted directly")
+    }
+}
+
+fn static_page(size: [usize; 2], target_long_edge: u32) -> Arc<PreparedPage> {
+    let byte_size = size[0] * size[1] * 4;
+    Arc::new(PreparedPage {
+        pixels: PagePixels::Rgba(Arc::new(vec![200; byte_size])),
+        original_width: size[0],
+        original_height: size[1],
+        display_width: size[0],
+        display_height: size[1],
+        byte_size,
+        target_long_edge,
+        decode_backend: DecodeBackend::ImageCrate,
+        notice: None,
+        is_animated: false,
+    })
+}
+
+/// On the default WGPU renderer a page over the texture limit cannot be a WGSL
+/// source, and its adjustments must not run on the UI thread at paint time:
+/// they go to the CPU worker, and a control drag keeps the last rendering.
+#[test]
+fn oversized_page_with_wgsl_effects_adjusts_on_the_cpu_worker() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("suisuiview-app-oversized-{stamp}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = SuiSuiViewApp::new(
+        AppRuntime::new(ctx.clone(), StartupReveal::HostManaged),
+        StateStore::open_in(&dir),
+        None,
+        None,
+        None,
+    );
+    app.gpu_effects_available = true;
+    app.gpu_target_format = Some(wgpu::TextureFormat::Bgra8Unorm);
+    assert!(app.can_paint_wgsl_effects());
+    app.session.source = Some(Arc::new(OneStaticBook {
+        path: dir.join("book.cbz"),
+    }));
+    app.session.book_id = Some("oversized-static".to_owned());
+    app.session.effects.invert_colors = true;
+    let target = app.session.target_long_edge;
+    let key = app.page_key_at(0, target).expect("page key");
+    let texture_key = |app: &SuiSuiViewApp| TextureCacheKey {
+        page: key,
+        effects: app.display_effects(),
+        sampling: app.texture_sampling_for_page_key(key),
+    };
+    let max_side = ctx.input(|input| input.max_texture_side);
+
+    // A page at the limit is a WGSL source, effects and all.
+    app.session
+        .decoded_pages
+        .put(key, static_page([4, max_side], target));
+    assert!(matches!(
+        app.page_visual(&ctx, 0, target),
+        PageVisual::ReadyGpu { .. }
+    ));
+
+    // One row more: the worker is asked, and nothing was adjusted here.
+    let size = [4, max_side + 1];
+    app.session
+        .decoded_pages
+        .put(key, static_page(size, target));
+    assert!(matches!(
+        app.page_visual(&ctx, 0, target),
+        PageVisual::Loading { .. }
+    ));
+    assert!(app.cpu_adjustment_wanted(texture_key(&app)));
+    assert_eq!(app.session.textures.len(), 0);
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let adjusted = loop {
+        app.drain_cpu_adjustments(&ctx);
+        if let PageVisual::Ready { texture, .. } = app.page_visual(&ctx, 0, target) {
+            break texture;
+        }
+        assert!(Instant::now() < deadline, "CPU adjustment did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(
+        adjusted.size(),
+        crate::core::worker::fit_size_within_limit(size, max_side)
+    );
+
+    // A slider drag: the last rendering stays while the worker takes the
+    // new value.
+    app.session.effects.tone.brightness_pct = 10;
+    assert_eq!(
+        ready_texture_id(app.page_visual(&ctx, 0, target)),
+        adjusted.id()
+    );
+    assert!(app.cpu_adjustment_wanted(texture_key(&app)));
 
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
