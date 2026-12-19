@@ -25,6 +25,15 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      # A release candidate is built by hand; a version that is already
+      # published cannot be rebuilt (Windows Installer error 1638, #2).
+      - name: Refuse to rebuild a published version
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python scripts/check_release_version.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install the release toolchain (rust-toolchain.toml)
         run: |
           rustup toolchain install
