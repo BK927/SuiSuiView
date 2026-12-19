@@ -1,4 +1,4 @@
-use super::glow_window::{create_plain_window, reveal_main_window, startup_placement};
+use super::glow_window::{create_plain_window, reveal_main_window};
 use super::SuiSuiViewApp;
 use super::{elapsed_ms, HostFailureStage, HostStartFailure, Stage, WinitHostApp};
 use crate::app::runtime::{AppRuntime, StartupReveal};
@@ -28,7 +28,7 @@ impl WinitHostApp {
         // Build the WGPU device on a worker thread while we create the window.
         self.start_prewarm()
             .map_err(|error| HostStartFailure::new(HostFailureStage::WgpuPrewarm, error))?;
-        let window = create_plain_window(
+        let (window, startup_placement) = create_plain_window(
             event_loop,
             &options.store,
             options.icon,
@@ -36,7 +36,7 @@ impl WinitHostApp {
             options.min_window_size,
         )
         .map_err(|error| HostStartFailure::new(HostFailureStage::WindowCreate, error))?;
-        self.startup_placement = startup_placement(&options.store);
+        self.startup_placement = startup_placement;
         self.wait_for_prewarm()
             .map_err(|error| HostStartFailure::new(HostFailureStage::WgpuPrewarm, error))?;
 

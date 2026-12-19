@@ -1,5 +1,6 @@
 #![allow(unsafe_code)]
 
+use crate::app::window_fit::{self, FitDesktop};
 use crate::core::state::{StateStore, WindowPlacement};
 use egui_winit::winit;
 use std::ffi::{c_void, CString};
@@ -20,13 +21,13 @@ impl GlutinWindowContext {
         icon: egui::IconData,
         default_window_size: [f32; 2],
         min_window_size: [f32; 2],
-    ) -> Result<Self, String> {
+    ) -> Result<(Self, StartupPlacement), String> {
         use glutin::context::NotCurrentGlContext as _;
         use glutin::display::GetGlDisplay as _;
         use glutin::display::GlDisplay as _;
         use glutin::prelude::GlSurface as _;
 
-        let attributes =
+        let (attributes, startup_placement) =
             startup_window_attributes(store, icon, default_window_size, min_window_size);
 
         let config_template = glutin::config::ConfigTemplateBuilder::new()
@@ -94,12 +95,15 @@ impl GlutinWindowContext {
             )
             .map_err(|error| format!("failed to set swap interval: {error}"))?;
 
-        Ok(Self {
-            window,
-            gl_context,
-            gl_display,
-            gl_surface,
-        })
+        Ok((
+            Self {
+                window,
+                gl_context,
+                gl_display,
+                gl_surface,
+            },
+            startup_placement,
+        ))
     }
 
     pub(super) fn window(&self) -> &winit::window::Window {
@@ -140,8 +144,8 @@ pub(super) fn create_gl_display(
     icon: egui::IconData,
     default_window_size: [f32; 2],
     min_window_size: [f32; 2],
-) -> Result<(GlutinWindowContext, glow::Context), String> {
-    let glutin_window = unsafe {
+) -> Result<(GlutinWindowContext, glow::Context, StartupPlacement), String> {
+    let (glutin_window, startup_placement) = unsafe {
         GlutinWindowContext::new(
             event_loop,
             store,
@@ -156,19 +160,32 @@ pub(super) fn create_gl_display(
             glutin_window.get_proc_address(&symbol)
         })
     };
-    Ok((glutin_window, gl))
+    Ok((glutin_window, gl, startup_placement))
 }
 
 /// Build the shared startup window attributes (placement/size/icon, created
-/// hidden with dark chrome) used by both the Glow and WGPU-direct paths.
+/// hidden with dark chrome) used by both the Glow and WGPU-direct paths, and
+/// the placement the first-frame reveal plants, decided together.
 fn startup_window_attributes(
     store: &StateStore,
     icon: egui::IconData,
     default_window_size: [f32; 2],
     min_window_size: [f32; 2],
-) -> winit::window::WindowAttributes {
+) -> (winit::window::WindowAttributes, StartupPlacement) {
     let placement = store.window_placement();
-    let window_size = valid_window_size(placement, min_window_size).unwrap_or(default_window_size);
+    let desktop = FitDesktop {
+        work_area_origin: crate::app::window::primary_work_area_origin(),
+        primary: window_fit::primary_monitor_work_area(),
+        monitor_for_rect: &window_fit::monitor_work_area_for_rect,
+    };
+    let plan = plan_window_startup(
+        placement,
+        startup_position(placement),
+        default_window_size,
+        min_window_size,
+        &desktop,
+    );
+    let window_size = plan.inner_logical;
     let mut attributes = winit::window::WindowAttributes::default()
         .with_resizable(true)
         .with_inner_size(winit::dpi::LogicalSize::new(
@@ -182,7 +199,7 @@ fn startup_window_attributes(
         .with_title("SuiSuiView")
         .with_window_icon(window_icon(icon))
         .with_visible(false);
-    match startup_position(placement) {
+    match plan.position {
         StartupPosition::Physical([x, y]) => {
             attributes = attributes.with_position(winit::dpi::PhysicalPosition::new(x, y));
         }
@@ -197,6 +214,10 @@ fn startup_window_attributes(
     // (avoiding a create-time DPI shuffle). The authoritative placement is planted
     // at reveal via SetWindowPlacement from the saved `normal_rect_px` (see
     // `reveal_main_window`); creation geometry is deliberately not relied upon.
+    // Without a usable saved rect (first run, or one too big for its monitor)
+    // there is no reveal-time placement: the window is born fitted to the work
+    // area and centered (`window_fit`), and the DPI guard seeds its stable
+    // logical size from this creation size, so the fit must happen here.
     //
     // NOTE: maximize is intentionally NOT applied at creation. winit's Windows
     // backend applies `with_maximized(true)` *after* CreateWindowEx via
@@ -207,26 +228,59 @@ fn startup_window_attributes(
     // `reveal_main_window`), where the first show is issued directly as
     // `SW_SHOWMAXIMIZED`: a single WS_VISIBLE off->on transition that lands
     // straight at the maximized rect.
-    attributes
+    (attributes, plan.reveal)
 }
 
-/// The saved placement carried from window creation to the first-frame reveal:
-/// the authoritative restore rect (`normal_rect_px`, verbatim workspace
-/// coordinates) plus the maximized flag. The window is created non-maximized
-/// (see `startup_window_attributes`); the reveal plants this placement.
-#[derive(Debug, Clone, Copy, Default)]
+/// The placement carried from window creation to the first-frame reveal: the
+/// authoritative restore rect (`normal_rect_px`, verbatim workspace
+/// coordinates) when it is usable, plus the show-maximized flag. The window is
+/// created non-maximized (see `startup_window_attributes`); the reveal plants
+/// this placement.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) struct StartupPlacement {
     pub(super) maximized: bool,
     pub(super) normal_rect_px: Option<[i32; 4]>,
 }
 
-/// Read the startup placement from the store at creation time, to be carried to
-/// the first-frame reveal.
-pub(super) fn startup_placement(store: &StateStore) -> StartupPlacement {
-    let placement = store.window_placement();
-    StartupPlacement {
-        maximized: placement.maximized,
-        normal_rect_px: placement.normal_rect_px,
+/// The hidden window's creation geometry and the reveal placement, decided
+/// once so the two cannot disagree.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WindowStartupPlan {
+    /// Creation client size (logical): the saved size as a hint when the
+    /// saved rect is usable, else the size fitted to the work area.
+    inner_logical: [f32; 2],
+    position: StartupPosition,
+    reveal: StartupPlacement,
+}
+
+/// Pure startup decision (see `window_fit::plan_startup_fit`): a usable saved
+/// restore rect is carried to the reveal verbatim; an unusable one (monitor
+/// gone, or larger than its monitor's work area) is dropped and the window is
+/// born fitted and centered instead, keeping the saved maximized flag; a
+/// screen too small for the minimum size shows maximized.
+fn plan_window_startup(
+    placement: &WindowPlacement,
+    position_hint: StartupPosition,
+    default_window_size: [f32; 2],
+    min_window_size: [f32; 2],
+    desktop: &FitDesktop<'_>,
+) -> WindowStartupPlan {
+    let fit = window_fit::plan_startup_fit(
+        placement,
+        position_hint != StartupPosition::OsDefault,
+        default_window_size,
+        min_window_size,
+        desktop,
+    );
+    WindowStartupPlan {
+        inner_logical: fit.inner_logical,
+        position: fit
+            .centered_position
+            .map_or(position_hint, StartupPosition::Physical),
+        reveal: StartupPlacement {
+            maximized: fit.maximized,
+            normal_rect_px: fit.restore_rect.map(|(restore, _)| restore),
+        },
     }
 }
 
@@ -235,8 +289,8 @@ pub(super) fn startup_placement(store: &StateStore) -> StartupPlacement {
 enum RevealPlan {
     /// Plant the saved restore rect + show state in one SetWindowPlacement call.
     SetPlacement,
-    /// No usable saved rect (absent, off all monitors, or no Win32 handle): fall
-    /// back to the plain first-show path.
+    /// No usable saved rect (absent or dropped at creation as unusable, off all
+    /// monitors, or no Win32 handle): fall back to the plain first-show path.
     Fallback,
 }
 
@@ -446,13 +500,14 @@ pub(super) fn create_plain_window(
     icon: egui::IconData,
     default_window_size: [f32; 2],
     min_window_size: [f32; 2],
-) -> Result<winit::window::Window, String> {
-    let attributes = startup_window_attributes(store, icon, default_window_size, min_window_size);
+) -> Result<(winit::window::Window, StartupPlacement), String> {
+    let (attributes, startup_placement) =
+        startup_window_attributes(store, icon, default_window_size, min_window_size);
     let window = event_loop
         .create_window(attributes)
         .map_err(|error| format!("failed to create window: {error}"))?;
     apply_dark_startup_chrome(&window);
-    Ok(window)
+    Ok((window, startup_placement))
 }
 
 fn window_icon(icon: egui::IconData) -> Option<winit::window::Icon> {
@@ -496,18 +551,6 @@ fn apply_dark_startup_chrome(window: &winit::window::Window) {
 
 #[cfg(not(target_os = "windows"))]
 fn apply_dark_startup_chrome(_window: &winit::window::Window) {}
-
-fn valid_window_size(
-    placement: &crate::core::state::WindowPlacement,
-    min_window_size: [f32; 2],
-) -> Option<[f32; 2]> {
-    let [width, height] = placement.inner_size?;
-    (width.is_finite()
-        && height.is_finite()
-        && width >= min_window_size[0]
-        && height >= min_window_size[1])
-        .then_some([width, height])
-}
 
 fn valid_window_position(placement: &crate::core::state::WindowPlacement) -> Option<[f32; 2]> {
     let [x, y] = placement.outer_position?;
@@ -576,9 +619,188 @@ fn position_probe_on_virtual_screen(position: [i32; 2], screen: ScreenRect) -> b
 #[cfg(test)]
 mod tests {
     use super::{
-        plan_reveal, position_probe_on_virtual_screen, select_startup_position, RevealPlan,
-        ScreenRect, StartupPosition,
+        plan_reveal, plan_window_startup, position_probe_on_virtual_screen,
+        select_startup_position, RevealPlan, ScreenRect, StartupPlacement, StartupPosition,
+        WindowStartupPlan,
     };
+    use crate::app::window_fit::{FitDesktop, MonitorWorkArea};
+    use crate::core::state::WindowPlacement;
+
+    const DEFAULT: [f32; 2] = [1280.0, 820.0];
+    const MIN: [f32; 2] = [860.0, 560.0];
+    /// Issue #4's laptop: 1920x1080 at 150 % (work area 1920x1008).
+    const LAPTOP: MonitorWorkArea = MonitorWorkArea {
+        work: [0, 0, 1920, 1008],
+        scale: 1.5,
+        frame: [22, 56],
+    };
+    const EXTERNAL_4K: MonitorWorkArea = MonitorWorkArea {
+        work: [1920, 0, 5760, 2100],
+        scale: 1.0,
+        frame: [16, 39],
+    };
+
+    fn nowhere(_: [i32; 4]) -> Option<MonitorWorkArea> {
+        None
+    }
+
+    fn laptop_desktop<'a>(
+        monitor_for_rect: &'a dyn Fn([i32; 4]) -> Option<MonitorWorkArea>,
+    ) -> FitDesktop<'a> {
+        FitDesktop {
+            work_area_origin: Some([0, 0]),
+            primary: Some(LAPTOP),
+            monitor_for_rect,
+        }
+    }
+
+    fn saved_on_external(maximized: bool) -> WindowPlacement {
+        WindowPlacement {
+            inner_size: Some([2384.0, 1361.0]),
+            outer_position: None,
+            outer_position_px: Some([2000, 100]),
+            normal_rect_px: Some([2000, 100, 4400, 1500]),
+            maximized,
+        }
+    }
+
+    #[test]
+    fn first_run_is_born_fitted_and_centered_on_the_primary() {
+        let plan = plan_window_startup(
+            &WindowPlacement::default(),
+            StartupPosition::OsDefault,
+            DEFAULT,
+            MIN,
+            &laptop_desktop(&nowhere),
+        );
+        assert_eq!(
+            plan,
+            WindowStartupPlan {
+                inner_logical: [1137.0, 567.0],
+                position: StartupPosition::Physical([96, 50]),
+                reveal: StartupPlacement {
+                    maximized: false,
+                    normal_rect_px: None,
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn oversized_saved_rect_is_dropped_and_the_window_is_born_fitted() {
+        // The placement 1.2.2 and earlier saved on the issue's laptop.
+        let laptop = |_: [i32; 4]| Some(LAPTOP);
+        let saved = WindowPlacement {
+            inner_size: Some(DEFAULT),
+            outer_position: Some([51.0, 51.0]),
+            outer_position_px: Some([76, 76]),
+            normal_rect_px: Some([76, 76, 2018, 1362]),
+            maximized: true,
+        };
+        let plan = plan_window_startup(
+            &saved,
+            StartupPosition::Physical([76, 76]),
+            DEFAULT,
+            MIN,
+            &laptop_desktop(&laptop),
+        );
+        // Created at the fitted size, which the DPI guard seeds from, not at
+        // the saved 1280x820; the oversized rect is not planted at reveal.
+        assert_eq!(plan.inner_logical, [1137.0, 567.0]);
+        assert_eq!(plan.position, StartupPosition::Physical([96, 50]));
+        assert_eq!(
+            plan.reveal,
+            StartupPlacement {
+                maximized: true,
+                normal_rect_px: None,
+            }
+        );
+    }
+
+    #[test]
+    fn saved_rect_that_fits_its_own_monitor_is_planted_verbatim() {
+        // Too big for the laptop's work area, but it is on the external monitor.
+        let on_external = |_: [i32; 4]| Some(EXTERNAL_4K);
+        let plan = plan_window_startup(
+            &saved_on_external(true),
+            StartupPosition::Physical([2000, 100]),
+            DEFAULT,
+            MIN,
+            &laptop_desktop(&on_external),
+        );
+        assert_eq!(
+            plan,
+            WindowStartupPlan {
+                inner_logical: [2384.0, 1361.0],
+                position: StartupPosition::Physical([2000, 100]),
+                reveal: StartupPlacement {
+                    maximized: true,
+                    normal_rect_px: Some([2000, 100, 4400, 1500]),
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn saved_rect_whose_monitor_is_gone_is_refitted_on_the_primary() {
+        let plan = plan_window_startup(
+            &saved_on_external(false),
+            StartupPosition::Physical([2000, 100]),
+            DEFAULT,
+            MIN,
+            &laptop_desktop(&nowhere),
+        );
+        assert_eq!(plan.inner_logical, [1137.0, 567.0]);
+        assert_eq!(plan.position, StartupPosition::Physical([96, 50]));
+        assert_eq!(plan.reveal.normal_rect_px, None);
+    }
+
+    #[test]
+    fn legacy_placement_keeps_its_position_hint_with_a_clamped_size() {
+        let legacy = WindowPlacement {
+            inner_size: Some(DEFAULT),
+            outer_position: Some([100.0, 80.0]),
+            outer_position_px: None,
+            normal_rect_px: None,
+            maximized: false,
+        };
+        let plan = plan_window_startup(
+            &legacy,
+            StartupPosition::Logical([100.0, 80.0]),
+            DEFAULT,
+            MIN,
+            &laptop_desktop(&nowhere),
+        );
+        assert_eq!(plan.inner_logical, [1137.0, 567.0]);
+        assert_eq!(plan.position, StartupPosition::Logical([100.0, 80.0]));
+        assert!(!plan.reveal.maximized);
+    }
+
+    #[test]
+    fn screen_too_small_for_the_minimum_reveals_maximized() {
+        // 1366x768 at 125 %: even 860x560 plus the frame overflows 728 px.
+        let small = MonitorWorkArea {
+            work: [0, 0, 1366, 728],
+            scale: 1.25,
+            frame: [20, 49],
+        };
+        let desktop = FitDesktop {
+            work_area_origin: Some([0, 0]),
+            primary: Some(small),
+            monitor_for_rect: &nowhere,
+        };
+        let plan = plan_window_startup(
+            &WindowPlacement::default(),
+            StartupPosition::OsDefault,
+            DEFAULT,
+            MIN,
+            &desktop,
+        );
+        assert!(plan.reveal.maximized);
+        assert_eq!(plan.reveal.normal_rect_px, None);
+        // The restore size never drops below the minimum.
+        assert_eq!(plan.inner_logical, [967.0, 560.0]);
+    }
 
     const SCREEN: ScreenRect = ScreenRect {
         left: 0,

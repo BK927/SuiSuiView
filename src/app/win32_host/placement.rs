@@ -7,7 +7,13 @@
 //! is created at that rect (shifted into screen space only to create it) so it
 //! is born on the right monitor at the right DPI, and the first frame is
 //! painted at the size it will be shown at.
+//!
+//! The restore rect is used only when it lands on a connected monitor AND
+//! fits that monitor's work area (`window_fit`, shared with the winit host).
+//! Otherwise, and on first run, the window is created fitted to the work area
+//! and centered there, or maximized when even the minimum size does not fit.
 
+use crate::app::window_fit::{self, FitDesktop, MonitorWorkArea};
 use crate::core::state::WindowPlacement;
 
 /// Physical bounding box of every monitor (the virtual screen).
@@ -24,8 +30,12 @@ pub(super) struct Desktop<'a> {
     /// The primary work-area origin: the workspace -> screen offset.
     pub(super) work_area_origin: Option<[i32; 2]>,
     pub(super) virtual_screen: Option<ScreenRect>,
-    /// Whether a screen-space rect intersects a connected monitor.
-    pub(super) rect_on_monitor: &'a dyn Fn([i32; 4]) -> bool,
+    /// The primary monitor's work area: where a window with no usable saved
+    /// restore rect is fitted and centered.
+    pub(super) primary: Option<MonitorWorkArea>,
+    /// The connected monitor a screen-space rect lands on, with its work
+    /// area (`MonitorFromRect`, `None` when it is on no monitor).
+    pub(super) monitor_for_rect: &'a dyn Fn([i32; 4]) -> Option<MonitorWorkArea>,
 }
 
 /// How the hidden window is first sized and positioned.
@@ -66,27 +76,39 @@ pub(super) fn plan_startup(
     min_inner: [f32; 2],
     desktop: &Desktop<'_>,
 ) -> StartupPlan {
-    if let Some((restore, screen)) = usable_restore_rect(placement, desktop) {
-        return StartupPlan {
-            geometry: CreateGeometry::OuterRect(screen),
-            maximized: placement.maximized,
-            restore_rect: Some(restore),
-        };
-    }
-    let inner_logical = valid_window_size(placement, min_inner).unwrap_or(default_inner);
     let on_screen = |position: [i32; 2]| {
         desktop
             .virtual_screen
             .is_some_and(|screen| position_probe_on_virtual_screen(position, screen))
     };
-    let geometry = if let Some(position) = placement.outer_position_px.filter(|p| on_screen(*p)) {
+    let physical_hint = placement.outer_position_px.filter(|p| on_screen(*p));
+    let logical_hint =
+        valid_logical_position(placement).filter(|&[x, y]| on_screen([x as i32, y as i32]));
+    let fit = window_fit::plan_startup_fit(
+        placement,
+        physical_hint.is_some() || logical_hint.is_some(),
+        default_inner,
+        min_inner,
+        &FitDesktop {
+            work_area_origin: desktop.work_area_origin,
+            primary: desktop.primary,
+            monitor_for_rect: desktop.monitor_for_rect,
+        },
+    );
+    if let Some((restore, screen)) = fit.restore_rect {
+        return StartupPlan {
+            geometry: CreateGeometry::OuterRect(screen),
+            maximized: fit.maximized,
+            restore_rect: Some(restore),
+        };
+    }
+    let inner_logical = fit.inner_logical;
+    let geometry = if let Some(position) = fit.centered_position.or(physical_hint) {
         CreateGeometry::PhysicalPosition {
             position,
             inner_logical,
         }
-    } else if let Some(position) =
-        valid_logical_position(placement).filter(|&[x, y]| on_screen([x as i32, y as i32]))
-    {
+    } else if let Some(position) = logical_hint {
         CreateGeometry::LogicalPosition {
             position,
             inner_logical,
@@ -96,30 +118,9 @@ pub(super) fn plan_startup(
     };
     StartupPlan {
         geometry,
-        maximized: placement.maximized,
+        maximized: fit.maximized,
         restore_rect: None,
     }
-}
-
-/// The saved restore rect and its screen-space twin, when it is well formed
-/// and still lands on a connected monitor (the winit host's `plan_reveal`).
-fn usable_restore_rect(
-    placement: &WindowPlacement,
-    desktop: &Desktop<'_>,
-) -> Option<([i32; 4], [i32; 4])> {
-    let rect = placement.normal_rect_px?;
-    if rect[2] <= rect[0] || rect[3] <= rect[1] {
-        return None;
-    }
-    let [ox, oy] = desktop.work_area_origin?;
-    let screen = [rect[0] + ox, rect[1] + oy, rect[2] + ox, rect[3] + oy];
-    (desktop.rect_on_monitor)(screen).then_some((rect, screen))
-}
-
-fn valid_window_size(placement: &WindowPlacement, min_inner: [f32; 2]) -> Option<[f32; 2]> {
-    let [width, height] = placement.inner_size?;
-    (width.is_finite() && height.is_finite() && width >= min_inner[0] && height >= min_inner[1])
-        .then_some([width, height])
 }
 
 fn valid_logical_position(placement: &WindowPlacement) -> Option<[f32; 2]> {
@@ -162,12 +163,53 @@ mod tests {
         width: 1152 + 2560,
         height: 1440,
     };
+    /// The primary 2560x1440 monitor at 100 % (40 px taskbar).
+    const PRIMARY: MonitorWorkArea = MonitorWorkArea {
+        work: [0, 0, 2560, 1400],
+        scale: 1.0,
+        frame: [16, 39],
+    };
+    /// Issue #4's laptop: 1920x1080 at 150 % (work area 1920x1008).
+    const LAPTOP: MonitorWorkArea = MonitorWorkArea {
+        work: [0, 0, 1920, 1008],
+        scale: 1.5,
+        frame: [22, 56],
+    };
+    const DEFAULT: [f32; 2] = [1280.0, 820.0];
+    const MIN: [f32; 2] = [860.0, 560.0];
 
-    fn desktop<'a>(on_monitor: &'a dyn Fn([i32; 4]) -> bool) -> Desktop<'a> {
+    fn anywhere(_: [i32; 4]) -> Option<MonitorWorkArea> {
+        Some(PRIMARY)
+    }
+
+    fn nowhere(_: [i32; 4]) -> Option<MonitorWorkArea> {
+        None
+    }
+
+    fn desktop<'a>(
+        monitor_for_rect: &'a dyn Fn([i32; 4]) -> Option<MonitorWorkArea>,
+    ) -> Desktop<'a> {
         Desktop {
             work_area_origin: Some([0, 0]),
             virtual_screen: Some(SCREEN),
-            rect_on_monitor: on_monitor,
+            primary: Some(PRIMARY),
+            monitor_for_rect,
+        }
+    }
+
+    fn laptop_desktop<'a>(
+        monitor_for_rect: &'a dyn Fn([i32; 4]) -> Option<MonitorWorkArea>,
+    ) -> Desktop<'a> {
+        Desktop {
+            work_area_origin: Some([0, 0]),
+            virtual_screen: Some(ScreenRect {
+                left: 0,
+                top: 0,
+                width: 1920,
+                height: 1080,
+            }),
+            primary: Some(LAPTOP),
+            monitor_for_rect,
         }
     }
 
@@ -181,15 +223,12 @@ mod tests {
         }
     }
 
+    /// The 1280x820 default centered on `PRIMARY` (outer 1296x859).
+    const CENTERED_ON_PRIMARY: [i32; 2] = [632, 270];
+
     #[test]
     fn saved_restore_rect_on_a_monitor_creates_the_window_there() {
-        let anywhere = |_: [i32; 4]| true;
-        let plan = plan_startup(
-            &placement(),
-            [1280.0, 820.0],
-            [860.0, 560.0],
-            &desktop(&anywhere),
-        );
+        let plan = plan_startup(&placement(), DEFAULT, MIN, &desktop(&anywhere));
         assert_eq!(
             plan.geometry,
             CreateGeometry::OuterRect([150, 120, 1750, 1180])
@@ -204,14 +243,13 @@ mod tests {
         let seen = std::cell::Cell::new(None);
         let probe = |rect: [i32; 4]| {
             seen.set(Some(rect));
-            true
+            Some(PRIMARY)
         };
         let desktop = Desktop {
             work_area_origin: Some([0, 48]),
-            virtual_screen: Some(SCREEN),
-            rect_on_monitor: &probe,
+            ..desktop(&probe)
         };
-        let plan = plan_startup(&placement(), [1280.0, 820.0], [860.0, 560.0], &desktop);
+        let plan = plan_startup(&placement(), DEFAULT, MIN, &desktop);
         assert_eq!(seen.get(), Some([150, 168, 1750, 1228]));
         assert_eq!(
             plan.geometry,
@@ -222,45 +260,86 @@ mod tests {
 
     #[test]
     fn maximized_launch_keeps_the_restore_rect_and_creates_maximized() {
-        let anywhere = |_: [i32; 4]| true;
         let saved = WindowPlacement {
             maximized: true,
             ..placement()
         };
-        let plan = plan_startup(&saved, [1280.0, 820.0], [860.0, 560.0], &desktop(&anywhere));
+        let plan = plan_startup(&saved, DEFAULT, MIN, &desktop(&anywhere));
         assert!(plan.maximized);
         assert_eq!(plan.restore_rect, Some([150, 120, 1750, 1180]));
     }
 
     #[test]
-    fn disconnected_monitor_falls_back_to_the_position_hint() {
-        let nowhere = |_: [i32; 4]| false;
-        let plan = plan_startup(
-            &placement(),
-            [1280.0, 820.0],
-            [860.0, 560.0],
-            &desktop(&nowhere),
-        );
+    fn disconnected_monitor_refits_the_window_on_the_primary() {
+        let plan = plan_startup(&placement(), DEFAULT, MIN, &desktop(&nowhere));
         assert_eq!(
             plan.geometry,
             CreateGeometry::PhysicalPosition {
-                position: [150, 120],
-                inner_logical: [1280.0, 820.0],
+                position: CENTERED_ON_PRIMARY,
+                inner_logical: DEFAULT,
             }
         );
         assert_eq!(plan.restore_rect, None);
     }
 
     #[test]
-    fn off_screen_hints_fall_back_to_the_os_default_at_the_saved_size() {
-        let nowhere = |_: [i32; 4]| false;
+    fn oversized_saved_rect_is_refitted_and_keeps_its_maximized_flag() {
+        // The placement 1.2.2 and earlier saved on the issue's laptop:
+        // 1942x1286 outer on a 1920x1008 work area.
+        let laptop = |_: [i32; 4]| Some(LAPTOP);
+        let saved = WindowPlacement {
+            inner_size: Some(DEFAULT),
+            outer_position: Some([51.0, 51.0]),
+            outer_position_px: Some([76, 76]),
+            normal_rect_px: Some([76, 76, 2018, 1362]),
+            maximized: true,
+        };
+        let plan = plan_startup(&saved, DEFAULT, MIN, &laptop_desktop(&laptop));
+        assert_eq!(
+            plan.geometry,
+            CreateGeometry::PhysicalPosition {
+                position: [96, 50],
+                inner_logical: [1137.0, 567.0],
+            }
+        );
+        assert!(plan.maximized);
+        assert_eq!(plan.restore_rect, None);
+    }
+
+    #[test]
+    fn saved_rect_on_a_large_secondary_monitor_is_kept() {
+        // Fits the external monitor's work area, not the laptop's.
+        let external = MonitorWorkArea {
+            work: [1920, 0, 5760, 2100],
+            ..PRIMARY
+        };
+        let on_external = |_: [i32; 4]| Some(external);
+        let saved = WindowPlacement {
+            outer_position_px: Some([2000, 100]),
+            normal_rect_px: Some([2000, 100, 4400, 1500]),
+            ..placement()
+        };
+        let plan = plan_startup(&saved, DEFAULT, MIN, &laptop_desktop(&on_external));
+        assert_eq!(
+            plan.geometry,
+            CreateGeometry::OuterRect([2000, 100, 4400, 1500])
+        );
+        assert_eq!(plan.restore_rect, Some([2000, 100, 4400, 1500]));
+    }
+
+    #[test]
+    fn unknown_work_area_falls_back_to_the_os_default_at_the_saved_size() {
         let saved = WindowPlacement {
             outer_position_px: Some([-4000, 120]),
             // Legacy drift garbage from the field: far left of the desktop.
             outer_position: Some([-2321.0, 953.0]),
             ..placement()
         };
-        let plan = plan_startup(&saved, [1280.0, 820.0], [860.0, 560.0], &desktop(&nowhere));
+        let desktop = Desktop {
+            primary: None,
+            ..desktop(&nowhere)
+        };
+        let plan = plan_startup(&saved, DEFAULT, MIN, &desktop);
         assert_eq!(
             plan.geometry,
             CreateGeometry::OsDefault {
@@ -271,13 +350,12 @@ mod tests {
 
     #[test]
     fn legacy_logical_position_is_used_when_physical_is_missing() {
-        let nowhere = |_: [i32; 4]| false;
         let saved = WindowPlacement {
             outer_position_px: None,
             normal_rect_px: None,
             ..placement()
         };
-        let plan = plan_startup(&saved, [1280.0, 820.0], [860.0, 560.0], &desktop(&nowhere));
+        let plan = plan_startup(&saved, DEFAULT, MIN, &desktop(&nowhere));
         assert_eq!(
             plan.geometry,
             CreateGeometry::LogicalPosition {
@@ -288,8 +366,25 @@ mod tests {
     }
 
     #[test]
+    fn legacy_oversized_size_is_clamped_to_the_primary_work_area() {
+        let saved = WindowPlacement {
+            outer_position_px: Some([76, 76]),
+            normal_rect_px: None,
+            ..placement()
+        };
+        let plan = plan_startup(&saved, DEFAULT, MIN, &laptop_desktop(&nowhere));
+        assert_eq!(
+            plan.geometry,
+            CreateGeometry::PhysicalPosition {
+                position: [76, 76],
+                inner_logical: [1137.0, 567.0],
+            }
+        );
+        assert_eq!(plan.restore_rect, None);
+    }
+
+    #[test]
     fn undersized_or_degenerate_saved_geometry_is_ignored() {
-        let anywhere = |_: [i32; 4]| true;
         let saved = WindowPlacement {
             inner_size: Some([200.0, 100.0]),
             normal_rect_px: Some([10, 10, 10, 500]),
@@ -297,32 +392,76 @@ mod tests {
             outer_position: None,
             maximized: false,
         };
-        let plan = plan_startup(&saved, [1280.0, 820.0], [860.0, 560.0], &desktop(&anywhere));
+        let plan = plan_startup(&saved, DEFAULT, MIN, &desktop(&anywhere));
         assert_eq!(
             plan.geometry,
-            CreateGeometry::OsDefault {
-                inner_logical: [1280.0, 820.0]
+            CreateGeometry::PhysicalPosition {
+                position: CENTERED_ON_PRIMARY,
+                inner_logical: DEFAULT,
             }
         );
         assert_eq!(plan.restore_rect, None);
     }
 
     #[test]
-    fn first_run_uses_the_default_size() {
-        let anywhere = |_: [i32; 4]| true;
+    fn first_run_keeps_the_default_size_centered_on_a_large_screen() {
         let plan = plan_startup(
             &WindowPlacement::default(),
-            [1280.0, 820.0],
-            [860.0, 560.0],
+            DEFAULT,
+            MIN,
             &desktop(&anywhere),
         );
         assert_eq!(
             plan.geometry,
-            CreateGeometry::OsDefault {
-                inner_logical: [1280.0, 820.0]
+            CreateGeometry::PhysicalPosition {
+                position: CENTERED_ON_PRIMARY,
+                inner_logical: DEFAULT,
             }
         );
         assert!(!plan.maximized);
+    }
+
+    #[test]
+    fn first_run_is_fitted_to_1080p_at_150_percent() {
+        let plan = plan_startup(
+            &WindowPlacement::default(),
+            DEFAULT,
+            MIN,
+            &laptop_desktop(&nowhere),
+        );
+        assert_eq!(
+            plan.geometry,
+            CreateGeometry::PhysicalPosition {
+                position: [96, 50],
+                inner_logical: [1137.0, 567.0],
+            }
+        );
+        assert!(!plan.maximized);
+        // Outer rect = client at 150 % plus the frame, inside the work area.
+        let [w, h] = physical_inner_size([1137.0, 567.0], 1.5);
+        let outer = [96, 50, 96 + w + 22, 50 + h + 56];
+        assert!(outer[2] <= 1920 && outer[3] <= 1008);
+    }
+
+    #[test]
+    fn first_run_on_a_screen_too_small_for_the_minimum_creates_maximized() {
+        // 1366x768 at 125 %: 560 logical + title bar overflows 728 px.
+        let small = MonitorWorkArea {
+            work: [0, 0, 1366, 728],
+            scale: 1.25,
+            frame: [20, 49],
+        };
+        let desktop = Desktop {
+            primary: Some(small),
+            ..laptop_desktop(&nowhere)
+        };
+        let plan = plan_startup(&WindowPlacement::default(), DEFAULT, MIN, &desktop);
+        assert!(plan.maximized);
+        assert_eq!(plan.restore_rect, None);
+        let CreateGeometry::PhysicalPosition { inner_logical, .. } = plan.geometry else {
+            panic!("expected a fitted geometry, got {:?}", plan.geometry);
+        };
+        assert!(inner_logical[0] >= MIN[0] && inner_logical[1] >= MIN[1]);
     }
 
     #[test]

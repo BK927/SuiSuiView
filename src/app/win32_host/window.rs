@@ -27,9 +27,9 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateSolidBrush, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromRect,
-    MonitorFromWindow, HBRUSH, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
-    MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
+    CreateSolidBrush, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromWindow, HBRUSH,
+    HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+    MONITOR_DEFAULTTOPRIMARY,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
@@ -1469,17 +1469,6 @@ fn monitor_rect(monitor: HMONITOR) -> Option<RECT> {
     let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
     (unsafe { GetMonitorInfoW(monitor, &mut info) } != 0).then_some(info.rcMonitor)
-}
-
-/// Whether a screen rect intersects a connected monitor.
-pub(super) fn rect_on_monitor(rect: [i32; 4]) -> bool {
-    let rect = RECT {
-        left: rect[0],
-        top: rect[1],
-        right: rect[2],
-        bottom: rect[3],
-    };
-    !unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) }.is_null()
 }
 
 fn client_contains(hwnd: HWND, x: i32, y: i32) -> bool {

@@ -68,6 +68,7 @@ mod viewer;
 #[cfg(target_os = "windows")]
 pub(crate) mod win32_host;
 mod window;
+mod window_fit;
 pub(crate) mod winit_host;
 mod worker_events;
 #[cfg(test)]

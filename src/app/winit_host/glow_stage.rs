@@ -1,4 +1,4 @@
-use super::glow_window::{create_gl_display, startup_placement, GlutinWindowContext};
+use super::glow_window::{create_gl_display, GlutinWindowContext};
 use super::SuiSuiViewApp;
 use super::{elapsed_ms, HostFailureStage, Stage, WinitHostApp};
 use crate::app::runtime::{AppRuntime, StartupReveal};
@@ -14,14 +14,14 @@ impl WinitHostApp {
             .options
             .take()
             .ok_or_else(|| "handoff preview options were already consumed".to_owned())?;
-        let (gl_window, gl) = create_gl_display(
+        let (gl_window, gl, startup_placement) = create_gl_display(
             event_loop,
             &options.store,
             options.icon,
             options.default_window_size,
             options.min_window_size,
         )?;
-        self.startup_placement = startup_placement(&options.store);
+        self.startup_placement = startup_placement;
         self.dpi_size_guard.seed_initial(gl_window.window());
         let gl = Arc::new(gl);
         let egui_glow = egui_glow::EguiGlow::new(

@@ -111,11 +111,11 @@ pub(crate) fn run(options: WinitHostOptions, wgpu_direct: bool) -> Result<(), Ho
         default_window_size,
         min_window_size,
     } = options;
-    let rect_on_monitor = window::rect_on_monitor;
     let desktop = placement::Desktop {
         work_area_origin: crate::app::window::primary_work_area_origin(),
         virtual_screen: virtual_screen_rect(),
-        rect_on_monitor: &rect_on_monitor,
+        primary: crate::app::window_fit::primary_monitor_work_area(),
+        monitor_for_rect: &crate::app::window_fit::monitor_work_area_for_rect,
     };
     let plan = placement::plan_startup(
         store.window_placement(),
