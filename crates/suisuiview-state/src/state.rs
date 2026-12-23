@@ -460,6 +460,12 @@ pub struct AppSettings {
     pub auto_save_reading_position: bool,
     #[serde(default = "default_true")]
     pub resume_by_file_identity: bool,
+    /// Whether another archive found at a remembered path takes over that
+    /// path's record. Off: a replaced file is a new book and the old record
+    /// stays with its contents. Folders always continue, because adding or
+    /// deleting an image is how a folder changes.
+    #[serde(default)]
+    pub continue_replaced_archive: bool,
     #[serde(default = "default_true")]
     pub remember_archive_page_name: bool,
     #[serde(default = "default_key_bindings")]
@@ -632,6 +638,7 @@ impl Default for AppSettings {
             auto_crop_margins: false,
             auto_save_reading_position: true,
             resume_by_file_identity: true,
+            continue_replaced_archive: false,
             remember_archive_page_name: true,
             key_bindings: default_key_bindings(),
             mouse_bindings: default_mouse_bindings(),

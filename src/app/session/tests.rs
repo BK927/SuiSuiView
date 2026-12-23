@@ -66,6 +66,7 @@ fn opened(source: SharedSource, current_page: usize) -> OpenedBook {
         last_nav_direction: NavigationDirection::Backward,
         target_long_edge: 2048,
         strip_anchor: None,
+        position_unknown: false,
     }
 }
 
@@ -137,6 +138,7 @@ fn read_for_a_while(session: &mut ReaderSession) {
         kind: PageTurnKind::Relative,
     });
     session.smart_page_reached_by = PageTurnKind::Relative;
+    session.position_unknown = true;
     session.queued_page_turns = Some(QueuedPageTurns {
         direction: NavigationDirection::Forward,
         remaining: 2,
@@ -176,6 +178,7 @@ fn assert_fresh(session: &ReaderSession) {
     assert!(session.probed_page_ids.is_empty());
     assert_eq!(session.upscale_probe_in_flight, 0);
     assert_eq!(session.smart_page_reached_by, PageTurnKind::Jump);
+    assert!(!session.position_unknown);
     assert_eq!(session.upscale_probe_failures, 0);
     assert!(session.book_upscale_decision.is_none());
     assert!(session.transition.is_none());

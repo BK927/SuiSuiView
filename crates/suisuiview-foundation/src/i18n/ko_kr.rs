@@ -1,6 +1,7 @@
 pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("status.open_failed", "파일을 열지 못했습니다: {path} ({error})"),
     ("status.history_changing", "읽기 기록이 계속 변경되고 있습니다."),
+    ("status.history_unavailable", "읽기 기록을 읽지 못해 처음부터 열었습니다. 저장된 기록을 덮어쓰지 않도록, 이 책을 닫을 때까지 읽는 위치를 저장하지 않습니다. ({error})"),
     ("status.delete_cancelled", "삭제를 취소했습니다."),
     ("status.delete_opening", "다른 책을 여는 중이어서 삭제를 취소했습니다."),
     ("status.delete_no_file", "삭제할 현재 파일이 없습니다."),
@@ -536,6 +537,8 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("settings.bookmarks.auto_save.help", "페이지 이동 시 현재 책의 마지막 위치를 이어보기 기록으로 저장합니다."),
     ("settings.bookmarks.file_identity", "경로가 바뀌어도 같은 파일이면 이어보기"),
     ("settings.bookmarks.file_identity.help", "파일/압축파일/폴더의 식별값이 같으면 위치가 달라져도 마지막으로 보던 페이지를 복원합니다."),
+    ("settings.bookmarks.replaced_archive", "같은 경로의 압축파일이 바뀌어도 이어보기"),
+    ("settings.bookmarks.replaced_archive.help", "내용이 다른 압축파일을 같은 이름과 위치에 두면, 이전 파일의 읽던 위치와 책갈피를 새 파일이 이어받습니다. 끄면 새 책으로 다루고 이전 기록은 그대로 둡니다. 폴더는 이미지를 더하거나 지워도 항상 이어집니다."),
     ("settings.bookmarks.archive_page_name", "압축된 이미지 파일의 내부 경로 기억"),
     ("settings.bookmarks.archive_page_name.help", "압축파일 안의 파일 이름을 우선 저장해서 목록 순서가 조금 바뀌어도 같은 이미지로 복원합니다."),
     ("settings.bookmarks.clear_archive", "기억한 압축파일 내부 경로 지우기"),

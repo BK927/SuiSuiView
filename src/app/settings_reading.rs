@@ -256,6 +256,12 @@ impl SuiSuiViewApp {
                 );
                 *changed |= checkbox_with_help(
                     ui,
+                    &mut draft.continue_replaced_archive,
+                    &i18n.text("settings.bookmarks.replaced_archive"),
+                    &i18n.text("settings.bookmarks.replaced_archive.help"),
+                );
+                *changed |= checkbox_with_help(
+                    ui,
                     &mut draft.remember_archive_page_name,
                     &i18n.text("settings.bookmarks.archive_page_name"),
                     &i18n.text("settings.bookmarks.archive_page_name.help"),

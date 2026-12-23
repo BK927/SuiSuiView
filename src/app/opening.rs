@@ -71,13 +71,12 @@ pub(in crate::app) struct LoaderEvent {
 
 pub(in crate::app) enum LoaderFailure {
     Source(String),
-    State(String),
 }
 
 impl LoaderFailure {
     fn message(&self) -> &str {
         match self {
-            Self::Source(message) | Self::State(message) => message,
+            Self::Source(message) => message,
         }
     }
 }
@@ -224,15 +223,14 @@ pub(crate) fn start_startup_open_loader(path: PathBuf, store: &StateStore) -> Op
             let source_result = open_source_from_path(&load_path);
             perf::record_open_source(started, origin.perf_label(), source_result.is_ok());
             let result = match source_result {
-                Ok((source, forced_page)) => prepare_source_open(
+                Ok((source, forced_page)) => Ok(prepare_source_open(
                     &store,
                     source,
                     forced_page,
                     origin,
                     &load_path,
                     resume_by_file_identity,
-                )
-                .map_err(|error| LoaderFailure::State(error.to_string())),
+                )),
                 Err(error) => Err(LoaderFailure::Source(error.to_string())),
             };
             let seeded_page = result.as_ref().ok().and_then(|prepared| {
@@ -637,6 +635,7 @@ impl SuiSuiViewApp {
         // Everything the previous book cached, prompted or had pending goes
         // with its session; the new one starts from what was resolved above.
         self.replace_session(Some(OpenedBook {
+            position_unknown: prepared_book_state.record_unavailable,
             source: source.clone(),
             origin,
             opened_path,

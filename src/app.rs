@@ -571,7 +571,7 @@ impl SuiSuiViewApp {
     }
 
     fn persist_reading_position(&mut self) {
-        if !self.settings.auto_save_reading_position {
+        if !self.settings.auto_save_reading_position || self.session.position_unknown {
             return;
         }
         // A failure is already shown and scheduled for retry.
@@ -622,7 +622,7 @@ impl SuiSuiViewApp {
             return;
         };
         self.session.strip_position_dirty = false;
-        if !self.settings.auto_save_reading_position {
+        if !self.settings.auto_save_reading_position || self.session.position_unknown {
             return;
         }
         let path = self.current_bookmark_path(source.as_ref()).to_path_buf();
@@ -2513,6 +2513,7 @@ mod tests {
                 adoption: crate::core::state::BookRecordAdoption::NotNeeded,
                 reading_position: None,
                 has_page_bookmarks: false,
+                record_unavailable: false,
             },
             super::OpenOrigin::ZipCbz,
             next_path,

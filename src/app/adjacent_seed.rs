@@ -380,15 +380,14 @@ impl SuiSuiViewApp {
             path,
             failure_action,
             move || {
-                let result = prepare_source_open(
+                let result: Result<_, LoaderFailure> = Ok(prepare_source_open(
                     &store,
                     source,
                     forced_page,
                     origin,
                     &event_path,
                     resume_by_file_identity,
-                )
-                .map_err(|error| LoaderFailure::State(error.to_string()));
+                ));
                 let (seeded_page, seeded_followup_page) = match result.as_ref() {
                     Ok(prepared) => {
                         let (resolved_decode, seed_target_view) = seed_plan.resolve(

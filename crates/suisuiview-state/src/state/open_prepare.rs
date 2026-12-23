@@ -35,6 +35,22 @@ pub struct PreparedBookState {
     /// carries at least one manual page bookmark, so open-time rebase/remap
     /// can skip a write transaction entirely for unbookmarked books.
     pub has_page_bookmarks: bool,
+    /// The stored record could not be read, so nothing is known about where
+    /// the reader was. The book still opens, but its automatic position must
+    /// not be saved: it would replace the real one with this session's start.
+    pub record_unavailable: bool,
+}
+
+impl PreparedBookState {
+    /// Opening a book must not depend on the saved data being readable.
+    pub fn unavailable() -> Self {
+        Self {
+            adoption: BookRecordAdoption::NotNeeded,
+            reading_position: None,
+            has_page_bookmarks: false,
+            record_unavailable: true,
+        }
+    }
 }
 
 /// Best-effort read-only discovery produced away from the UI thread. The
@@ -45,6 +61,11 @@ pub enum BookRecordAdoptionHint {
     DestinationExact { revision: u64 },
     NotFound { revision: u64 },
     Ambiguous { revision: u64 },
+    /// A candidate exists, but this open does not take its record over
+    /// (`AppSettings::continue_replaced_archive`).
+    Declined {
+        revision: u64,
+    },
 }
 
 impl BookRecordAdoptionHint {
@@ -53,7 +74,16 @@ impl BookRecordAdoptionHint {
             Self::Candidate { revision, .. }
             | Self::DestinationExact { revision, .. }
             | Self::NotFound { revision }
-            | Self::Ambiguous { revision } => *revision,
+            | Self::Ambiguous { revision }
+            | Self::Declined { revision } => *revision,
+        }
+    }
+
+    /// The same discovery without taking another book's record over.
+    pub fn declined(self) -> Self {
+        match self {
+            Self::Candidate { revision, .. } => Self::Declined { revision },
+            other => other,
         }
     }
 }
@@ -202,8 +232,10 @@ impl StateStore {
                 BookRecordAdoptionHint::DestinationExact { .. } => true,
                 BookRecordAdoptionHint::NotFound { .. } => pending_candidates.is_empty(),
                 // An already-ambiguous hint cannot become unsafe through another
-                // pending candidate because it never triggers a re-key.
-                BookRecordAdoptionHint::Ambiguous { .. } => true,
+                // pending candidate because it never triggers a re-key. Neither
+                // does a declined one.
+                BookRecordAdoptionHint::Ambiguous { .. }
+                | BookRecordAdoptionHint::Declined { .. } => true,
             };
             if !pending_hint_matches {
                 return Ok(None);
@@ -229,7 +261,8 @@ impl StateStore {
                 BookRecordAdoptionHint::NotFound { .. } => destination
                     .as_ref()
                     .is_none_or(|record| !record_references_exact_path(record, &wanted)),
-                BookRecordAdoptionHint::Ambiguous { .. } => true,
+                BookRecordAdoptionHint::Ambiguous { .. }
+                | BookRecordAdoptionHint::Declined { .. } => true,
             };
             if !hint_still_matches {
                 return Ok(None);
@@ -246,7 +279,8 @@ impl StateStore {
                     (adoption, retired)
                 }
                 BookRecordAdoptionHint::DestinationExact { .. }
-                | BookRecordAdoptionHint::NotFound { .. } => (BookRecordAdoption::NotNeeded, None),
+                | BookRecordAdoptionHint::NotFound { .. }
+                | BookRecordAdoptionHint::Declined { .. } => (BookRecordAdoption::NotNeeded, None),
                 BookRecordAdoptionHint::Ambiguous { .. } => (BookRecordAdoption::Ambiguous, None),
             };
             // A redirect makes late writers for a retired identity drop their
@@ -317,6 +351,7 @@ impl StateStore {
             adoption,
             reading_position,
             has_page_bookmarks,
+            record_unavailable: false,
         })
     }
 }

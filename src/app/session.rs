@@ -134,6 +134,9 @@ pub(in crate::app) struct ReaderSession {
     // Page turns inside the book.
     pub(in crate::app) transition: Option<Transition>,
     pub(in crate::app) pending_page_turn: Option<PendingPageTurn>,
+    /// The book's record could not be read when it opened, so the automatic
+    /// position is not saved over whatever is stored.
+    pub(in crate::app) position_unknown: bool,
     /// How the current page was reached in Smart two-page mode. `Jump` for a
     /// freshly opened book: it opens at a remembered page, not at a spread.
     pub(in crate::app) smart_page_reached_by: PageTurnKind,
@@ -200,6 +203,7 @@ impl ReaderSession {
             book_upscale_decision: None,
             transition: None,
             pending_page_turn: None,
+            position_unknown: false,
             smart_page_reached_by: PageTurnKind::Jump,
             queued_page_turns: None,
             page_turn_paint_hold: false,
@@ -236,6 +240,7 @@ impl ReaderSession {
             smart_spread_phase: book.smart_spread_phase,
             last_nav_direction: book.last_nav_direction,
             strip_anchor: book.strip_anchor,
+            position_unknown: book.position_unknown,
             // In strip mode the worker's visible-page hint is this window's
             // length (`visible_page_count`). The new book's first strip frame
             // lays out its own window; until then the outgoing one stands in,
@@ -259,6 +264,8 @@ pub(in crate::app) struct OpenedBook {
     /// The seeded first page's target, or the preview target without a seed.
     pub(in crate::app) target_long_edge: u32,
     pub(in crate::app) strip_anchor: Option<StripAnchor>,
+    /// See `ReaderSession::position_unknown`.
+    pub(in crate::app) position_unknown: bool,
 }
 
 #[cfg(test)]

@@ -185,3 +185,130 @@ fn retry_loader_ignores_stale_failure() {
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+struct IdentifiedBook {
+    path: PathBuf,
+    id: &'static str,
+}
+
+impl BookSource for IdentifiedBook {
+    fn title(&self) -> &str {
+        self.id
+    }
+
+    fn source_path(&self) -> &Path {
+        &self.path
+    }
+
+    fn book_id(&self) -> &str {
+        self.id
+    }
+
+    fn page_count(&self) -> usize {
+        10
+    }
+
+    fn page_name(&self, _index: usize) -> Option<&str> {
+        Some("page.png")
+    }
+
+    fn read_page(&self, _index: usize) -> Result<Vec<u8>, SourceError> {
+        Ok(Vec::new())
+    }
+}
+
+fn save_position(app: &mut SuiSuiViewApp, book_id: &str, path: &Path, page: usize) {
+    use crate::core::state::{BookRecordInput, FitMode, ReadingDirection};
+    app.store
+        .upsert_book_record(BookRecordInput {
+            book_id,
+            title: "Book",
+            last_page: page,
+            last_page_name: None,
+            total_pages: 10,
+            path,
+            reading_direction: ReadingDirection::LeftToRight,
+            fit_mode: FitMode::FitPage,
+            manual_zoom: None,
+            view_mode: None,
+            strip_offset_frac: None,
+            smart_spread_phase: 0,
+        })
+        .unwrap();
+}
+
+fn open_identified(app: &mut SuiSuiViewApp, id: &'static str, path: &Path, origin: OpenOrigin) {
+    let source: SharedSource = Arc::new(IdentifiedBook {
+        path: path.to_path_buf(),
+        id,
+    });
+    let prepared = super::prepare_source_open(&app.store, source, None, origin, path, true);
+    app.finish_prepared_source_open(
+        prepared,
+        PreparedSourceContext {
+            origin,
+            ..retry_context(path.to_path_buf())
+        },
+    );
+}
+
+#[test]
+fn a_replaced_archive_is_a_new_book_unless_the_reader_wants_it_continued() {
+    for (origin, continue_replaced, expected) in [
+        (OpenOrigin::ZipCbz, false, 0),
+        (OpenOrigin::ZipCbz, true, 7),
+        // A folder changes its identity whenever an image is added or deleted.
+        (OpenOrigin::Folder, false, 7),
+    ] {
+        let (mut app, dir) = test_app();
+        let mut settings = app.store.settings().clone();
+        settings.continue_replaced_archive = continue_replaced;
+        app.store.update_settings(settings).unwrap();
+        let path = dir.join("1.zip");
+        save_position(&mut app, "book:old", &path, 7);
+
+        open_identified(&mut app, "book:new", &path, origin);
+        assert_eq!(app.session.current_page, expected, "{continue_replaced}");
+        // Either way the old contents keep or hand over their record whole.
+        assert_eq!(
+            app.store.book_record("book:old").map(|book| book.last_page),
+            (expected == 0).then_some(7)
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_book_opens_without_its_history_and_does_not_overwrite_it() {
+    let (mut app, dir) = test_app();
+    let path = dir.join("book.cbz");
+    save_position(&mut app, "book:kept", &path, 7);
+    let source: SharedSource = Arc::new(IdentifiedBook {
+        path: path.clone(),
+        id: "book:kept",
+    });
+    app.finish_prepared_source_open(
+        super::PreparedSourceOpen {
+            source,
+            forced_page: None,
+            adoption_hint: Err("the database is damaged".to_owned()),
+            speculative_reading_position: None,
+        },
+        PreparedSourceContext {
+            origin: OpenOrigin::ZipCbz,
+            // The retries are over.
+            discovery_attempt: super::MAX_BOOK_DISCOVERY_ATTEMPTS,
+            ..retry_context(path.clone())
+        },
+    );
+    assert_eq!(app.session.book_id.as_deref(), Some("book:kept"));
+    assert_eq!(app.session.current_page, 0);
+
+    app.session.current_page = 2;
+    app.persist_reading_position();
+    app.flush_deferred_state_save();
+    assert_eq!(app.store.book_record("book:kept").unwrap().last_page, 7);
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}

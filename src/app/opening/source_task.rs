@@ -146,8 +146,7 @@ impl SuiSuiViewApp {
                     if cancellation.cancelled() { return Ok(None); }
                     perf::record_open_source(started, origin.perf_label(), source_result.is_ok());
                     let result = match source_result {
-                        Ok((source, forced_page)) => prepare_source_open(&store, source, forced_page, origin, &path, settings.resume_by_file_identity)
-                            .map_err(|error| LoaderFailure::State(error.to_string())),
+                        Ok((source, forced_page)) => Ok(prepare_source_open(&store, source, forced_page, origin, &path, settings.resume_by_file_identity)),
                         Err(error) => Err(LoaderFailure::Source(error.to_string())),
                     };
                     if sibling_direction.is_some() && attempt < SIBLING_OPEN_RETRY_LIMIT {

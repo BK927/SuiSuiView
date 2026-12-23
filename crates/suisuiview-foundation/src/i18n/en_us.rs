@@ -1,6 +1,7 @@
 pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("status.open_failed", "Could not open {path}: {error}"),
     ("status.history_changing", "Book history kept changing."),
+    ("status.history_unavailable", "Opened from the start because the reading history could not be read. To avoid overwriting it, your position in this book is not saved until you close it. ({error})"),
     ("status.delete_cancelled", "Delete cancelled."),
     ("status.delete_opening", "Another book is still opening, so deletion was cancelled."),
     ("status.delete_no_file", "No current file to delete."),
@@ -536,6 +537,8 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("settings.bookmarks.auto_save.help", "Save the current book's last position as you turn pages."),
     ("settings.bookmarks.file_identity", "Resume same file after path changes"),
     ("settings.bookmarks.file_identity.help", "Restore the last page when a file, archive, or folder has the same identity even if its path changed."),
+    ("settings.bookmarks.replaced_archive", "Continue when an archive is replaced at the same path"),
+    ("settings.bookmarks.replaced_archive.help", "When a different archive appears under the same name and location, it takes over the previous file's position and bookmarks. Off: it is a new book and the old record is kept as it is. Folders always continue when you add or delete images."),
     ("settings.bookmarks.archive_page_name", "Remember internal path of archived images"),
     ("settings.bookmarks.archive_page_name.help", "Prefer the internal filename so resume can find the same image after small ordering changes."),
     ("settings.bookmarks.clear_archive", "Forget remembered archive-internal paths"),

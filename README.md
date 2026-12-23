@@ -340,7 +340,8 @@ position and page bookmarks are saved in one database file, `suisuiview.db`.
 - View: viewer chrome (status bar, file name overlay, page arrows, window
   border, pixel grid at high zoom), which top-bar groups are shown and whether
   the top bar stays pinned, and the top-bar scaler quick picks.
-- Reading: automatic resume, resume by file identity, remembering ZIP page names
+- Reading: automatic resume, resume by file identity, whether a different
+  archive at the same path continues from the old one, remembering ZIP page names
   (with a button to clear them) and zoom per book; the transition effect,
   first/last-page behavior for images and archives (Ask prompts auto-dismiss
   unless hovered), wheel mode and large-image anchor; the slideshow time per
@@ -563,7 +564,11 @@ Two things are remembered per book:
 
 For ZIP, CBZ, 7Z, CB7, RAR and CBR files, the per-book key is based on archive contents, not the
 archive path, so moving or renaming the same archive keeps your place and its
-bookmarks.
+bookmarks. A different archive that takes over a name and location is a new
+book, and the old record stays with the old contents; turn on "Continue when an
+archive is replaced at the same path" (Settings > Reading) to carry the position
+and bookmarks over instead. Folders always continue when images are added or
+deleted.
 
 If a bookmarked page's file, or the whole book, is deleted, the bookmark is
 kept as it was. Opening it says which file no longer exists instead of going
