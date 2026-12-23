@@ -316,6 +316,34 @@ public static class SsvMsiUiPreview {
     }
     return @($dialogs | ForEach-Object { $_.name })
 }
+function Test-TypeRegistered([string]$Extension) {
+    # On means the app's own two records exist. The OpenWithProgids value alone
+    # does not count: setup writes it for every known type.
+    $types = "$associationRoot\Capabilities\FileAssociations"
+    $listed = (Test-Path -LiteralPath $types) -and (Get-Item -LiteralPath $types).GetValueNames().Contains($Extension)
+    $class = Test-Path -LiteralPath "HKCU:\Software\Classes\SuiSuiView.Installed$Extension\shell\open\command"
+    if ($listed -ne $class) { throw "Half a registration for $Extension (listed: $listed, class: $class)" }
+    return $listed
+}
+function Get-OwnedOpenWithValues {
+    # Only the extensions the package knows; never enumerate the whole hive.
+    foreach ($extension in $associations.known_extensions) {
+        $key = "HKCU:\Software\Classes\$extension\OpenWithProgids"
+        if ((Test-Path -LiteralPath $key) -and (Get-Item -LiteralPath $key).GetValueNames().Contains("SuiSuiView.Installed$extension")) { $extension }
+    }
+}
+function Assert-NothingLeft([string]$Step) {
+    $left = @(Get-OwnedOpenWithValues)
+    if ($left.Count) { throw "$Step left Open with values: $($left -join ' ')" }
+    foreach ($extension in $associations.known_extensions) {
+        if (Test-Path -LiteralPath "HKCU:\Software\Classes\SuiSuiView.Installed$extension") { throw "$Step left the class for $extension" }
+    }
+    if ((Test-Path -LiteralPath $installerRoot) -or (Test-Path -LiteralPath $associationRoot)) { throw "$Step left owned registration keys" }
+    if (Test-Path -LiteralPath $installDir) {
+        $rest = @(Get-ChildItem -LiteralPath $installDir -Recurse -Force | Select-Object -First 3 -ExpandProperty FullName)
+        throw "$Step left the installation folder: $($rest -join '; ')"
+    }
+}
 function Assert-Payload {
     if (Test-Path -LiteralPath (Join-Path $installDir 'msi-test-marker.txt')) { throw 'An upgrade/rollback left the test fixture marker' }
     $extract = Join-Path $Artifacts 'zip-payload'
@@ -353,18 +381,28 @@ try {
     $result.verified_dialogs = $verifiedDialogs
 
     $versions = Get-Content -LiteralPath (Join-Path $fixtures 'versions.json') -Raw | ConvertFrom-Json
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
+    try {
+        $entry = @($archive.Entries | Where-Object { $_.Name -eq 'file-associations.json' })[0]
+        $reader = [IO.StreamReader]::new($entry.Open())
+        try { $associations = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+    } finally { $archive.Dispose() }
     Invoke-Msi 'install-older' @('/i', "`"$(Join-Path $fixtures 'older.msi')`"")
     Assert-Installed $versions.older
     if ((Get-Content -LiteralPath (Join-Path $installDir 'msi-test-marker.txt') -Raw) -notmatch 'older') { throw 'Older fixture marker missing' }
     $zipOpenWith = 'HKCU:\Software\Classes\.zip\OpenWithProgids'
-    if ((Test-Path -LiteralPath $zipOpenWith) -and (Get-Item -LiteralPath $zipOpenWith).GetValueNames().Contains('SuiSuiView.Installed.zip')) { throw 'ZIP candidate must remain opt-in' }
-    # Simulate a full optional ZIP registration before upgrading the old app.
-    New-Item -Path $zipOpenWith -Force | Out-Null
-    New-ItemProperty -LiteralPath $zipOpenWith -Name 'SuiSuiView.Installed.zip' -Value '' | Out-Null
+    foreach ($extension in $associations.known_extensions) {
+        if ((Test-TypeRegistered $extension) -ne ($associations.default_extensions -contains $extension)) { throw "Wrong first-install registration for $extension" }
+    }
+    # Simulate the app turning ZIP on, and BMP off, before the upgrade.
+    if (-not (Test-Path -LiteralPath $zipOpenWith)) { throw 'Setup must own the Open with value of every known type' }
     $zipClass = 'HKCU:\Software\Classes\SuiSuiView.Installed.zip'
     New-Item -Path "$zipClass\shell\open\command" -Force | Out-Null
     Set-Item -LiteralPath "$zipClass\shell\open\command" -Value "`"$(Join-Path $installDir 'suisuiview.exe')`" `"%1`""
     New-ItemProperty -LiteralPath "$associationRoot\Capabilities\FileAssociations" -Name '.zip' -Value 'SuiSuiView.Installed.zip' | Out-Null
+    Remove-ItemProperty -LiteralPath "$associationRoot\Capabilities\FileAssociations" -Name '.bmp'
+    Remove-Item -LiteralPath 'HKCU:\Software\Classes\SuiSuiView.Installed.bmp' -Recurse
     Invoke-Msi 'upgrade' @('/i', "`"$candidate`"")
     Assert-Installed $versions.current
     Assert-Unregistered $versions.product_codes.older
@@ -373,6 +411,11 @@ try {
     if ($command -ne "`"$(Join-Path $installDir 'suisuiview.exe')`" `"%1`"") { throw 'File association command is not quoted correctly' }
     if (-not (Get-Item -LiteralPath $openWith).GetValueNames().Contains('SuiSuiView.Installed.png')) { throw 'OpenWith registration missing' }
     if (-not (Test-Path -LiteralPath "$zipClass\shell\open\command") -or -not (Get-Item -LiteralPath $zipOpenWith).GetValueNames().Contains('SuiSuiView.Installed.zip')) { throw 'Upgrade lost the selected ZIP association' }
+    if (-not (Test-TypeRegistered '.zip')) { throw 'Upgrade lost the selected ZIP type' }
+    if (Test-TypeRegistered '.bmp') { throw 'Upgrade turned a type back on that the user had turned off' }
+    $listing = Get-ItemProperty -LiteralPath ('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{' + $manifest.product_code.Trim('{}') + '}')
+    if ($listing.InstallLocation.TrimEnd('\') -ne $installDir) { throw 'Installed apps entry lacks the install location' }
+    if (-not $listing.HelpLink -or -not $listing.URLUpdateInfo) { throw 'Installed apps entry lacks the support or update link' }
     $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\SuiSuiView\SuiSuiView.lnk'
     if (-not (Test-Path -LiteralPath $shortcut)) { throw 'Start menu shortcut missing' }
 
@@ -413,7 +456,7 @@ try {
     Assert-Unregistered $manifest.product_code
     if (Test-Path -LiteralPath (Join-Path $installDir 'suisuiview.exe')) { throw 'Uninstall left the executable' }
     if (Test-Path -LiteralPath $zipClass) { throw 'Uninstall left the optional ZIP class' }
-    if ((Test-Path -LiteralPath $installerRoot) -or (Test-Path -LiteralPath $associationRoot)) { throw 'Uninstall left owned registration keys' }
+    Assert-NothingLeft 'Uninstall'
     if ((Get-Item -LiteralPath $openWith).GetValueNames().Contains('SuiSuiView.Installed.png')) { throw 'Uninstall left its OpenWith value' }
     if ((Test-Path -LiteralPath $zipOpenWith) -and (Get-Item -LiteralPath $zipOpenWith).GetValueNames().Contains('SuiSuiView.Installed.zip')) { throw 'Uninstall left optional ZIP registration' }
     if (-not (Test-Path -LiteralPath $portableKey) -or -not (Test-Path -LiteralPath $settings)) { throw 'Uninstall removed unrelated user data' }
@@ -429,10 +472,14 @@ try {
         Invoke-Msi 'fresh-candidate-install' @('/i', "`"$candidate`"")
         Assert-Installed $versions.current
         Assert-Payload
-        if ((Test-Path -LiteralPath $zipOpenWith) -and (Get-Item -LiteralPath $zipOpenWith).GetValueNames().Contains('SuiSuiView.Installed.zip')) { throw 'Fresh install opted into ZIP' }
+        if (Test-TypeRegistered '.zip') { throw 'Fresh install opted into ZIP' }
+        if (-not (Test-TypeRegistered '.bmp')) { throw 'Fresh install after an uninstall must start from the defaults' }
+        # "Unregister all" in the app, then an uninstall that has nothing to unregister.
+        Remove-Item -LiteralPath $associationRoot -Recurse
         Invoke-Msi 'fresh-candidate-uninstall' @('/x', "`"$candidate`"")
         Assert-Unregistered $manifest.product_code
         if (Test-Path -LiteralPath (Join-Path $installDir 'suisuiview.exe')) { throw 'Fresh candidate uninstall left the executable' }
+        Assert-NothingLeft 'Fresh candidate uninstall'
     }
     $result.passed = $true
 } catch {

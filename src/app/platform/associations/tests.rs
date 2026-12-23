@@ -112,6 +112,33 @@ fn installed_and_multiple_portable_copies_preserve_each_other_and_user_choice() 
 }
 
 #[test]
+fn turning_a_type_off_leaves_the_value_that_setup_owns() {
+    let known = ["png", "zip"];
+    for (installed, kept) in [(true, true), (false, false)] {
+        let context =
+            Context::for_executable(Path::new("C:\\Viewer\\suisuiview.exe"), installed).unwrap();
+        let prog_id = format!("{}.png", context.id);
+        let mut registry = MemoryRegistry::default();
+        apply(&mut registry, &plan(&context, &["png"], &known).unwrap()).unwrap();
+        apply(&mut registry, &plan(&context, &["zip"], &known).unwrap()).unwrap();
+
+        // Without its ProgID, Windows ignores the value that stays.
+        assert!(!registry
+            .values
+            .keys()
+            .any(|(key, _)| key.starts_with(&format!("Software\\Classes\\{prog_id}"))));
+        let open_with = registry
+            .read("Software\\Classes\\.png\\OpenWithProgids", &prog_id)
+            .unwrap();
+        assert_eq!(open_with.is_some(), kept, "installed: {installed}");
+        assert_eq!(
+            registered_extensions_in(&registry, &context, &known).unwrap(),
+            vec![".zip".to_owned()]
+        );
+    }
+}
+
+#[test]
 fn windows_registry_round_trip_uses_only_a_unique_test_root() {
     use windows_sys::Win32::System::Registry::{RegDeleteKeyW, RegDeleteTreeW, HKEY_CURRENT_USER};
     let stamp = std::time::SystemTime::now()

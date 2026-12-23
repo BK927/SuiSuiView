@@ -15,6 +15,8 @@ const REGISTERED_APPS: &str = "Software\\RegisteredApplications";
 struct Context {
     id: String,
     executable: String,
+    /// The MSI edition, whose `OpenWithProgids` values belong to setup.
+    installed: bool,
 }
 
 impl Context {
@@ -43,7 +45,11 @@ impl Context {
             let hash = blake3::hash(executable.to_lowercase().as_bytes()).to_hex();
             format!("SuiSuiView.Portable.{}", &hash[..16])
         };
-        Ok(Self { id, executable })
+        Ok(Self {
+            id,
+            executable,
+            installed,
+        })
     }
 
     fn capabilities(&self) -> String {
@@ -119,12 +125,17 @@ fn plan(context: &Context, selected: &[&str], known: &[&str]) -> Result<Vec<Chan
             prog_id.clone(),
             enabled,
         );
-        add(
-            format!("Software\\Classes\\{extension}\\OpenWithProgids"),
-            &prog_id,
-            String::new(),
-            enabled,
-        );
+        // Setup writes this value for every known type and removes it on
+        // uninstall, so the installed copy never deletes it. Windows lists a
+        // type only while its ProgID exists; deleting that turns it off.
+        if enabled || !context.installed {
+            add(
+                format!("Software\\Classes\\{extension}\\OpenWithProgids"),
+                &prog_id,
+                String::new(),
+                enabled,
+            );
+        }
         add(
             class.clone(),
             "",

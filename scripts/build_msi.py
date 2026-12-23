@@ -13,11 +13,19 @@ import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 
-UPGRADE_CODE = '05d21634-622c-4cf2-9346-af977ce75b87'
+# Upper case: Windows Installer accepts no other GUID spelling (ICE24).
+UPGRADE_CODE = '05D21634-622C-4CF2-9346-AF977CE75B87'
 NAMESPACE = uuid.UUID(UPGRADE_CODE)
 APP_ID = 'SuiSuiView.Installed'
 INSTALLER_KEY = r'Software\BK927\SuiSuiView\Installer'
 CAPABILITIES = rf'Software\BK927\SuiSuiView\Associations\{APP_ID}\Capabilities'
+REGISTERED_APPS = r'Software\RegisteredApplications'
+# What setup has registered by default so far: one value per file type, plus
+# OFFERED_APP for the Default apps entry. See remembered_choices().
+OFFERED_KEY = INSTALLER_KEY + r'\Offered'
+OFFERED_APP = 'Application'
+HOME_URL = 'https://github.com/BK927/SuiSuiView'
+SET_INSTALL_LOCATION_ACTION = 'SetArpInstallLocation'
 # The finish dialog's "Open Windows Default Apps" box. Type 51 puts explorer's
 # path in a property, then type 50 runs it with SuiSuiView's own page in
 # Settings > Apps > Default apps (registered under RegisteredApplications).
@@ -645,11 +653,14 @@ def export_table(msi: Path, table: str) -> list[dict[str, str]]:
     return parse_idt(raw.decode('utf-8'))
 
 
-# CustomAction.Type as Windows Installer runs it. 65 = DLL from the Binary
-# table (1) + msidbCustomActionTypeContinue (64): a failure of the unsigned
-# cleanup helper must not roll the uninstall back (error 1723). 226 = EXE
-# with a working directory (34) + asynchronous, no wait (192).
-EXPECTED_CUSTOM_ACTION_TYPES = {'AddOwnedAssociationCleanup': 65, LAUNCH_APP_ACTION: 226}
+# CustomAction.Type as Windows Installer runs it. 226 = EXE with a working
+# directory (34) + asynchronous, no wait (192); 51 = set a property.
+EXPECTED_CUSTOM_ACTION_TYPES = {LAUNCH_APP_ACTION: 226, SET_INSTALL_LOCATION_ACTION: 51}
+# Base types that run a DLL or script from the package: DLL 1/17, JScript
+# 5/21/37/53, VBScript 6/22/38/54. Smart App Control blocks such unsigned code
+# inside msiexec; a blocked cleanup DLL once stopped uninstall (error 1723) and
+# later left registry values behind (issue #3).
+PACKAGED_CODE_TYPES = frozenset({1, 17, 5, 21, 37, 53, 6, 22, 38, 54})
 
 
 def check_custom_action_types(rows: list[dict[str, str]]) -> None:
@@ -658,6 +669,9 @@ def check_custom_action_types(rows: list[dict[str, str]]) -> None:
     for action, expected in EXPECTED_CUSTOM_ACTION_TYPES.items():
         if types.get(action) != expected:
             raise RuntimeError(f'CustomAction {action} has Type {types.get(action)}, expected {expected}')
+    packaged = sorted(action for action, kind in types.items() if kind & 0x3F in PACKAGED_CODE_TYPES)
+    if packaged:
+        raise RuntimeError(f'Custom actions run code from the package: {packaged}')
 
 
 def verify_custom_action_types(msi: Path) -> None:
@@ -668,7 +682,36 @@ def verify_ui_dialogs(msi: Path) -> None:
     validate_ui_tables(export_table(msi, 'Dialog'), export_table(msi, 'Control'))
 
 
-def make_xml(payload: Path, manifest: dict, version: str, destination: Path, cleanup_dll: Path = Path('msi-cleanup.dll')) -> tuple[str, list[tuple[str, str]]]:
+def type_component(extension: str) -> str:
+    return 'Type_' + extension[1:]
+
+
+def remembered_choices(defaults: set[str]) -> tuple[list[tuple[str, str, str]], dict[str, str]]:
+    """Registry searches and component conditions that keep types turned off.
+
+    The app turns a file type (or everything) off by deleting its registration.
+    An upgrade installs the package again, which used to register every default
+    type once more. Each default registration is therefore its own component,
+    installed unless an earlier setup offered it (OFFERED_KEY) and it is gone
+    now. A default type that is new in this version was never offered, so an
+    upgrade still adds it. Versions up to 1.2.3 left no OFFERED_KEY: the first
+    upgrade from them registers every default type, as it did before.
+
+    Returns (property, key, value name) searches and conditions by component.
+    """
+    searches = [('SUI_OFFERED_APP', OFFERED_KEY, OFFERED_APP), ('SUI_HAS_APP', REGISTERED_APPS, APP_ID)]
+    app_wanted = '(NOT SUI_OFFERED_APP OR SUI_HAS_APP)'
+    conditions = {'DefaultApps': app_wanted}
+    for extension in sorted(defaults):
+        suffix = extension[1:].upper()
+        searches += [(f'SUI_OFFERED_{suffix}_TYPE', OFFERED_KEY, extension),
+                     (f'SUI_HAS_{suffix}_TYPE', CAPABILITIES + r'\FileAssociations', extension)]
+        conditions[type_component(extension)] = (
+            f'{app_wanted} AND (NOT SUI_OFFERED_{suffix}_TYPE OR SUI_HAS_{suffix}_TYPE)')
+    return searches, conditions
+
+
+def make_xml(payload: Path, manifest: dict, version: str, destination: Path) -> tuple[str, list[tuple[str, str]]]:
     if not re.fullmatch(r'\d+\.\d+\.\d+', version):
         raise ValueError('MSI requires a three-part numeric version')
     major, minor, build = map(int, version.split('.'))
@@ -688,7 +731,10 @@ def make_xml(payload: Path, manifest: dict, version: str, destination: Path, cle
     node(product, 'MajorUpgrade', DowngradeErrorMessage=ui_string('Downgrade'))
     node(product, 'MediaTemplate', EmbedCab='yes')
     node(product, 'Property', Id='ARPNOMODIFY', Value='1')
-    node(product, 'Property', Id='ARPURLINFOABOUT', Value='https://github.com/BK927/SuiSuiView')
+    node(product, 'Property', Id='ARPURLINFOABOUT', Value=HOME_URL)
+    node(product, 'Property', Id='ARPHELPLINK', Value=HOME_URL + '/issues')
+    # There is no automatic updater; this is where new versions appear.
+    node(product, 'Property', Id='ARPURLUPDATEINFO', Value=HOME_URL + '/releases/latest')
     # Settings > Apps shows the app's own icon for the installed entry.
     node(product, 'Icon', Id=ARP_ICON, SourceFile=str(APP_ICON))
     node(product, 'Property', Id='ARPPRODUCTICON', Value=ARP_ICON)
@@ -727,10 +773,8 @@ def make_xml(payload: Path, manifest: dict, version: str, destination: Path, cle
         node(component, 'RegistryValue', Id=identity('key', relative), Root='HKCU',
              Key=INSTALLER_KEY + r'\Components', Name=comp_id, Type='integer', Value='1', KeyPath='yes')
         node(feature, 'ComponentRef', Id=comp_id)
-    component = node(install, 'Component', Id='Registration', Guid=guid('registration'), Win64='yes')
-    node(feature, 'ComponentRef', Id='Registration')
     index = 0
-    def reg(key, name, value, key_path=False):
+    def reg(component, key, name, value, key_path=False):
         nonlocal index
         index += 1
         attrs = dict(Id=f'reg{index}', Root='HKCU', Key=key, Type='string', Value=value)
@@ -739,27 +783,29 @@ def make_xml(payload: Path, manifest: dict, version: str, destination: Path, cle
         if key_path:
             attrs['KeyPath'] = 'yes'
         node(component, 'RegistryValue', **attrs)
-    reg(INSTALLER_KEY, 'InstallLocation', '[INSTALLDIR]', True)
-    reg(INSTALLER_KEY, 'ProductVersion', version)
-    reg(INSTALLER_KEY, 'ProductCode', product_code)
-    reg(CAPABILITIES, 'ApplicationName', 'SuiSuiView')
-    reg(CAPABILITIES, 'ApplicationDescription', 'Image and comic viewer')
-    reg(CAPABILITIES, 'ApplicationIcon', '"[INSTALLDIR]suisuiview.exe",0')
-    reg(CAPABILITIES, 'OwnedExecutable', '[INSTALLDIR]suisuiview.exe')
-    reg(r'Software\RegisteredApplications', APP_ID, CAPABILITIES)
+    def registration(component_id, guid_name):
+        component = node(install, 'Component', Id=component_id, Guid=guid(guid_name), Win64='yes')
+        node(feature, 'ComponentRef', Id=component_id)
+        return component
+    always = registration('Registration', 'registration')
+    reg(always, INSTALLER_KEY, 'InstallLocation', '[INSTALLDIR]', True)
+    reg(always, INSTALLER_KEY, 'ProductVersion', version)
+    reg(always, INSTALLER_KEY, 'ProductCode', product_code)
+    # The app deletes these registrations when the user turns them off, so
+    # their key paths are values only setup touches.
+    apps = registration('DefaultApps', 'default-apps')
+    reg(apps, INSTALLER_KEY + r'\Components', 'DefaultApps', '1', True)
+    reg(apps, CAPABILITIES, 'ApplicationName', 'SuiSuiView')
+    reg(apps, CAPABILITIES, 'ApplicationDescription', 'Image and comic viewer')
+    reg(apps, CAPABILITIES, 'ApplicationIcon', '"[INSTALLDIR]suisuiview.exe",0')
+    reg(apps, CAPABILITIES, 'OwnedExecutable', '[INSTALLDIR]suisuiview.exe')
+    reg(apps, REGISTERED_APPS, APP_ID, CAPABILITIES)
+    reg(always, OFFERED_KEY, OFFERED_APP, '1')
     known = set(manifest['known_extensions'])
     defaults = set(manifest['default_extensions'])
     # Generic archives (ZIP, 7Z, RAR) stay opt-in; many of them are not comics.
     if not defaults <= known or {'.zip', '.7z', '.rar'} & defaults or '.cbz' not in defaults:
         raise ValueError('Unexpected verified file association defaults')
-    node(product, 'Binary', Id='AssociationCleanup', SourceFile=str(cleanup_dll))
-    # Return='ignore': if security software blocks this unsigned helper,
-    # uninstall still finishes (Windows Installer error 1723 used to roll the
-    # whole uninstall back). Only app-selected optional "Open with" entries
-    # then stay behind, pointing at a ProgID that no longer exists.
-    node(product, 'CustomAction', Id='AddOwnedAssociationCleanup', BinaryKey='AssociationCleanup',
-         DllEntry='AddOwnedAssociationCleanup', Return='ignore')
-    node(product, 'Property', Id='SUI_OPTIONAL_EXTENSIONS', Value=';'.join(sorted(known - defaults)))
     cleanup = []
     for extension in sorted(known):
         if not re.fullmatch(r'\.[a-z0-9_]+', extension):
@@ -769,14 +815,20 @@ def make_xml(payload: Path, manifest: dict, version: str, destination: Path, cle
         # Cleanup covers dynamically selected formats too, without touching
         # portable registrations or another application's OpenWith entry.
         cleanup.append((class_key, '-'))
+        # Written for every known type, on or off, so that uninstall removes
+        # it without running any code. Windows lists a type only while its
+        # ProgID exists; the app creates and deletes that key.
+        reg(always, rf'Software\Classes\{extension}\OpenWithProgids', prog_id, '')
         if extension not in defaults:
             continue
-        reg(CAPABILITIES + r'\FileAssociations', extension, prog_id)
-        reg(rf'Software\Classes\{extension}\OpenWithProgids', prog_id, '')
-        reg(class_key, '', f'SuiSuiView {extension[1:]} file')
-        reg(class_key, 'FriendlyTypeName', f'SuiSuiView {extension[1:]} file')
-        reg(class_key + r'\DefaultIcon', '', '"[INSTALLDIR]suisuiview.exe",0')
-        reg(class_key + r'\shell\open\command', '', '"[INSTALLDIR]suisuiview.exe" "%1"')
+        reg(always, OFFERED_KEY, extension, '1')
+        kind = registration(type_component(extension), 'type:' + extension)
+        reg(kind, INSTALLER_KEY + r'\Components', type_component(extension), '1', True)
+        reg(kind, CAPABILITIES + r'\FileAssociations', extension, prog_id)
+        reg(kind, class_key, '', f'SuiSuiView {extension[1:]} file')
+        reg(kind, class_key, 'FriendlyTypeName', f'SuiSuiView {extension[1:]} file')
+        reg(kind, class_key + r'\DefaultIcon', '', '"[INSTALLDIR]suisuiview.exe",0')
+        reg(kind, class_key + r'\shell\open\command', '', '"[INSTALLDIR]suisuiview.exe" "%1"')
     cleanup.extend([(CAPABILITIES.rsplit('\\', 1)[0], '-'), (INSTALLER_KEY, '-')])
     shortcut = node(menu, 'Component', Id='StartMenu', Guid=guid('start-menu'), Win64='yes')
     node(feature, 'ComponentRef', Id='StartMenu')
@@ -795,9 +847,10 @@ def make_xml(payload: Path, manifest: dict, version: str, destination: Path, cle
     return product_code, cleanup
 
 
-def build(payload: Path, associations: dict, version: str, output: Path, cleanup_dll: Path, fail=False):
+def build(payload: Path, associations: dict, version: str, output: Path, fail=False):
     xml = output.with_suffix('.wxs')
-    product_code, cleanup = make_xml(payload, associations, version, xml, cleanup_dll)
+    product_code, cleanup = make_xml(payload, associations, version, xml)
+    searches, conditions = remembered_choices(set(associations['default_extensions']))
     # Enable wixl's UI table support with first-party empty extension entrypoints;
     # do not import its MS-RL dialogs, strings, bitmaps or DLLs into our MSI.
     with tempfile.TemporaryDirectory(prefix='msi-ui-', dir=output.parent) as temp:
@@ -820,7 +873,14 @@ def build(payload: Path, associations: dict, version: str, output: Path, cleanup
         # replacing the product; final uninstall still removes all entries
         # owned by the installed edition.
         "UPDATE `InstallExecuteSequence` SET `Condition` = 'NOT UPGRADINGPRODUCTCODE' "
-        "WHERE `Action` = 'RemoveRegistryValues'")
+        "WHERE `Action` = 'RemoveRegistryValues'",
+        *(f'UPDATE `Component` SET `Condition` = {sql_string(condition)} WHERE `Component` = {sql_string(component)}'
+          for component, condition in conditions.items()),
+        # The UI sequence runs the searches; the execute sequence gets the
+        # results only through secure properties.
+        'UPDATE `Property` SET `Value` = '
+        + sql_string(';'.join(['WIX_DOWNGRADE_DETECTED', 'WIX_UPGRADE_DETECTED', *(name for name, _, _ in searches)]))
+        + " WHERE `Property` = 'SecureCustomProperties'")
     rows: list[tuple[str, dict[str, str | int]]] = []
     # Reopening the same-version MSI performs a real repair, including missing
     # files, without requiring the user to know msiexec's /fa option.
@@ -832,13 +892,20 @@ def build(payload: Path, associations: dict, version: str, output: Path, cleanup
         rows.append(('InstallExecuteSequence', {'Action': action, 'Sequence': sequence,
                                                 'Condition': 'Installed AND NOT REMOVE AND NOT ' + prop}))
     # Registry table "-" rows remove only our dedicated subtrees on uninstall.
-    # Optional OpenWith rows are added only during uninstall by the first-party
-    # helper; permanent NULL rows would also write empty values during install.
     for index, (key, name) in enumerate(cleanup):
         rows.append(('Registry', {'Registry': f'cleanup{index}', 'Root': 1, 'Key': key, 'Name': name,
                                   'Component_': 'Registration'}))
-    rows.append(('InstallExecuteSequence', {'Action': 'AddOwnedAssociationCleanup', 'Sequence': 2500,
-                                            'Condition': f'{FULL_REMOVE} AND NOT UPGRADINGPRODUCTCODE'}))
+    # Type 18 = raw registry value (2) from the 64-bit view (16).
+    for index, (name, key, value) in enumerate(searches):
+        rows.append(('AppSearch', {'Property': name, 'Signature_': f'SuiSearch{index}'}))
+        rows.append(('RegLocator', {'Signature_': f'SuiSearch{index}', 'Root': 1, 'Key': key, 'Name': value,
+                                    'Type': 18}))
+    for sequence in ('InstallUISequence', 'InstallExecuteSequence'):
+        rows.append((sequence, {'Action': 'AppSearch', 'Sequence': 50}))
+    # The installed-apps entry shows the folder only if this property is set.
+    rows.append(('CustomAction', {'Action': SET_INSTALL_LOCATION_ACTION, 'Type': 51,
+                                  'Source': 'ARPINSTALLLOCATION', 'Target': '[INSTALLDIR]'}))
+    rows.append(('InstallExecuteSequence', {'Action': SET_INSTALL_LOCATION_ACTION, 'Sequence': 1010}))
     # wixl writes EXE actions only from a property or a file key; type 226 runs
     # a quoted command line in INSTALLDIR, asynchronously, ignoring failures.
     rows.append(('CustomAction', {'Action': LAUNCH_APP_ACTION, 'Type': 226, 'Source': 'INSTALLDIR',
@@ -896,8 +963,6 @@ def main():
     parser.add_argument('--zip', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--test-fixtures', type=Path)
-    parser.add_argument('--cleanup-dll', type=Path, required=True)
-    parser.add_argument('--cleanup-receipt', type=Path, required=True)
     args = parser.parse_args()
     if subprocess.check_output(['wixl', '--version'], text=True).strip() != '0.106':
         raise RuntimeError('Use pinned wixl 0.106')
@@ -923,15 +988,12 @@ def main():
             raise ValueError('MSI executable differs from tested executable')
         verify_archive_worker(payload, manifest)
         associations = json.loads((payload / 'file-associations.json').read_text())
-        cleanup = json.loads(args.cleanup_receipt.read_text(encoding='utf-8'))
-        if cleanup['commit'] != manifest['commit'] or cleanup['sha256'] != hashlib.sha256(args.cleanup_dll.read_bytes()).hexdigest():
-            raise ValueError('MSI helper differs from audited build')
         version = manifest['version']
         output = args.output.resolve() / f'SuiSuiView-{version}-windows-x64.msi'
-        code = build(payload, associations, version, output, args.cleanup_dll.resolve())
+        code = build(payload, associations, version, output)
         evidence = {'commit': manifest['commit'], 'version': version, 'product_code': code,
                     'upgrade_code': UPGRADE_CODE, 'installer': output.name, 'per_user': True,
-                    'signed': False, 'helper': cleanup, 'payload_matches_zip': True, 'clean_pc_tested': False,
+                    'signed': False, 'payload_matches_zip': True, 'clean_pc_tested': False,
                     'sha256': hashlib.sha256(output.read_bytes()).hexdigest()}
         (args.output / 'msi-manifest.json').write_text(json.dumps(evidence, indent=2))
         if args.test_fixtures:
@@ -954,7 +1016,7 @@ def main():
                     file.write('\n' + marker + '\n')
                 (fixture_payload / 'msi-test-marker.txt').write_text(marker)
                 fixture_codes[label] = build(fixture_payload, associations, test_version,
-                    args.test_fixtures.resolve() / f'{label}.msi', args.cleanup_dll.resolve(), fail=fail)
+                    args.test_fixtures.resolve() / f'{label}.msi', fail=fail)
             (args.test_fixtures / 'versions.json').write_text(json.dumps(
                 {'older': older, 'current': version, 'product_codes': fixture_codes}))
 

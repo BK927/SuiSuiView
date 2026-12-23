@@ -5,6 +5,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 from build_msi import (
     APP_ID,
+    CAPABILITIES,
     DATABASE_CODEPAGE,
     EXPECTED_CUSTOM_ACTION_TYPES,
     FULL_REMOVE,
@@ -12,6 +13,7 @@ from build_msi import (
     KOREAN_UI,
     LAUNCH_APP_PROPERTY,
     NON_TABBABLE_CONTROL_TYPES,
+    OFFERED_KEY,
     REMOVE_MODE,
     REMOVING_PROPERTY,
     REPAIR_MODE,
@@ -24,6 +26,8 @@ from build_msi import (
     korean_placeholder,
     korean_targets,
     parse_idt,
+    remembered_choices,
+    type_component,
     ui_string,
     validate_ui_tables,
     verify_archive_worker,
@@ -55,7 +59,11 @@ class InstallerAuthoring(unittest.TestCase):
             self.assertTrue(all('UserChoice' not in e.get('Key') for e in registry))
             self.assertTrue(all('Portable' not in key for key, _ in cleanup))
             self.assertTrue(all(name == '-' for _, name in cleanup))
-            self.assertEqual(old.find(".//w:Property[@Id='SUI_OPTIONAL_EXTENSIONS']", ns).get('Value'), '.zip')
+            # Uninstall removes every "Open with" value by itself, also for
+            # types that stay off until the user turns them on.
+            open_with = {e.get('Name') for e in registry if e.get('Key').endswith('\\OpenWithProgids')}
+            self.assertEqual(open_with, {APP_ID + e for e in association['known_extensions']})
+            self.assertFalse(any(e.get('Name') == '.zip' for e in registry))
             self.assertFalse(any(e.get('Key').endswith('.zip\\shell\\open\\command') for e in registry))
             self.assertEqual(len(old.findall('.//w:File', ns)), 2)
             self.assertEqual(old.find(".//w:File[@Name='suisuiview.exe']", ns).get('DefaultVersion'), '0.1.0.0')
@@ -149,21 +157,41 @@ class InstallerAuthoring(unittest.TestCase):
                              f'ms-settings:defaultapps?registeredAppUser={APP_ID}')
             self.assertEqual(actions['OpenDefaultApps'].get('Return'), 'asyncNoWait')
 
-    def test_uninstall_cleanup_helper_cannot_abort_uninstall(self):
+    def test_each_default_type_is_a_component_that_an_upgrade_can_leave_off(self):
         with tempfile.TemporaryDirectory() as temp:
             tree = self._setup_xml(Path(temp))
             ns = {'w': 'http://schemas.microsoft.com/wix/2006/wi'}
-            helper = tree.find(".//w:CustomAction[@Id='AddOwnedAssociationCleanup']", ns)
-            # Error 1723 (helper blocked) must not roll the whole uninstall back.
-            self.assertEqual(helper.get('Return'), 'ignore')
+            searches, conditions = remembered_choices({'.png', '.cbz'})
+            components = {c.get('Id'): c.findall('w:RegistryValue', ns)
+                          for c in tree.findall('.//w:Component', ns)}
+            self.assertLessEqual(set(conditions), set(components))
+            written = {(e.get('Key'), e.get('Name')) for values in components.values() for e in values}
+            # Every search reads a value that this package writes.
+            self.assertLessEqual({(key, name) for _, key, name in searches}, written)
+            properties = [name for name, _, _ in searches]
+            self.assertEqual(len(properties), len(set(properties)))
+            for component, condition in conditions.items():
+                self.assertLessEqual(len(condition), 255)
+                self.assertLessEqual(set(re.findall(r'SUI_\w+', condition)), set(properties))
+                # What the app deletes when a type is turned off lives in the
+                # conditional component; what records the offer does not.
+                self.assertFalse(any(e.get('Key') == OFFERED_KEY for e in components[component]))
+            for extension in ('.png', '.cbz'):
+                kind = components[type_component(extension)]
+                self.assertTrue(any((e.get('Key'), e.get('Name')) == (CAPABILITIES + r'\FileAssociations', extension)
+                                    for e in kind))
+                self.assertTrue(any(e.get('Key').endswith('\\shell\\open\\command') for e in kind))
+            always = [e.get('Key') for e in components['Registration']]
+            self.assertFalse(any(k.startswith((CAPABILITIES, 'Software\\Classes\\' + APP_ID)) for k in always))
 
     def test_compiled_custom_action_types_are_checked(self):
         rows = [{'Action': action, 'Type': str(kind)} for action, kind in EXPECTED_CUSTOM_ACTION_TYPES.items()]
         check_custom_action_types(rows)
-        # 1 = the same DLL action without msidbCustomActionTypeContinue.
-        broken = [dict(row, Type='1') if row['Action'] == 'AddOwnedAssociationCleanup' else row for row in rows]
-        with self.assertRaises(RuntimeError):
-            check_custom_action_types(broken)
+        # Code from the package is blocked by Smart App Control: a DLL (1),
+        # also when its failure is ignored (65), and a VBScript (6).
+        for kind in ('1', '65', '6'):
+            with self.assertRaises(RuntimeError):
+                check_custom_action_types([*rows, {'Action': 'Helper', 'Type': kind}])
         with self.assertRaises(RuntimeError):
             check_custom_action_types(rows[1:])
 
