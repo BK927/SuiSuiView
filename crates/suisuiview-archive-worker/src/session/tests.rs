@@ -55,7 +55,7 @@ fn rar5_header_walk_matches_libarchive_listing() {
     let mut checked = 0;
     for path in fixtures() {
         let mut file = std::fs::File::open(&path).unwrap();
-        let Ok(scanned) = scan::scan(&mut file) else {
+        let Ok(scanned) = scan::scan(&mut file, &mut || Ok(())) else {
             continue;
         };
         if scanned.version != 5 || scanned.headers_encrypted || scanned.volume {
@@ -92,4 +92,29 @@ fn rar5_header_walk_matches_libarchive_listing() {
         checked += 1;
     }
     assert!(checked > 0);
+}
+
+/// The viewer gives up on a silent worker, and on a slow disk the walk over a
+/// long archive takes longer than that.
+#[test]
+fn the_header_walk_reports_progress_and_stops_when_the_viewer_is_gone() {
+    let mut versions = Vec::new();
+    for path in fixtures() {
+        let mut file = std::fs::File::open(&path).unwrap();
+        let mut calls = 0;
+        let Ok(scanned) = scan::scan(&mut file, &mut || {
+            calls += 1;
+            Ok(())
+        }) else {
+            continue;
+        };
+        assert!(calls >= scanned.files.len(), "{}", path.display());
+        let gone = scan::scan(
+            &mut file,
+            &mut || Err(std::io::ErrorKind::BrokenPipe.into()),
+        );
+        assert!(gone.is_err(), "{}", path.display());
+        versions.push(scanned.version);
+    }
+    assert!(versions.contains(&5));
 }

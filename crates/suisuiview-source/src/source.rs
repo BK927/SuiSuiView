@@ -713,14 +713,15 @@ impl ZipCbzSource {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, SourceError> {
         let path = path.as_ref().to_path_buf();
         let file = File::open(&path)?;
-        let mut archive = ZipArchive::new(file)?;
+        let archive = ZipArchive::new(file)?;
         let mut pages = Vec::new();
 
         for index in 0..archive.len() {
-            // Inspect raw entry metadata without instantiating a decompressor or
-            // decryptor so an encrypted or unsupported non-image entry does not
-            // prevent the archive from opening.
-            let file = archive.by_index_raw(index)?;
+            // The central directory, already in memory, holds everything a
+            // listing needs. Reading each entry's own header instead would
+            // cost one seek per entry, and one damaged entry (even one that
+            // is not an image) would keep the whole archive from opening.
+            let file = archive.by_index_data(index)?;
             if file.is_dir() {
                 continue;
             }

@@ -102,7 +102,7 @@ impl Session {
             Ok(file) => file,
             Err(error) => return Ok(Err(Failure::new(ErrorCode::Io, error.to_string()))),
         };
-        let scanned = match scan::scan(&mut file) {
+        let scanned = match scan::scan(&mut file, &mut || out.progress()) {
             Ok(scan) => scan,
             Err(ScanError::NotRar) => return Ok(Err(Failure::new(ErrorCode::NotRar, ""))),
             Err(ScanError::Io(error)) => {

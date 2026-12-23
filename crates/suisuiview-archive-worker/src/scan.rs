@@ -67,14 +67,19 @@ impl From<io::Error> for ScanError {
     }
 }
 
-pub fn scan<R: Read + Seek>(input: &mut R) -> Result<Scan, ScanError> {
+/// `progress` runs before every header: on a slow disk a long archive takes
+/// longer to walk than the viewer waits for a silent worker.
+pub fn scan<R: Read + Seek>(
+    input: &mut R,
+    progress: &mut dyn FnMut() -> io::Result<()>,
+) -> Result<Scan, ScanError> {
     let len = input.seek(SeekFrom::End(0))?;
     let mut source = Source { input, len };
     let head = source.read_at(0, RAR5_SIGNATURE.len().min(len as usize))?;
     if head.starts_with(RAR5_SIGNATURE) {
-        scan_rar5(&mut source)
+        scan_rar5(&mut source, progress)
     } else if head.starts_with(RAR4_SIGNATURE) {
-        scan_rar4(&mut source)
+        scan_rar4(&mut source, progress)
     } else {
         Err(ScanError::NotRar)
     }
@@ -119,13 +124,17 @@ const RAR4_METHOD_STORE: u8 = 0x30;
 /// Fixed FILE_HEAD fields after the 7-byte base header.
 const RAR4_FILE_FIELDS: usize = 25;
 
-fn scan_rar4<R: Read + Seek>(source: &mut Source<'_, R>) -> Result<Scan, ScanError> {
+fn scan_rar4<R: Read + Seek>(
+    source: &mut Source<'_, R>,
+    progress: &mut dyn FnMut() -> io::Result<()>,
+) -> Result<Scan, ScanError> {
     let mut scan = Scan {
         version: 4,
         ..Scan::default()
     };
     let mut position = RAR4_SIGNATURE.len() as u64;
     while position < source.len {
+        progress()?;
         if !source.fits(position, 7) {
             scan.damaged = Some("truncated header");
             break;
@@ -237,13 +246,17 @@ const EXTRA_VERSION: u64 = 0x04;
 const EXTRA_REDIRECTION: u64 = 0x05;
 const HASH_BLAKE2: u64 = 0;
 
-fn scan_rar5<R: Read + Seek>(source: &mut Source<'_, R>) -> Result<Scan, ScanError> {
+fn scan_rar5<R: Read + Seek>(
+    source: &mut Source<'_, R>,
+    progress: &mut dyn FnMut() -> io::Result<()>,
+) -> Result<Scan, ScanError> {
     let mut scan = Scan {
         version: 5,
         ..Scan::default()
     };
     let mut position = RAR5_SIGNATURE.len() as u64;
     while position < source.len {
+        progress()?;
         // CRC32 plus a header size of at most 3 bytes (2 MiB) fit in 7.
         let peek = source.read_at(position, 7.min(source.len - position) as usize)?;
         let Some((size, size_len)) = vint(peek.get(4..).unwrap_or_default()) else {

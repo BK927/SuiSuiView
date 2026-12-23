@@ -418,6 +418,28 @@ fn folder_sources_allow_concurrent_page_reads() {
     assert!(source.reopen_for_independent_reads().unwrap().is_none());
 }
 
+#[test]
+fn a_damaged_header_of_another_entry_does_not_keep_an_archive_closed() {
+    let dir = temp_test_dir("zip-damaged-entry");
+    let archive = dir.join("book.cbz");
+    write_test_zip(&archive);
+    let mut bytes = std::fs::read(&archive).unwrap();
+    // The text file's own header, not its entry in the central directory.
+    let name = b"chapter/readme.txt";
+    let at = bytes
+        .windows(name.len())
+        .position(|window| window == name)
+        .unwrap();
+    let header = at - 30;
+    assert_eq!(&bytes[header..header + 4], b"PK\x03\x04");
+    bytes[header..header + 4].fill(0);
+    std::fs::write(&archive, bytes).unwrap();
+
+    let source = ZipCbzSource::open(&archive).unwrap();
+    assert_eq!(source.page_count(), 3);
+    assert_eq!(source.read_page(0).unwrap(), b"one");
+}
+
 fn write_test_zip(path: &Path) {
     let file = File::create(path).unwrap();
     let mut zip = zip::ZipWriter::new(file);
