@@ -1,7 +1,9 @@
 use crate::app::{PageCacheKey, SuiSuiViewApp, TextureCacheKey, TextureEntry, ViewMode};
 use crate::core::effects::{apply_effects_to_owned_image, ImageFilter, ViewEffects};
 use crate::core::state::CpuScaleFilter;
-use crate::core::worker::{color_image_within_texture_limit, fit_size_within_limit, PagePixels};
+use crate::core::worker::{
+    color_image_within_texture_limit, fit_size_within_limit, PagePixels, PreparedPage,
+};
 use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -343,7 +345,77 @@ fn publish(
     }
 }
 
+/// The correction the next book's first page will need, captured on the UI
+/// thread. The thread that decodes that page applies it, so the outgoing book
+/// stays on screen until the new one can be shown finished.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct SeedAdjustment {
+    effects: ViewEffects,
+    max_texture_side: usize,
+}
+
+/// A first page corrected before its book was installed.
+#[derive(Clone)]
+pub(in crate::app) struct AdjustedSeed {
+    effects: ViewEffects,
+    image: Arc<egui::ColorImage>,
+}
+
+impl SeedAdjustment {
+    /// `None` leaves the page to the correction worker: one over the texture
+    /// limit needs the worker's memory accounting, and a panic must not turn
+    /// into a book that does not open.
+    pub(in crate::app) fn apply(self, page: &PreparedPage) -> Option<AdjustedSeed> {
+        let size = page.image_size();
+        if size[0].max(size[1]) > self.max_texture_side {
+            return None;
+        }
+        let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let image =
+                color_image_within_texture_limit(&page.pixels, size, 0, CpuScaleFilter::default());
+            apply_effects_to_owned_image(image, self.effects)
+        }))
+        .ok()?;
+        Some(AdjustedSeed {
+            effects: self.effects,
+            image: Arc::new(image),
+        })
+    }
+}
+
 impl SuiSuiViewApp {
+    /// `None` when no correction is on, or the GPU applies it while painting.
+    /// Tone and filter carry over to the next book; rotation and flips do not.
+    pub(in crate::app) fn seed_adjustment(&self) -> Option<SeedAdjustment> {
+        let effects =
+            self.effects_as_displayed(self.settings.view_adjustments.effects(Default::default()));
+        (effects != ViewEffects::default() && !self.can_paint_wgsl_effects()).then(|| {
+            SeedAdjustment {
+                effects,
+                max_texture_side: self.egui_ctx.input(|input| input.max_texture_side),
+            }
+        })
+    }
+
+    /// Upload a corrected first page, unless the corrections changed since.
+    pub(in crate::app) fn insert_adjusted_seed(&mut self, page: PageCacheKey, seed: AdjustedSeed) {
+        let Some(key) = self
+            .adjusted_texture_key(page)
+            .filter(|key| key.effects == seed.effects)
+        else {
+            return;
+        };
+        let byte_size = seed.image.pixels.len().saturating_mul(4);
+        let texture = self.egui_ctx.load_texture(
+            "adjusted-page",
+            seed.image,
+            crate::app::texture_options_for_sampling(key.sampling),
+        );
+        self.session
+            .textures
+            .put(key, TextureEntry { texture, byte_size });
+    }
+
     pub(in crate::app) fn request_cpu_adjustment(
         &mut self,
         key: TextureCacheKey,
@@ -401,6 +473,16 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn prune_cpu_adjustments(&mut self) {
+        if !self.session.adjusted_on_screen.is_empty() {
+            let visible = self.visible_page_indices();
+            let on = self.display_effects() != ViewEffects::default();
+            let source = self.session.source.as_ref();
+            self.session.adjusted_on_screen.retain(|page, _| {
+                on && source
+                    .and_then(|source| source.page_index_for_id(*page))
+                    .is_some_and(|index| visible.contains(&index))
+            });
+        }
         let Some(worker) = self.adjustments.cpu.as_ref() else {
             return;
         };

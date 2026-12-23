@@ -1,5 +1,7 @@
 use super::{
-    adjacent_sibling_book_paths_ordered, image_header,
+    adjacent_sibling_book_paths_ordered,
+    adjustments::{AdjustedSeed, SeedAdjustment},
+    image_header,
     opening::{
         open_origin_for_source_kind, prepare_source_open, reading_position_for_open,
         selected_open_page, LoaderEvent, LoaderFailure, OpenFailureAction, OpenViewFallback,
@@ -36,6 +38,15 @@ pub(in crate::app) struct SeededPreparedPage {
     pub(in crate::app) index: usize,
     pub(in crate::app) key: PageCacheKey,
     pub(in crate::app) page: Arc<PreparedPage>,
+    /// Set just before the book opens, not in the prefetched neighbours.
+    pub(in crate::app) adjusted: Option<AdjustedSeed>,
+}
+
+impl SeededPreparedPage {
+    pub(in crate::app) fn adjusted_by(mut self, adjustment: Option<SeedAdjustment>) -> Self {
+        self.adjusted = adjustment.and_then(|adjustment| adjustment.apply(&self.page));
+        self
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -102,6 +113,9 @@ impl SuiSuiViewApp {
             .insert(seed.key.page_id, PageMetrics::from_page(&seed.page));
         self.note_strip_dims_changed();
         self.insert_prepared_page(seed.key, seed.page);
+        if let Some(adjusted) = seed.adjusted {
+            self.insert_adjusted_seed(seed.key, adjusted);
+        }
         self.prune_decoded_cache();
     }
 
@@ -370,6 +384,7 @@ impl SuiSuiViewApp {
         let resume_by_file_identity = self.settings.resume_by_file_identity;
         let settings = self.settings.clone();
         let seed_plan = self.open_seed_plan();
+        let seed_adjustment = self.seed_adjustment();
         let event_path = path.clone();
         self.loader_pending = true;
         self.refresh_worker_prefetch();
@@ -435,6 +450,7 @@ impl SuiSuiViewApp {
                     }
                     Err(_) => (None, None),
                 };
+                let seeded_page = seeded_page.map(|seed| seed.adjusted_by(seed_adjustment));
                 LoaderEvent {
                     generation,
                     path: event_path,
@@ -569,6 +585,7 @@ pub(in crate::app) fn prepare_seeded_first_page(
             decode,
         },
         page,
+        adjusted: None,
     })
 }
 

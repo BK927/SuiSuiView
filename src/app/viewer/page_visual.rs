@@ -107,10 +107,16 @@ impl SuiSuiViewApp {
                         best_key.target_long_edge,
                         false,
                     );
+                    let render_info = Some(PageRenderInfo::from_page(index, best_key, page));
+                    if texture_key.effects != ViewEffects::default() {
+                        self.session
+                            .adjusted_on_screen
+                            .insert(best_key.page_id, (texture_key, texture.clone()));
+                    }
                     return PageVisual::Ready {
                         texture,
                         size,
-                        render_info: Some(PageRenderInfo::from_page(index, best_key, page)),
+                        render_info,
                     };
                 }
             }
@@ -174,7 +180,9 @@ impl SuiSuiViewApp {
                 };
             }
             // A control drag keeps this page's last complete rendering visible.
-            // Never borrow another page, decode target, orientation or sampling mode.
+            // Never borrow another page, orientation or decode policy. Another
+            // size of the same page is only a little softer or sharper, and the
+            // alternative after a resize or zoom is the loading placeholder.
             let expected_texture_size = fitted_texture_size(
                 page.image_size(),
                 max_side,
@@ -190,7 +198,14 @@ impl SuiSuiViewApp {
                         && key.sampling == texture_key.sampling
                         && entry.texture.size() == expected_texture_size
                 })
-                .map(|(_, entry)| entry.texture.clone());
+                .map(|(_, entry)| entry.texture.clone())
+                .or_else(|| {
+                    let (shown, texture) =
+                        self.session.adjusted_on_screen.get(&best_key.page_id)?;
+                    (shown.page.decode == best_key.decode
+                        && shown.effects.transform == texture_key.effects.transform)
+                        .then(|| texture.clone())
+                });
             if let Some(texture) = previous {
                 return PageVisual::Ready {
                     texture,

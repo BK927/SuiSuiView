@@ -106,6 +106,7 @@ impl SuiSuiViewApp {
         let settings = self.settings.clone();
         let seed_target_long_edge = open_seed_target_long_edge(self.session.target_long_edge);
         let seed_plan = self.open_seed_plan();
+        let seed_adjustment = self.seed_adjustment();
         let pending_jump = self.pending_bookmark_jump.clone();
         self.loader_pending = true;
         self.refresh_worker_prefetch();
@@ -173,6 +174,8 @@ impl SuiSuiViewApp {
                         perf::record_startup_seed_prepare(started, origin.perf_label(), page_index, seed_target_long_edge, seeded.is_some());
                         seeded
                     });
+                    if cancellation.cancelled() { return Ok(None); }
+                    let seeded_page = seeded_page.map(|seed| seed.adjusted_by(seed_adjustment));
                     if cancellation.cancelled() { return Ok(None); }
                     return Ok(Some(LoaderEvent { generation, path, origin, initial_direction, view_fallback, explicit_page, failure_action, result, seeded_page, seeded_followup_page: None, discovery_attempt: 1 }));
                 }

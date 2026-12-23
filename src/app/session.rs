@@ -27,7 +27,7 @@ use crate::core::effects::ViewEffects;
 use crate::core::source::{PageId, SharedSource};
 use crate::core::state::{AppSettings, FitMode, WgpuUpscaleMethod};
 use crate::core::worker::{NavigationDirection, PageError, PendingWorkerEvent, PreparedPage};
-use egui::Vec2;
+use egui::{TextureHandle, Vec2};
 use lru::LruCache;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -140,6 +140,9 @@ pub(in crate::app) struct ReaderSession {
     /// How the current page was reached in Smart two-page mode. `Jump` for a
     /// freshly opened book: it opens at a remembered page, not at a spread.
     pub(in crate::app) smart_page_reached_by: PageTurnKind,
+    /// The corrected texture each page on screen was last painted from. It
+    /// stands in while another decode of the same page is being corrected.
+    pub(in crate::app) adjusted_on_screen: HashMap<PageId, (TextureCacheKey, TextureHandle)>,
     /// Zoom of the last settled paged paint (see `shown_zoom`).
     pub(in crate::app) painted_zoom: Option<f32>,
     pub(in crate::app) queued_page_turns: Option<QueuedPageTurns>,
@@ -207,6 +210,7 @@ impl ReaderSession {
             pending_page_turn: None,
             position_unknown: false,
             smart_page_reached_by: PageTurnKind::Jump,
+            adjusted_on_screen: HashMap::new(),
             painted_zoom: None,
             queued_page_turns: None,
             page_turn_paint_hold: false,

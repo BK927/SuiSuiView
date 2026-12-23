@@ -432,3 +432,100 @@ fn a_turn_does_not_wait_for_a_correction_that_cannot_come() {
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_page_decoded_again_at_another_size_keeps_its_corrected_picture() {
+    let (mut app, ctx, dir) = corrected_book_app("corrected-resize", 1);
+    run_until(&mut app, &ctx, |_, painted| painted);
+
+    // The window grew, then shrank below the first size.
+    let first = app.session.target_long_edge;
+    for (target, side) in [(first + 400, 24), (first - 400, 12)] {
+        app.session.target_long_edge = target;
+        assert!(corrected_frame(&mut app, &ctx), "waiting for the decode");
+        let key = app.page_key_at(0, target).unwrap();
+        app.insert_prepared_page(key, static_page([side, side], target));
+        run_until(&mut app, &ctx, |app, painted| {
+            assert!(painted, "placeholder at {target}");
+            corrected_texture(app, 0)
+        });
+        let shown = app.page_visual(&ctx, 0, target);
+        assert!(
+            matches!(shown, PageVisual::Ready { texture, .. } if texture.size() == [side, side])
+        );
+    }
+
+    // Not across a rotation: the shape would be wrong.
+    app.session.effects.transform.rotation_quadrants = 1;
+    assert!(!corrected_frame(&mut app, &ctx));
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Real files through the real loader threads, up to the first frame of the
+/// new book.
+#[test]
+fn a_new_book_first_appears_with_its_corrections() {
+    use crate::app::adjacent_seed::prepare_adjacent_seed_cache;
+    use crate::app::opening::{OpenFailureAction, OpenOrigin};
+    use crate::core::worker::NavigationDirection;
+
+    let (mut app, ctx, dir) = corrected_book_app("corrected-open", 1);
+    app.settings.view_adjustments = app.session.effects.saved();
+    app.last_viewer_size_points = Some(egui::vec2(800.0, 600.0));
+    let books = ["a", "b"].map(|name| {
+        let book = dir.join("books").join(name);
+        std::fs::create_dir_all(&book).unwrap();
+        for page in 1..=2u8 {
+            image::RgbImage::from_pixel(64, 96, image::Rgb([page * 40, 90, 200]))
+                .save(book.join(format!("{page}.png")))
+                .unwrap();
+        }
+        book
+    });
+    let wait_for = |app: &mut SuiSuiViewApp, book: &Path| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.session.opened_path.as_deref() != Some(book) {
+            assert!(Instant::now() < deadline, "the book did not open");
+            std::thread::sleep(Duration::from_millis(2));
+            app.drain_source_task();
+            app.drain_loader_events();
+        }
+        assert_eq!(app.session.current_page, 0);
+        assert!(app.display_effects().invert_colors);
+        assert!(corrected_frame(app, &ctx), "placeholder in {book:?}");
+    };
+
+    app.open_path(books[0].clone());
+    wait_for(&mut app, &books[0]);
+
+    // The way a prefetched neighbour opens.
+    let decode = app.decode_options();
+    let cache = prepare_adjacent_seed_cache(
+        books[0].clone(),
+        books[1].clone(),
+        1,
+        OpenOrigin::Folder,
+        app.session.target_long_edge,
+        decode,
+        &app.store.fork_for_background(),
+        true,
+        &std::sync::atomic::AtomicU64::new(1),
+        1,
+        false,
+        None,
+    )
+    .expect("neighbour seed");
+    assert!(cache.seeded_page.adjusted.is_none());
+    let fallback = app.open_view_fallback();
+    app.install_adjacent_seed_cache(
+        cache,
+        NavigationDirection::Forward,
+        fallback,
+        None,
+        OpenFailureAction::KeepCurrent,
+    );
+    wait_for(&mut app, &books[1]);
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}

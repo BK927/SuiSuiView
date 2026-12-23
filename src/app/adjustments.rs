@@ -7,6 +7,7 @@ use crate::core::state::{
 };
 use std::time::{Duration, Instant};
 mod cpu;
+pub(in crate::app) use cpu::{AdjustedSeed, SeedAdjustment};
 
 #[derive(Default)]
 pub(super) struct AdjustmentWindow {
@@ -83,10 +84,14 @@ impl SuiSuiViewApp {
     }
 
     pub(super) fn display_effects(&self) -> ViewEffects {
+        self.effects_as_displayed(self.session.effects)
+    }
+
+    fn effects_as_displayed(&self, effects: ViewEffects) -> ViewEffects {
         if self.adjustments.uncorrected {
-            self.session.effects.uncorrected()
+            effects.uncorrected()
         } else {
-            self.session.effects.for_render()
+            effects.for_render()
         }
     }
 
