@@ -9,7 +9,8 @@ use crate::core::state::{
 };
 use egui::{self, RichText};
 
-const SHORTCUT_ACTION_WIDTH: f32 = 96.0;
+/// The change button and the menu button beside it.
+const SHORTCUT_ACTION_WIDTH: f32 = 132.0;
 const SHORTCUT_COLUMN_GAP: f32 = 16.0;
 const SHORTCUT_MIN_KEY_WIDTH: f32 = 96.0;
 
@@ -118,27 +119,25 @@ impl SuiSuiViewApp {
             .show(ui, |ui| {
                 let (command_width, key_width, _) = shortcut_column_widths(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [command_width, 24.0],
-                        egui::Label::new(
-                            RichText::new(command.label_i18n(i18n)).color(theme::TEXT_PRIMARY),
-                        )
-                        .truncate(),
+                    // Both texts wrap: a command with several keys used to lose
+                    // all but the first ones behind the button.
+                    shortcut_cell(
+                        ui,
+                        command_width,
+                        RichText::new(command.label_i18n(i18n)).color(theme::TEXT_PRIMARY),
                     )
                     .on_hover_text(command.group_i18n(i18n));
 
-                    ui.add_sized(
-                        [key_width, 24.0],
-                        egui::Label::new(
-                            RichText::new(command_shortcut_label(&draft.key_bindings, &indices))
-                                .monospace()
-                                .color(if indices.is_empty() {
-                                    theme::TEXT_MUTED
-                                } else {
-                                    theme::TEXT_PRIMARY
-                                }),
-                        )
-                        .truncate(),
+                    shortcut_cell(
+                        ui,
+                        key_width,
+                        RichText::new(command_shortcut_label(&draft.key_bindings, &indices))
+                            .monospace()
+                            .color(if indices.is_empty() {
+                                theme::TEXT_MUTED
+                            } else {
+                                theme::TEXT_PRIMARY
+                            }),
                     )
                     .on_hover_text(command_shortcut_hover(
                         &draft.key_bindings,
@@ -595,22 +594,18 @@ fn keyboard_table_header(ui: &mut egui::Ui, i18n: I18n) {
         .show(ui, |ui| {
             let (command_width, key_width, _) = shortcut_column_widths(ui.available_width());
             ui.horizontal(|ui| {
-                ui.add_sized(
-                    [command_width, 20.0],
-                    egui::Label::new(
-                        RichText::new(i18n.text("settings.keyboard.command"))
+                for (width, key) in [
+                    (command_width, "settings.keyboard.command"),
+                    (key_width, "settings.keyboard.current_shortcut"),
+                ] {
+                    shortcut_cell(
+                        ui,
+                        width,
+                        RichText::new(i18n.text(key))
                             .strong()
                             .color(theme::TEXT_MUTED),
-                    ),
-                );
-                ui.add_sized(
-                    [key_width, 20.0],
-                    egui::Label::new(
-                        RichText::new(i18n.text("settings.keyboard.current_shortcut"))
-                            .strong()
-                            .color(theme::TEXT_MUTED),
-                    ),
-                );
+                    );
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         RichText::new(i18n.text("settings.keyboard.action"))
@@ -622,11 +617,24 @@ fn keyboard_table_header(ui: &mut egui::Ui, i18n: I18n) {
         });
 }
 
+/// One text of a table row: as wide as its column, as tall as it needs.
+fn shortcut_cell(ui: &mut egui::Ui, width: f32, text: RichText) -> egui::Response {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 24.0),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_width(width);
+            ui.add(egui::Label::new(text).wrap())
+        },
+    )
+    .inner
+}
+
 fn shortcut_column_widths(total_width: f32) -> (f32, f32, f32) {
     let reserved = SHORTCUT_ACTION_WIDTH + SHORTCUT_COLUMN_GAP;
-    let preferred_command = (total_width * 0.36).clamp(180.0, 260.0);
+    let preferred_command = (total_width * 0.36).clamp(150.0, 260.0);
     let command_width = if total_width < preferred_command + reserved + SHORTCUT_MIN_KEY_WIDTH {
-        (total_width - reserved - SHORTCUT_MIN_KEY_WIDTH).clamp(140.0, preferred_command)
+        (total_width - reserved - SHORTCUT_MIN_KEY_WIDTH).clamp(120.0, preferred_command)
     } else {
         preferred_command
     };
@@ -823,6 +831,52 @@ mod tests {
         for command in CommandId::ALL {
             let count = listed.iter().filter(|listed| **listed == command).count();
             assert_eq!(count, 1, "{command:?} is listed {count} times");
+        }
+    }
+
+    /// The keys and the buttons beside them share a row without overlapping,
+    /// and a command with several keys shows all of them.
+    #[test]
+    fn a_shortcut_row_shows_every_key_beside_its_buttons() {
+        use crate::app::ui::theme;
+        let ctx = egui::Context::default();
+        theme::apply_app_theme(&ctx);
+        let keys = "Ctrl+Right / PageDown / Space / Down / Enter";
+        for total in [400.0_f32, 460.0, 700.0] {
+            let (command, key, action) = super::shortcut_column_widths(total);
+            let mut buttons: f32 = 0.0;
+            let mut shown = None;
+            // An area only measures itself in its first pass.
+            for _ in 0..3 {
+                let output = ctx.run(egui::RawInput::default(), |ctx| {
+                    egui::Area::new("row".into()).show(ctx, |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
+                        super::shortcut_cell(ui, key, egui::RichText::new(keys).monospace());
+                        buttons = 0.0;
+                        for change in ["Change", "변경"] {
+                            let width = ui.small_button(change).rect.width()
+                                + 10.0
+                                + ui.button("...").rect.width();
+                            buttons = buttons.max(width);
+                        }
+                    });
+                });
+                shown = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() == keys => {
+                            assert!(text.galley.size().x <= key + 0.5);
+                            assert!(!text.galley.elided);
+                            Some(text.galley.rows.len())
+                        }
+                        _ => None,
+                    })
+                    .next();
+            }
+            assert!(shown.is_some_and(|rows| rows >= 1), "{total}");
+            assert!(buttons <= action, "buttons {buttons} in {action}");
+            assert!(command + key + action <= total + 0.5, "{total}");
         }
     }
 }

@@ -113,7 +113,10 @@ pub(in crate::app) fn nav_button(
 
     ui.add_sized(
         [ui.available_width(), 36.0],
+        // An empty text on the right pushes the label to the left edge.
         Button::new(nav_label(icon_code, icon_style, label, color))
+            .right_text("")
+            .wrap_mode(egui::TextWrapMode::Truncate)
             .fill(fill)
             .stroke(stroke)
             .corner_radius(CornerRadius::same(6)),
@@ -155,4 +158,49 @@ fn nav_label(
         },
     );
     job.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Icons in one column and one line per entry, also for the longest label.
+    #[test]
+    fn navigation_entries_line_up_on_the_left() {
+        let ctx = egui::Context::default();
+        theme::apply_app_theme(&ctx);
+        let mut fonts = egui::FontDefinitions::default();
+        for name in [icons::REGULAR_FONT, icons::FILLED_FONT] {
+            fonts
+                .families
+                .insert(egui::FontFamily::Name(name.into()), vec!["Hack".to_owned()]);
+        }
+        ctx.set_fonts(fonts);
+        let mut starts = Vec::new();
+        for _ in 0..3 {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::Area::new("rail".into()).show(ctx, |ui| {
+                    ui.set_width(NAV_WIDTH - 24.0);
+                    for label in ["View", "Performance", "File associations"] {
+                        nav_button(ui, false, icons::EYE, icons::IconStyle::Regular, label);
+                    }
+                });
+            });
+            starts = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if !text.galley.text().is_empty() => {
+                        Some((text.pos.x.round(), text.galley.rows.len()))
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+        assert_eq!(starts.len(), 3);
+        assert!(
+            starts.iter().all(|start| *start == (starts[0].0, 1)),
+            "{starts:?}"
+        );
+    }
 }

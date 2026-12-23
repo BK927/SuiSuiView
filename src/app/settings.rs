@@ -88,10 +88,10 @@ impl SettingsSection {
             Self::View => (icons::EYE, icons::IconStyle::Regular),
             Self::Reading => (icons::BOOKMARK, icons::IconStyle::Regular),
             Self::Rendering => (icons::IMAGE_SPARKLE, icons::IconStyle::Regular),
-            Self::Performance => (icons::LOCK_OPEN, icons::IconStyle::Regular),
+            Self::Performance => (icons::GAUGE, icons::IconStyle::Regular),
             Self::Keyboard => (icons::KEYBOARD, icons::IconStyle::Regular),
             Self::Mouse => (icons::CURSOR_CLICK, icons::IconStyle::Regular),
-            Self::Plugins => (icons::WAND, icons::IconStyle::Regular),
+            Self::Plugins => (icons::PUZZLE_PIECE, icons::IconStyle::Regular),
             #[cfg(target_os = "windows")]
             Self::FileAssociations => (icons::DOCUMENT, icons::IconStyle::Regular),
         }
