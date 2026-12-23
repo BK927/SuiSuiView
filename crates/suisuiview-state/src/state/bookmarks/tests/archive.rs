@@ -308,3 +308,36 @@ fn seed_archive_record(
         })
         .unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn a_copy_does_not_take_the_bookmarks_of_an_original_on_an_absent_drive() {
+    let Some(drive) = ('D'..='Z')
+        .rev()
+        .map(|letter| format!("{letter}:\\"))
+        .find(|root| fs::metadata(root).is_err())
+    else {
+        return; // Every letter is in use on this PC.
+    };
+    let base = unique_base("archive-bookmark-unplugged");
+    fs::create_dir_all(&base).unwrap();
+    let original = Path::new(&drive).join("book.cbz");
+    let copy = base.join("book.cbz");
+    fs::write(&copy, b"synthetic archive identity").unwrap();
+    let mut store = store_at(&base);
+    seed_archive_record(&mut store, "zip:usb", &original, 3, "004.jpg");
+    store
+        .upsert_page_bookmark("zip:usb", &original, 1, "On the drive", None)
+        .unwrap();
+
+    assert_eq!(
+        store
+            .rebase_moved_archive_page_bookmarks("zip:usb", &copy)
+            .unwrap(),
+        PageBookmarkPathRebase::Ambiguous
+    );
+    assert_eq!(
+        store.page_bookmarks("zip:usb")[0].source_path,
+        original.to_string_lossy()
+    );
+}

@@ -465,6 +465,24 @@ impl StateStore {
         let new_canonical = fs::canonicalize(new_path)?;
         let new_path = path_key(new_path);
         let now = now_unix_nanos();
+        // Look at the old files before taking the write lock: a sleeping
+        // network drive can take seconds to answer, and every other window
+        // would wait for the lock that long.
+        let Some(record) = self.read_book_record_for_bookmarks(book_id)? else {
+            return Ok(PageBookmarkPathRebase::NotNeeded);
+        };
+        let old_files: BTreeMap<String, Option<bool>> = record
+            .page_bookmarks
+            .iter()
+            .map(|bookmark| &bookmark.source_path)
+            .filter(|path| !path.is_empty() && **path != new_path)
+            .map(|path| {
+                (
+                    path.clone(),
+                    bookmark_path_rebase_candidate(path, &new_canonical),
+                )
+            })
+            .collect();
         let result = self.mutate_book_record(book_id, move |record| {
             let source_paths: BTreeSet<String> = record
                 .page_bookmarks
@@ -474,10 +492,11 @@ impl StateStore {
                 .collect();
             let mut candidates = Vec::new();
             for path in source_paths {
-                match bookmark_path_rebase_candidate(&path, &new_canonical) {
-                    Some(true) => candidates.push(path),
-                    Some(false) => {}
-                    None => return (PageBookmarkPathRebase::Ambiguous, false),
+                match old_files.get(&path) {
+                    Some(Some(true)) => candidates.push(path),
+                    Some(Some(false)) => {}
+                    // Uninspectable, or added by another window just now.
+                    Some(None) | None => return (PageBookmarkPathRebase::Ambiguous, false),
                 }
             }
 
@@ -667,9 +686,24 @@ fn missing_book_record_error() -> std::io::Error {
 fn bookmark_path_rebase_candidate(old_path: &str, new_canonical: &Path) -> Option<bool> {
     match fs::canonicalize(old_path) {
         Ok(old_canonical) => Some(old_canonical == new_canonical),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(true),
+        // Windows also reports "not found" for an unplugged drive and an
+        // offline share. Their files are away, not moved.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            volume_is_present(Path::new(old_path)).then_some(true)
+        }
         Err(_) => None,
     }
+}
+
+/// Whether the drive or share that holds `path` can be reached. A path
+/// without one (relative) counts as present.
+fn volume_is_present(path: &Path) -> bool {
+    use std::path::Component;
+    let root: std::path::PathBuf = path
+        .components()
+        .take_while(|part| matches!(part, Component::Prefix(_) | Component::RootDir))
+        .collect();
+    root.as_os_str().is_empty() || fs::metadata(&root).is_ok()
 }
 
 pub(super) fn page_bookmark_entries_for_book(book: &BookRecord) -> Vec<PageBookmarkEntry> {
