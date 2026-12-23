@@ -60,7 +60,7 @@ pub(super) fn read_cached_thumbnail(
     match fs::read(&entry.path) {
         Ok(bytes) => decode_thumbnail_png(&bytes).map(Some),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("북마크 썸네일 캐시를 읽을 수 없습니다: {error}")),
+        Err(error) => Err(format!("책갈피 썸네일 캐시를 읽을 수 없습니다: {error}")),
     }
 }
 
@@ -72,18 +72,18 @@ pub(super) fn store_cached_thumbnail(
     let parent = entry
         .path
         .parent()
-        .ok_or_else(|| "북마크 썸네일 캐시 경로가 올바르지 않습니다.".to_owned())?;
+        .ok_or_else(|| "책갈피 썸네일 캐시 경로가 올바르지 않습니다.".to_owned())?;
     fs::create_dir_all(parent)
-        .map_err(|error| format!("북마크 썸네일 캐시 폴더를 만들 수 없습니다: {error}"))?;
+        .map_err(|error| format!("책갈피 썸네일 캐시 폴더를 만들 수 없습니다: {error}"))?;
     let bytes = encode_thumbnail_png(image)?;
     let temp_path = parent.join(format!("{}.{}.tmp", entry.key, std::process::id()));
     fs::write(&temp_path, bytes)
-        .map_err(|error| format!("북마크 썸네일 캐시를 쓸 수 없습니다: {error}"))?;
+        .map_err(|error| format!("책갈피 썸네일 캐시를 쓸 수 없습니다: {error}"))?;
     if entry.path.exists() {
         let _ = fs::remove_file(&entry.path);
     }
     fs::rename(&temp_path, &entry.path)
-        .map_err(|error| format!("북마크 썸네일 캐시를 저장할 수 없습니다: {error}"))?;
+        .map_err(|error| format!("책갈피 썸네일 캐시를 저장할 수 없습니다: {error}"))?;
     if prune_after_store {
         prune_bookmark_thumbnail_cache()
     } else {
@@ -214,15 +214,15 @@ fn collect_thumbnail_cache_files(dir: &Path, files: &mut Vec<CacheFile>) -> Resu
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("북마크 썸네일 캐시를 정리할 수 없습니다: {error}")),
+        Err(error) => return Err(format!("책갈피 썸네일 캐시를 정리할 수 없습니다: {error}")),
     };
 
     for entry in entries {
         let entry = entry
-            .map_err(|error| format!("북마크 썸네일 캐시 항목을 읽을 수 없습니다: {error}"))?;
+            .map_err(|error| format!("책갈피 썸네일 캐시 항목을 읽을 수 없습니다: {error}"))?;
         let path = entry.path();
         let metadata = entry.metadata().map_err(|error| {
-            format!("북마크 썸네일 캐시 메타데이터를 읽을 수 없습니다: {error}")
+            format!("책갈피 썸네일 캐시 메타데이터를 읽을 수 없습니다: {error}")
         })?;
         if metadata.is_dir() {
             collect_thumbnail_cache_files(&path, files)?;

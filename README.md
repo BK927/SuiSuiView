@@ -234,13 +234,19 @@ in Settings (`F5`) > Rendering and restart the app.
 - `F5`: settings.
 - `F1`: app information and third-party open-source notices.
 
-Right-click opens a context menu with common open, navigation, view, processing,
-delete, copy, and window actions.
+Right-click opens a context menu with common open, bookmark, navigation, view,
+copy, delete, and window actions.
+
+In a book with several pages, move the pointer to the bottom of the viewer for a
+bar that jumps to any page (Settings > View turns it off). In fullscreen the top
+bar appears only while the pointer is at the top. At the end of an archive, a
+prompt offers the next file; turning the page once more also opens it.
 
 When `[` or `]` opens a neighboring book, the current view mode carries over if
 that book does not already have a saved reading position.
 
-`T` (rebindable in Settings > Keyboard, also in the right-click menu) replaces
+`T` (rebindable in Settings > Keyboard, also in the top bar and the right-click
+menu) replaces
 the viewer with a grid of the current book's page thumbnails. Arrow keys,
 `PgUp`/`PgDn` and `Home`/`End` move the selection, `Enter` or a click jumps to
 that page, and `Esc` or `T` closes the grid. Right-to-left books fill each row
@@ -661,8 +667,8 @@ the job runs.
 - `F2` or `Ctrl+O`: open a file.
 - `F`: open a folder.
 - `F4`: close the current book.
-- `Esc`: close an open settings or information window first; otherwise exit
-  when enabled in settings. While recording a shortcut, cancel recording first.
+- `Esc`: close an open settings or information window first, then leave
+  fullscreen; otherwise exit when enabled in settings. While recording a shortcut, cancel recording first.
 - `X` or `Ctrl+W`: exit.
 - `F11`, `Alt+Enter`, or `N`: fullscreen.
 - `M`: maximize or restore.

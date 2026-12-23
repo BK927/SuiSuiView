@@ -189,7 +189,7 @@ mod tests {
         );
         assert_eq!(
             page_missing_message(korean, "002.jpg"),
-            "이 북마크의 페이지 파일을 찾을 수 없습니다: 002.jpg"
+            "이 책갈피의 페이지 파일을 찾을 수 없습니다: 002.jpg"
         );
         let page = MissingNote::page(english, "chapter\\002.jpg");
         assert_eq!(page.label, "Page missing");
@@ -199,6 +199,6 @@ mod tests {
         );
         let file = MissingNote::file(korean, "C:/books/private folder/book.cbz");
         assert_eq!(file.label, "파일 없음");
-        assert_eq!(file.note, "이 북마크의 파일을 찾을 수 없습니다: book.cbz");
+        assert_eq!(file.note, "이 책갈피의 파일을 찾을 수 없습니다: book.cbz");
     }
 }

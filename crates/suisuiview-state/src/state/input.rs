@@ -144,7 +144,7 @@ impl CommandId {
             Self::ToggleFullscreen => "전체화면 전환",
             Self::ToggleMaximized => "최대화/복원",
             Self::Minimize => "최소화",
-            Self::OpenSettings => "환경설정",
+            Self::OpenSettings => "설정",
             Self::OpenAbout => "정보",
             Self::ToggleAlwaysOnTop => "항상 위 전환",
             Self::NextPage => "다음 페이지",
@@ -196,8 +196,8 @@ impl CommandId {
             Self::CopyPageImage => "현재 페이지 복사",
             Self::CopyDisplayImage => "현재 표시 복사",
             Self::CopyPath => "현재 경로 복사",
-            Self::ToggleCurrentPageBookmark => "현재 페이지 북마크",
-            Self::ToggleBookmarkPopover => "북마크 열기",
+            Self::ToggleCurrentPageBookmark => "현재 페이지 책갈피",
+            Self::ToggleBookmarkPopover => "책갈피 열기",
         }
     }
 
@@ -329,7 +329,7 @@ impl CommandId {
             | Self::FilterNone
             | Self::FilterSmooth
             | Self::FilterSmoothSharpen
-            | Self::ToggleGamma => "영상 처리",
+            | Self::ToggleGamma => "이미지 보정",
             Self::DeleteRecycle
             | Self::DeletePermanent
             | Self::CopyPageImage

@@ -276,6 +276,6 @@ mod tests {
         let korean = bookmark_file_missing_message(I18n::resolved(ResolvedLanguage::KoKr), path);
 
         assert_eq!(english, "This bookmark's file no longer exists: 002.jpg");
-        assert_eq!(korean, "이 북마크의 파일을 찾을 수 없습니다: 002.jpg");
+        assert_eq!(korean, "이 책갈피의 파일을 찾을 수 없습니다: 002.jpg");
     }
 }
