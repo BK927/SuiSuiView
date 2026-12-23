@@ -337,7 +337,7 @@ impl SuiSuiViewApp {
         }
         self.paint_filename_overlay(ctx, &painter, rect);
         self.paint_debug_compare_overlay(ctx, &painter, rect);
-        self.paint_page_arrows(ctx, &painter, rect);
+        self.paint_page_arrows(ctx, &painter, &response);
     }
 
     fn paint_filename_overlay(&self, ctx: &egui::Context, painter: &egui::Painter, rect: Rect) {

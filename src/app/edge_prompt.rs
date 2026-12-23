@@ -10,13 +10,18 @@ const EDGE_PROMPT_AUTO_DISMISS: Duration = Duration::from_millis(1200);
 pub(in crate::app) struct EdgePrompt {
     pub(in crate::app) direction: NavigationDirection,
     opened_at: Instant,
+    /// The egui pass of the turn that last asked for this prompt. When that
+    /// was a click (a page arrow, a toolbar button), the same click is still
+    /// in this pass's input and must not count as a click beside the prompt.
+    pub(in crate::app) requested_pass: u64,
 }
 
 impl EdgePrompt {
-    pub(in crate::app) fn new(direction: NavigationDirection) -> Self {
+    pub(in crate::app) fn new(direction: NavigationDirection, requested_pass: u64) -> Self {
         Self {
             direction,
             opened_at: Instant::now(),
+            requested_pass,
         }
     }
 }
@@ -108,7 +113,7 @@ impl SuiSuiViewApp {
                 .is_some_and(|pos| prompt_rect.contains(pos));
             (clicked_outside, hovered)
         });
-        if clicked_outside {
+        if clicked_outside && prompt.requested_pass != ctx.cumulative_pass_nr() {
             self.session.edge_prompt = None;
             return;
         }
@@ -166,6 +171,7 @@ mod tests {
         let prompt = EdgePrompt {
             direction: NavigationDirection::Forward,
             opened_at,
+            requested_pass: 0,
         };
 
         assert!(!edge_prompt_should_auto_dismiss(
@@ -186,6 +192,7 @@ mod tests {
         let prompt = EdgePrompt {
             direction: NavigationDirection::Forward,
             opened_at,
+            requested_pass: 0,
         };
 
         assert!(!edge_prompt_should_auto_dismiss(

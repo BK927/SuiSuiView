@@ -140,7 +140,7 @@ fn read_for_a_while(session: &mut ReaderSession) {
         remaining: 2,
     });
     session.page_turn_paint_hold = true;
-    session.edge_prompt = Some(EdgePrompt::new(NavigationDirection::Forward));
+    session.edge_prompt = Some(EdgePrompt::new(NavigationDirection::Forward, 0));
     session.refresh_inflight = Some(RefreshTicket {
         book_id: "a".to_owned(),
         opened_path: PathBuf::from("a.zip"),

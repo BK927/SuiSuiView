@@ -21,34 +21,23 @@ use wheel::{route_wheel_scroll, WheelBehavior, WheelScrollRoute};
 const VIEW_TARGET_SETTLE_DELAY: Duration = Duration::from_millis(250);
 
 impl SuiSuiViewApp {
-    pub(in crate::app) fn paint_page_arrows(
-        &mut self,
-        ctx: &egui::Context,
-        painter: &egui::Painter,
-        rect: Rect,
-    ) {
+    /// The page arrow shown for the pointer's place in the viewer, with its
+    /// button rect.
+    fn page_arrow(&self, ctx: &egui::Context, rect: Rect) -> Option<(NavigationDirection, Rect)> {
         if !self.settings.show_page_arrows
             || self.session.source.is_none()
             || self.delete_in_progress()
         {
-            return;
+            return None;
         }
-        let Some(pointer_pos) = ctx.pointer_hover_pos() else {
-            return;
-        };
-        if !rect.contains(pointer_pos) {
-            return;
-        }
+        let pointer_pos = ctx.pointer_hover_pos().filter(|pos| rect.contains(*pos))?;
         let zone_width = rect.width().clamp(56.0, 96.0);
-        let side = if pointer_pos.x <= rect.left() + zone_width {
-            Some((ui::icons::CHEVRON_LEFT, NavigationDirection::Backward))
+        let direction = if pointer_pos.x <= rect.left() + zone_width {
+            NavigationDirection::Backward
         } else if pointer_pos.x >= rect.right() - zone_width {
-            Some((ui::icons::CHEVRON_RIGHT, NavigationDirection::Forward))
+            NavigationDirection::Forward
         } else {
-            None
-        };
-        let Some((icon, direction)) = side else {
-            return;
+            return None;
         };
         let button_rect = Rect::from_center_size(
             egui::pos2(
@@ -61,6 +50,40 @@ impl SuiSuiViewApp {
             ),
             egui::vec2(52.0, 76.0),
         );
+        Some((direction, button_rect))
+    }
+
+    /// The page arrow clicked in this pass. The arrow is painted, not a
+    /// widget, so it goes by the viewer's own click: a dialog or window above
+    /// the arrow takes that click instead. The position comes from the response
+    /// because egui has already forgotten `press_origin` when a click completes;
+    /// the arrows compared against it and never reacted to a click.
+    fn clicked_page_arrow(
+        &self,
+        ctx: &egui::Context,
+        viewer: &egui::Response,
+    ) -> Option<NavigationDirection> {
+        let clicked_at = viewer
+            .clicked()
+            .then(|| viewer.interact_pointer_pos())
+            .flatten()?;
+        let (direction, button_rect) = self.page_arrow(ctx, viewer.rect)?;
+        button_rect.contains(clicked_at).then_some(direction)
+    }
+
+    pub(in crate::app) fn paint_page_arrows(
+        &mut self,
+        ctx: &egui::Context,
+        painter: &egui::Painter,
+        viewer: &egui::Response,
+    ) {
+        let Some((direction, button_rect)) = self.page_arrow(ctx, viewer.rect) else {
+            return;
+        };
+        let icon = match direction {
+            NavigationDirection::Backward => ui::icons::CHEVRON_LEFT,
+            NavigationDirection::Forward => ui::icons::CHEVRON_RIGHT,
+        };
         painter.rect_filled(
             button_rect,
             8.0,
@@ -73,18 +96,10 @@ impl SuiSuiViewApp {
             ui::icons::icon_font(ui::icons::IconStyle::Regular, 32.0),
             ui::theme::TEXT_PRIMARY,
         );
-        let clicked_arrow_zone = ctx.input(|input| {
-            input.pointer.primary_released()
-                && input
-                    .pointer
-                    .press_origin()
-                    .is_some_and(|origin| button_rect.contains(origin))
-        });
-        if clicked_arrow_zone {
-            match direction {
-                NavigationDirection::Forward => self.next_page(),
-                NavigationDirection::Backward => self.previous_page(),
-            }
+        match self.clicked_page_arrow(ctx, viewer) {
+            Some(NavigationDirection::Forward) => self.next_page(),
+            Some(NavigationDirection::Backward) => self.previous_page(),
+            None => {}
         }
     }
 
@@ -284,7 +299,8 @@ impl SuiSuiViewApp {
             self.handle_strip_pointer(ui, response);
             return;
         }
-        if response.double_clicked() {
+        // Two quick clicks on an arrow are two page turns.
+        if response.double_clicked() && self.clicked_page_arrow(ui.ctx(), response).is_none() {
             if let Some(command) =
                 command_for_mouse_gesture(MouseGesture::DoubleClick, &self.settings)
             {

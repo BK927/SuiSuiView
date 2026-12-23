@@ -233,10 +233,14 @@ impl SuiSuiViewApp {
         if self.session.source.is_none() {
             return;
         }
+        let pass = self.egui_ctx.cumulative_pass_nr();
         if !should_open_edge_prompt(self.session.edge_prompt, direction) {
+            if let Some(prompt) = self.session.edge_prompt.as_mut() {
+                prompt.requested_pass = pass;
+            }
             return;
         }
-        self.session.edge_prompt = Some(EdgePrompt::new(direction));
+        self.session.edge_prompt = Some(EdgePrompt::new(direction, pass));
     }
 
     pub(in crate::app) fn edge_page_action_for_current_book(&self) -> EdgePageAction {

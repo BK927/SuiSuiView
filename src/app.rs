@@ -3258,31 +3258,146 @@ mod tests {
         app.session.current_page = 1;
         app.set_pending_delete_job_for_test(book_path);
 
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
-        // Right arrow button is centered at (rect.right() - 42, rect.center().y).
-        let arrow_pos = egui::pos2(rect.right() - 42.0, rect.center().y);
-
-        // Press then release directly on the right page-arrow zone while delete is running.
-        for pressed in [true, false] {
-            let mut input = egui::RawInput::default();
-            input.events.push(egui::Event::PointerMoved(arrow_pos));
-            input.events.push(egui::Event::PointerButton {
-                pos: arrow_pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            });
-            let _ = ctx.run(input, |ctx| {
-                app.paint_page_arrows(
-                    ctx,
-                    &ctx.layer_painter(egui::LayerId::background()),
-                    rect,
-                );
-            });
-        }
+        // Click the right page arrow while the delete is running.
+        click_viewer(&mut app, &ctx, NEXT_ARROW, 0.0, false);
 
         assert_eq!(app.session.current_page, 1);
         assert!(app.session.pending_page_turn.is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    const VIEWER: egui::Rect =
+        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1000.0, 800.0));
+    /// The centre of the right page arrow in `VIEWER`.
+    const NEXT_ARROW: egui::Pos2 = egui::pos2(958.0, 400.0);
+
+    /// One pass over the viewer and the edge prompt, in `update_frame`'s order,
+    /// optionally under a modal layer like the delete dialog's.
+    fn viewer_pass(
+        app: &mut super::SuiSuiViewApp,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        time: f64,
+        covered: bool,
+    ) -> Vec<egui::ViewportCommand> {
+        let input = egui::RawInput {
+            screen_rect: Some(VIEWER),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| app.show_viewer(ui, ctx));
+            app.show_edge_prompt(ctx);
+            if covered {
+                egui::Area::new(egui::Id::new("test-modal"))
+                    .fixed_pos(VIEWER.min)
+                    .order(egui::Order::Foreground)
+                    .show(ctx, |ui| {
+                        ui.allocate_exact_size(VIEWER.size(), egui::Sense::click());
+                    });
+            }
+        });
+        output
+            .viewport_output
+            .into_values()
+            .flat_map(|viewport| viewport.commands)
+            .collect()
+    }
+
+    /// Move to `pos`, press and release, 50 ms apart from `time` on.
+    fn click_viewer(
+        app: &mut super::SuiSuiViewApp,
+        ctx: &egui::Context,
+        pos: egui::Pos2,
+        time: f64,
+        covered: bool,
+    ) -> Vec<egui::ViewportCommand> {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // egui routes a press by the widgets of the pass before it.
+        let mut commands = viewer_pass(
+            app,
+            ctx,
+            vec![egui::Event::PointerMoved(pos)],
+            time,
+            covered,
+        );
+        commands.extend(viewer_pass(
+            app,
+            ctx,
+            vec![button(true)],
+            time + 0.05,
+            covered,
+        ));
+        commands.extend(viewer_pass(
+            app,
+            ctx,
+            vec![button(false)],
+            time + 0.10,
+            covered,
+        ));
+        commands
+    }
+
+    fn maximizes(commands: &[egui::ViewportCommand]) -> bool {
+        commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::Maximized(_)))
+    }
+
+    #[test]
+    fn page_arrow_clicks_only_turn_pages() {
+        let dir = temp_test_dir("page-arrow-clicks");
+        let (mut app, ctx, _) = strip_test_app(&dir, "arrow-book", 9, false);
+        app.view_mode = ViewMode::Single;
+
+        // Two quick clicks are two turns, not the double-click command.
+        let mut commands = click_viewer(&mut app, &ctx, NEXT_ARROW, 1.0, false);
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(1));
+        commands.extend(click_viewer(&mut app, &ctx, NEXT_ARROW, 1.15, false));
+        assert_eq!(app.session.queued_page_turns.map(|q| q.remaining), Some(1));
+        assert!(!maximizes(&commands), "{commands:?}");
+
+        // Beside the arrow the double click still runs its command.
+        app.clear_pending_page_turns();
+        let middle = VIEWER.center();
+        let mut commands = click_viewer(&mut app, &ctx, middle, 5.0, false);
+        commands.extend(click_viewer(&mut app, &ctx, middle, 5.15, false));
+        assert!(maximizes(&commands), "{commands:?}");
+        assert!(app.session.pending_page_turn.is_none());
+
+        // A dialog above the arrow takes the click.
+        for time in [9.0, 10.0] {
+            click_viewer(&mut app, &ctx, NEXT_ARROW, time, true);
+        }
+        assert!(app.session.pending_page_turn.is_none());
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_edge_prompt_survives_the_click_that_opens_it() {
+        let dir = temp_test_dir("edge-prompt-click");
+        let (mut app, ctx, _) = strip_test_app(&dir, "prompt-book", 3, false);
+        app.view_mode = ViewMode::Single;
+        app.settings.archive_edge_page_action = crate::core::state::EdgePageAction::Ask;
+        app.session.current_page = 2;
+
+        click_viewer(&mut app, &ctx, NEXT_ARROW, 1.0, false);
+        assert!(app.session.edge_prompt.is_some(), "closed by its own click");
+        // Asking again keeps it, a click beside it closes it.
+        click_viewer(&mut app, &ctx, NEXT_ARROW, 2.0, false);
+        assert!(app.session.edge_prompt.is_some());
+        click_viewer(&mut app, &ctx, egui::pos2(500.0, 100.0), 3.0, false);
+        assert!(app.session.edge_prompt.is_none());
+        drop(app);
         let _ = fs::remove_dir_all(&dir);
     }
 

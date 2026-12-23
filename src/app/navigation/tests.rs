@@ -110,7 +110,7 @@ fn opposite_page_turn_clears_single_queued_turn() {
 
 #[test]
 fn edge_prompt_reuses_same_direction_timer() {
-    let prompt = EdgePrompt::new(NavigationDirection::Backward);
+    let prompt = EdgePrompt::new(NavigationDirection::Backward, 0);
 
     assert!(!should_open_edge_prompt(
         Some(prompt),
