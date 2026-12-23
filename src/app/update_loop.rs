@@ -115,6 +115,9 @@ impl SuiSuiViewApp {
         record_update_phase!("status_surfaces");
 
         self.drain_cpu_adjustments(ctx);
+        // A turn may have been waiting for a correction, or for one that was
+        // just turned off.
+        self.commit_pending_page_turn_if_ready();
         self.expire_sibling_book_hold_if_due();
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -141,6 +144,7 @@ impl SuiSuiViewApp {
         self.drive_queued_sibling_book_turn(ctx);
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("post_viewer");
+        self.request_upcoming_cpu_adjustments();
         self.prewarm_neighbor_textures(ctx);
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         perf::record_app_update_phase(phase_started, "prewarm_neighbor_textures");

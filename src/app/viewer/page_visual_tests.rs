@@ -255,3 +255,180 @@ fn oversized_page_with_wgsl_effects_adjusts_on_the_cpu_worker() {
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A book on the Glow renderer, where the CPU worker applies corrections.
+fn corrected_book_app(name: &str, pages: usize) -> (SuiSuiViewApp, egui::Context, PathBuf) {
+    struct Book {
+        path: PathBuf,
+        pages: usize,
+    }
+    impl BookSource for Book {
+        fn title(&self) -> &str {
+            "corrected"
+        }
+        fn source_path(&self) -> &Path {
+            &self.path
+        }
+        fn book_id(&self) -> &str {
+            "corrected-book"
+        }
+        fn page_count(&self) -> usize {
+            self.pages
+        }
+        fn page_name(&self, index: usize) -> Option<&str> {
+            (index < self.pages).then_some("page.png")
+        }
+        fn read_page(&self, _index: usize) -> Result<Vec<u8>, SourceError> {
+            unreachable!("the decoded pages are inserted directly")
+        }
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("suisuiview-app-{name}-{stamp}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = SuiSuiViewApp::new(
+        AppRuntime::new(ctx.clone(), StartupReveal::HostManaged),
+        StateStore::open_in(&dir),
+        None,
+        None,
+        None,
+    );
+    assert!(!app.can_paint_wgsl_effects());
+    app.session.source = Some(Arc::new(Book {
+        path: dir.join("book.cbz"),
+        pages,
+    }));
+    app.session.book_id = Some("corrected-book".to_owned());
+    app.view_mode = crate::app::viewer::ViewMode::Single;
+    app.session.effects.invert_colors = true;
+    let target = app.session.target_long_edge;
+    for index in 0..pages {
+        let key = app.page_key_at(index, target).expect("page key");
+        app.session
+            .decoded_pages
+            .put(key, static_page([16, 16], target));
+    }
+    (app, ctx, dir)
+}
+
+/// The parts of a frame that matter here, in the order of `update_frame`.
+/// Returns whether the page on screen was painted from a finished texture.
+fn corrected_frame(app: &mut SuiSuiViewApp, ctx: &egui::Context) -> bool {
+    app.drain_cpu_adjustments(ctx);
+    app.commit_pending_page_turn_if_ready();
+    let target = app.session.target_long_edge;
+    let visual = app.page_visual(ctx, app.session.current_page, target);
+    app.prune_cpu_adjustments();
+    app.drive_queued_page_turn_after_paint(ctx);
+    app.request_upcoming_cpu_adjustments();
+    matches!(visual, PageVisual::Ready { .. })
+}
+
+fn corrected_texture(app: &SuiSuiViewApp, index: usize) -> bool {
+    let page = app
+        .page_key_at(index, app.session.target_long_edge)
+        .unwrap();
+    let key = TextureCacheKey {
+        page,
+        effects: app.display_effects(),
+        sampling: app.texture_sampling_for_page_key(page),
+    };
+    app.session.textures.peek(&key).is_some()
+}
+
+fn run_until(
+    app: &mut SuiSuiViewApp,
+    ctx: &egui::Context,
+    mut done: impl FnMut(&SuiSuiViewApp, bool) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let painted = corrected_frame(app, ctx);
+        if done(app, painted) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the correction did not finish");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_corrected_page_turn_never_shows_the_placeholder() {
+    let (mut app, ctx, dir) = corrected_book_app("corrected-turn", 5);
+    run_until(&mut app, &ctx, |_, painted| painted);
+
+    // A jump nothing was prepared for: the old page stays until the new one
+    // is corrected.
+    app.jump_to_page(3, crate::core::worker::NavigationDirection::Forward);
+    assert_eq!(app.session.current_page, 0);
+    run_until(&mut app, &ctx, |app, painted| {
+        assert!(painted, "placeholder on page {}", app.session.current_page);
+        app.session.current_page == 3
+    });
+
+    // Turning the correction off releases a turn that waits for one.
+    app.jump_to_page(1, crate::core::worker::NavigationDirection::Backward);
+    assert!(app.session.pending_page_turn.is_some());
+    app.session.effects.invert_colors = false;
+    assert!(corrected_frame(&mut app, &ctx));
+    assert_eq!(app.session.current_page, 1);
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn only_the_next_turn_is_corrected_ahead_and_it_turns_at_once() {
+    let (mut app, ctx, dir) = corrected_book_app("corrected-ahead", 5);
+    run_until(&mut app, &ctx, |app, _| corrected_texture(app, 1));
+    // Settled: nothing further ahead, and nothing done twice.
+    for _ in 0..20 {
+        corrected_frame(&mut app, &ctx);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!((2..5).all(|index| !corrected_texture(&app, index)));
+    assert_eq!(app.session.textures.len(), 2);
+
+    app.next_page();
+    assert_eq!(app.session.current_page, 1);
+    assert!(app.session.pending_page_turn.is_none());
+    assert!(corrected_frame(&mut app, &ctx));
+
+    // While a control is dragged, the page on screen has the worker to itself.
+    ctx.input_mut(|input| {
+        input.pointer = {
+            let mut down = egui::RawInput::default();
+            down.events.push(egui::Event::PointerButton {
+                pos: egui::pos2(1.0, 1.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            });
+            let held = egui::Context::default();
+            let _ = held.run(down, |_| {});
+            held.input(|input| input.pointer.clone())
+        }
+    });
+    app.session.effects.tone.brightness_pct = 10;
+    run_until(&mut app, &ctx, |app, _| corrected_texture(app, 1));
+    for _ in 0..20 {
+        corrected_frame(&mut app, &ctx);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!corrected_texture(&app, 2));
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_turn_does_not_wait_for_a_correction_that_cannot_come() {
+    let (mut app, ctx, dir) = corrected_book_app("corrected-unavailable", 3);
+    app.fail_cpu_adjustments();
+    app.next_page();
+    assert_eq!(app.session.current_page, 1);
+    assert!(!corrected_frame(&mut app, &ctx));
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}

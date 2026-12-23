@@ -622,8 +622,12 @@ impl SuiSuiViewApp {
             let Some(key) = self.page_key_at(*index, self.session.target_long_edge) else {
                 return false;
             };
+            // With corrections on, the decoded page alone is not what will be
+            // shown: turning to it early flashed the loading placeholder.
             self.session.page_errors.contains_key(&key)
-                || self.final_quality_page_key(key).is_some()
+                || self
+                    .final_quality_page_key(key)
+                    .is_some_and(|page| self.page_adjustment_settled(page))
         })
     }
 

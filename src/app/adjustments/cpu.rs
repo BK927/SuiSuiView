@@ -1,4 +1,4 @@
-use crate::app::{PageCacheKey, SuiSuiViewApp, TextureCacheKey, TextureEntry};
+use crate::app::{PageCacheKey, SuiSuiViewApp, TextureCacheKey, TextureEntry, ViewMode};
 use crate::core::effects::{apply_effects_to_owned_image, ImageFilter, ViewEffects};
 use crate::core::state::CpuScaleFilter;
 use crate::core::worker::{color_image_within_texture_limit, fit_size_within_limit, PagePixels};
@@ -449,12 +449,122 @@ impl SuiSuiViewApp {
         for index in self.visible_page_indices() {
             add_page(index, self.session.target_long_edge);
         }
+        for index in self.upcoming_turn_indices() {
+            add_page(index, self.session.target_long_edge);
+        }
         if let Some(transition) = &self.session.transition {
             for &index in &transition.from_indices {
                 add_page(index, transition.target_long_edge);
             }
         }
         worker.retain(book, &keys);
+    }
+
+    /// The corrected texture a decoded page is painted from, or `None` when it
+    /// needs none: no correction is on, or the GPU applies it while painting.
+    fn adjusted_texture_key(&self, page: PageCacheKey) -> Option<TextureCacheKey> {
+        let effects = self.display_effects();
+        if effects == ViewEffects::default() {
+            return None;
+        }
+        let size = self.session.decoded_pages.peek(&page)?.image_size();
+        let max_texture_side = self.egui_ctx.input(|input| input.max_texture_side);
+        (!self.page_uses_wgsl_paint(size, max_texture_side)).then(|| TextureCacheKey {
+            page,
+            effects,
+            sampling: self.texture_sampling_for_page_key(page),
+        })
+    }
+
+    /// Whether showing this decoded page would not have to wait for its
+    /// correction. A page that cannot be corrected counts as settled: waiting
+    /// would never end, and painting it says what is wrong.
+    pub(in crate::app) fn page_adjustment_settled(&self, page: PageCacheKey) -> bool {
+        let Some(key) = self.adjusted_texture_key(page) else {
+            return true;
+        };
+        if self.session.textures.peek(&key).is_some() || self.adjustments.cpu_error.is_some() {
+            return true;
+        }
+        self.session
+            .decoded_pages
+            .peek(&page)
+            .is_some_and(|decoded| {
+                Input {
+                    book: self.gpu_paint_book_key(),
+                    key,
+                    pixels: decoded.pixels.clone(),
+                    size: decoded.image_size(),
+                    max_texture_side: self.egui_ctx.input(|input| input.max_texture_side),
+                    downscale_filter: self.settings.expert_downscale.cpu.filter(),
+                }
+                .reservation_bytes()
+                .is_none()
+            })
+    }
+
+    /// Pages of the turn being made, or else of the next one in the reading
+    /// direction. Empty in the strip, which has no turns.
+    pub(in crate::app) fn upcoming_turn_indices(&self) -> Vec<usize> {
+        if self.view_mode == ViewMode::VerticalStrip {
+            return Vec::new();
+        }
+        let target = match self.session.pending_page_turn {
+            Some(pending) => Some(pending.target),
+            None if self.settings.prefetch_enabled => self
+                .page_turn_target_from(self.session.current_page, self.session.last_nav_direction),
+            None => None,
+        };
+        target.map_or_else(Vec::new, |page| self.spread_indices_for(page))
+    }
+
+    /// Correct the upcoming pages before they are shown. A page turn waits for
+    /// the corrected picture (`page_turn_target_ready`), so without this every
+    /// turn would take that long; it costs one more corrected turn in memory.
+    pub(in crate::app) fn request_upcoming_cpu_adjustments(&mut self) {
+        if self.display_effects() == ViewEffects::default() || self.adjustments.cpu_error.is_some()
+        {
+            return;
+        }
+        let target_long_edge = self.session.target_long_edge;
+        let final_key = |app: &Self, index| {
+            app.page_key_at(index, target_long_edge)
+                .and_then(|key| app.final_quality_page_key(key))
+        };
+        // The pages on screen come first, and while a slider is dragged they
+        // change with every step: a neighbour would only delay them.
+        if self.session.pending_page_turn.is_none()
+            && (self.egui_ctx.input(|input| input.pointer.any_down())
+                || !self.visible_page_indices().into_iter().all(|index| {
+                    final_key(self, index).is_some_and(|key| self.page_adjustment_settled(key))
+                }))
+        {
+            return;
+        }
+        let max_texture_side = self.egui_ctx.input(|input| input.max_texture_side);
+        let downscale_filter = self.settings.expert_downscale.cpu.filter();
+        for index in self.upcoming_turn_indices() {
+            let Some(page) = final_key(self, index) else {
+                continue;
+            };
+            if self.page_adjustment_settled(page) {
+                continue;
+            }
+            let (Some(key), Some(decoded)) = (
+                self.adjusted_texture_key(page),
+                self.session.decoded_pages.peek(&page).cloned(),
+            ) else {
+                continue;
+            };
+            // A failure is reported when the page itself is painted.
+            let _ = self.request_cpu_adjustment(
+                key,
+                decoded.pixels.clone(),
+                decoded.image_size(),
+                max_texture_side,
+                downscale_filter,
+            );
+        }
     }
 
     pub(in crate::app) fn drain_cpu_adjustments(&mut self, ctx: &egui::Context) {
@@ -506,6 +616,13 @@ impl SuiSuiViewApp {
         if uploaded {
             self.prune_texture_cache();
         }
+    }
+
+    /// As after the worker stopped for good.
+    #[cfg(test)]
+    pub(in crate::app) fn fail_cpu_adjustments(&mut self) {
+        self.adjustments.cpu = None;
+        self.adjustments.cpu_error = Some("CPU adjustment worker stopped".to_owned());
     }
 
     /// Whether the worker has this exact request queued or running.

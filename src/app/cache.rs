@@ -306,6 +306,18 @@ impl SuiSuiViewApp {
             pinned.extend(self.normal_navigation_pin_keys_for_visible_pages());
         }
         pinned.extend(self.oversized_stand_ins());
+        if self.display_effects() != ViewEffects::default() {
+            // Corrected ahead of their turn. Evicted before it, they would be
+            // corrected again at once, over and over.
+            pinned.extend(
+                self.upcoming_turn_indices()
+                    .into_iter()
+                    .filter_map(|index| {
+                        self.page_key_at(index, self.session.target_long_edge)
+                            .and_then(|key| self.final_quality_page_key(key))
+                    }),
+            );
+        }
         pinned.extend(self.full_quality_prefetch_pin_keys());
         pinned.extend(self.queued_page_turn_pin_keys());
         pinned.extend(self.debug_compare_pin_keys());
