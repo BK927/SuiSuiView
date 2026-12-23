@@ -19,9 +19,9 @@ use super::animation::BookAnimationState;
 use super::overview::OverviewSession;
 use super::upscale_probe::PageProbeResult;
 use super::{
-    CurrentViewState, EdgePrompt, OpenOrigin, PageCacheKey, PageMetrics, PendingDeleteDialog,
-    PendingPageTurn, QueuedPageTurns, RefreshTicket, StripAnchor, TextureCacheKey, TextureEntry,
-    Transition, ViewTargetSettle,
+    CurrentViewState, EdgePrompt, OpenOrigin, PageCacheKey, PageMetrics, PageTurnKind,
+    PendingDeleteDialog, PendingPageTurn, QueuedPageTurns, RefreshTicket, StripAnchor,
+    TextureCacheKey, TextureEntry, Transition, ViewTargetSettle,
 };
 use crate::core::effects::ViewEffects;
 use crate::core::source::{PageId, SharedSource};
@@ -134,6 +134,9 @@ pub(in crate::app) struct ReaderSession {
     // Page turns inside the book.
     pub(in crate::app) transition: Option<Transition>,
     pub(in crate::app) pending_page_turn: Option<PendingPageTurn>,
+    /// How the current page was reached in Smart two-page mode. `Jump` for a
+    /// freshly opened book: it opens at a remembered page, not at a spread.
+    pub(in crate::app) smart_page_reached_by: PageTurnKind,
     pub(in crate::app) queued_page_turns: Option<QueuedPageTurns>,
     pub(in crate::app) page_turn_paint_hold: bool,
     #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -197,6 +200,7 @@ impl ReaderSession {
             book_upscale_decision: None,
             transition: None,
             pending_page_turn: None,
+            smart_page_reached_by: PageTurnKind::Jump,
             queued_page_turns: None,
             page_turn_paint_hold: false,
             #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]

@@ -1,7 +1,7 @@
 use super::{OpenedBook, ReaderSession};
 use crate::app::{
-    EdgePrompt, OpenOrigin, PageCacheKey, PageMetrics, PendingPageTurn, QueuedPageTurns,
-    RefreshTicket, StripAnchor,
+    EdgePrompt, OpenOrigin, PageCacheKey, PageMetrics, PageTurnKind, PendingPageTurn,
+    QueuedPageTurns, RefreshTicket, StripAnchor,
 };
 use crate::core::effects::ViewTransform;
 use crate::core::source::{BookSource, PageId, SharedSource, SourceError};
@@ -134,7 +134,9 @@ fn read_for_a_while(session: &mut ReaderSession) {
     session.pending_page_turn = Some(PendingPageTurn {
         target: 3,
         direction: NavigationDirection::Forward,
+        kind: PageTurnKind::Relative,
     });
+    session.smart_page_reached_by = PageTurnKind::Relative;
     session.queued_page_turns = Some(QueuedPageTurns {
         direction: NavigationDirection::Forward,
         remaining: 2,
@@ -173,6 +175,7 @@ fn assert_fresh(session: &ReaderSession) {
     assert!(session.probe_page_results.is_empty());
     assert!(session.probed_page_ids.is_empty());
     assert_eq!(session.upscale_probe_in_flight, 0);
+    assert_eq!(session.smart_page_reached_by, PageTurnKind::Jump);
     assert_eq!(session.upscale_probe_failures, 0);
     assert!(session.book_upscale_decision.is_none());
     assert!(session.transition.is_none());

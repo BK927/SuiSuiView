@@ -1,5 +1,5 @@
 use super::background_job::BackgroundJobError;
-use super::{opening, OpenOrigin, SuiSuiViewApp};
+use super::{opening, OpenOrigin, PageTurnKind, SuiSuiViewApp};
 use crate::core::source::{BookSource, SharedSource, SourceError};
 use crate::core::worker::NavigationDirection;
 use std::path::{Path, PathBuf};
@@ -289,7 +289,7 @@ impl SuiSuiViewApp {
         let pending_turn = self.session.pending_page_turn.take().and_then(|pending| {
             let page_id = old_source.page_id(pending.target)?;
             let target = new_source.page_index_for_id(page_id)?;
-            Some((target, pending.direction))
+            Some((target, pending.direction, pending.kind))
         });
         self.clear_pending_page_turns();
         self.session.source = Some(new_source.clone());
@@ -309,10 +309,13 @@ impl SuiSuiViewApp {
             "status.folder_refreshed",
             &[("count", page_count.to_string())],
         ));
-        if let Some((target, direction)) = pending_turn {
+        if let Some((target, direction, kind)) = pending_turn {
             // Either commits on the refreshed snapshot or re-defers against it,
             // exactly as the original press would have.
-            self.set_page(target, direction);
+            match kind {
+                PageTurnKind::Relative => self.set_page(target, direction),
+                PageTurnKind::Jump => self.jump_to_page(target, direction),
+            }
         }
         self.egui_ctx.request_repaint();
     }

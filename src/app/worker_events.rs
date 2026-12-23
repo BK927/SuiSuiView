@@ -291,6 +291,7 @@ impl SuiSuiViewApp {
                     .page_metrics
                     .insert(page_id, PageMetrics::from_page(&page));
                 self.note_strip_dims_changed();
+                self.settle_turned_spread_page();
                 self.insert_prepared_page(key, page.clone());
                 decoded_cache_changed = true;
                 if !self.debug_compare.enabled {

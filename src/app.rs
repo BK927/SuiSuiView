@@ -167,6 +167,18 @@ struct BookmarkDeleteDialog {
 struct PendingPageTurn {
     target: usize,
     direction: NavigationDirection,
+    kind: PageTurnKind,
+}
+
+/// How a page was reached, which decides what "the current page" of a Smart
+/// two-page spread is (`settle_turned_spread_page`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageTurnKind {
+    /// Next, previous and the other relative moves: the reader asked for a
+    /// spread, not for one of its pages.
+    Relative,
+    /// Home, End, a page number, a bookmark or a thumbnail: that very page.
+    Jump,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3397,6 +3409,116 @@ mod tests {
         assert!(app.session.edge_prompt.is_some());
         click_viewer(&mut app, &ctx, egui::pos2(500.0, 100.0), 3.0, false);
         assert!(app.session.edge_prompt.is_none());
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_turn_back_undoes_the_turn_still_being_decoded() {
+        let dir = temp_test_dir("turn-back-pending");
+        let (mut app, _ctx, _) = strip_test_app(&dir, "undo-book", 100, false);
+        app.view_mode = ViewMode::Single;
+        app.settings.archive_edge_page_action = crate::core::state::EdgePageAction::Wrap;
+
+        for page in [0, 50] {
+            app.session.current_page = page;
+            app.next_page();
+            assert_eq!(
+                app.session.pending_page_turn.map(|p| p.target),
+                Some(page + 1)
+            );
+            app.previous_page();
+            // Not the last page (the first page's edge action), nor page 49.
+            assert!(app.session.pending_page_turn.is_none(), "from page {page}");
+            assert!(app.session.queued_page_turns.is_none(), "from page {page}");
+            assert_eq!(app.session.current_page, page);
+        }
+
+        // Against a jump it is one step back from the jump's page.
+        app.jump_to_page(99, NavigationDirection::Forward);
+        app.previous_page();
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(98));
+        // Without a pending turn the edge action still runs.
+        app.clear_pending_page_turns();
+        app.session.current_page = 0;
+        app.previous_page();
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(99));
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_smart_spread_has_one_current_page_whichever_way_it_is_reached() {
+        let dir = temp_test_dir("smart-current-page");
+        let (mut app, _ctx, _) = strip_test_app(&dir, "smart-book", 10, false);
+        app.view_mode = ViewMode::SmartDoubleLeftToRight;
+        let metrics = PageMetrics {
+            width: 700.0,
+            height: 1000.0,
+        };
+        for index in 0..10 {
+            let key = app
+                .page_key_at(index, app.session.target_long_edge)
+                .unwrap();
+            app.session.page_metrics.insert(key.page_id, metrics);
+            app.session
+                .decoded_pages
+                .put(key, dummy_page(app.session.target_long_edge));
+        }
+
+        app.next_page();
+        app.next_page();
+        assert_eq!(app.session.current_page, 4);
+        app.next_page();
+        app.previous_page();
+        assert_eq!(app.spread_indices(), vec![4, 5]);
+        assert_eq!(app.session.current_page, 4, "reached backwards");
+        // Wrapping is a turn as well.
+        app.settings.archive_edge_page_action = crate::core::state::EdgePageAction::Wrap;
+        app.session.current_page = 0;
+        app.previous_page();
+        assert_eq!(app.session.current_page, 8);
+
+        // A jump keeps the page that was asked for, also when sizes arrive.
+        app.jump_to_page(5, NavigationDirection::Backward);
+        app.settle_turned_spread_page();
+        assert_eq!(app.session.current_page, 5);
+        app.previous_page();
+        assert_eq!(app.session.current_page, 2);
+
+        // The neighbour's size is not known yet: settle once it is.
+        app.jump_to_page(6, NavigationDirection::Forward);
+        app.session.page_metrics.remove(&PageId(4));
+        app.previous_page();
+        assert_eq!(app.session.current_page, 5);
+        app.session.page_metrics.insert(PageId(4), metrics);
+        app.settle_turned_spread_page();
+        assert_eq!(app.session.current_page, 4);
+
+        // One page back from there re-pairs the grid, so it shows on screen.
+        app.force_move_pages(-1);
+        assert_eq!(app.spread_indices(), vec![3, 4]);
+        assert_eq!(app.session.current_page, 3);
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_last_page_opens_one_next_book_however_often_it_is_hit() {
+        let dir = temp_test_dir("edge-next-book");
+        let (mut app, _ctx, _) = strip_test_app(&dir, "edge-book", 3, false);
+        app.view_mode = ViewMode::Single;
+        app.settings.archive_edge_page_action = crate::core::state::EdgePageAction::NextBook;
+        app.session.current_page = 2;
+        // The next book is loading; the finished one is still on screen.
+        app.loader_pending = true;
+        for _ in 0..5 {
+            app.next_page();
+        }
+        assert!(!app.sibling_book_turn_reserved());
+        // An explicit next-book command is still reserved.
+        app.open_sibling_book(1);
+        assert!(app.sibling_book_turn_reserved());
         drop(app);
         let _ = fs::remove_dir_all(&dir);
     }

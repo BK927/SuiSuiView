@@ -84,7 +84,7 @@ impl SuiSuiViewApp {
         self.open_sibling_book_now(direction);
     }
 
-    fn should_queue_sibling_book_turn(&self) -> bool {
+    pub(super) fn should_queue_sibling_book_turn(&self) -> bool {
         self.sibling_book_turn_reserved() || self.loader_pending || self.sibling_book_visual_pending
     }
 

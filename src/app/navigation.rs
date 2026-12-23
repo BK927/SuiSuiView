@@ -1,8 +1,8 @@
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use super::perf;
 use super::{
-    transition_screen_sign, worker_center_page_for_mode, EdgePrompt, OpenOrigin, SuiSuiViewApp,
-    Transition, ViewMode,
+    transition_screen_sign, worker_center_page_for_mode, EdgePrompt, OpenOrigin, PageTurnKind,
+    SuiSuiViewApp, Transition, ViewMode,
 };
 use crate::core::effects::ViewEffects;
 use crate::core::state::{EdgePageAction, FitMode, PageTransitionStyle, ReadingDirection};
@@ -51,16 +51,17 @@ pub(in crate::app) fn sibling_turn_log(message: impl FnOnce() -> String) {
 
 impl SuiSuiViewApp {
     pub(in crate::app) fn next_page(&mut self) {
-        let direction = NavigationDirection::Forward;
-        if let Some(target) = self.page_turn_target(direction) {
-            self.navigate_to_page_turn_target(target, direction);
-        } else {
-            self.handle_edge_page(direction);
-        }
+        self.turn_page(NavigationDirection::Forward);
     }
 
     pub(in crate::app) fn previous_page(&mut self) {
-        let direction = NavigationDirection::Backward;
+        self.turn_page(NavigationDirection::Backward);
+    }
+
+    fn turn_page(&mut self, direction: NavigationDirection) {
+        if self.take_back_pending_page_turn(direction) {
+            return;
+        }
         if let Some(target) = self.page_turn_target(direction) {
             self.navigate_to_page_turn_target(target, direction);
         } else {
@@ -129,7 +130,12 @@ impl SuiSuiViewApp {
     /// no way to re-phase a book whose single cover shifts every later spread.
     /// The other modes have no grid to fight, so they just move.
     pub(in crate::app) fn force_move_pages(&mut self, delta: isize) {
+        let direction = direction_of(delta);
         if self.view_mode.is_smart() {
+            // Before the phase changes: taking a turn back moves nothing.
+            if self.take_back_pending_page_turn(direction) {
+                return;
+            }
             let Some(source) = self.session.source.as_ref() else {
                 return;
             };
@@ -150,6 +156,19 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn move_pages(&mut self, delta: isize) {
+        let direction = direction_of(delta);
+        if delta.unsigned_abs() == 1 {
+            if self.take_back_pending_page_turn(direction) {
+                return;
+            }
+        } else if self
+            .session
+            .pending_page_turn
+            .is_some_and(|pending| pending.direction != direction)
+        {
+            // A longer move the other way starts from the page on screen.
+            self.clear_pending_page_turns();
+        }
         let Some(source) = self.session.source.as_ref() else {
             return;
         };
@@ -163,11 +182,6 @@ impl SuiSuiViewApp {
                 .current_page
                 .saturating_add(delta as usize)
                 .min(max_page)
-        };
-        let direction = if delta < 0 {
-            NavigationDirection::Backward
-        } else {
-            NavigationDirection::Forward
         };
         if target == self.session.current_page && delta != 0 {
             self.handle_edge_page(direction);
@@ -222,10 +236,19 @@ impl SuiSuiViewApp {
             EdgePageAction::Wrap => {
                 self.wrap_edge_page(direction);
             }
-            EdgePageAction::NextBook => match direction {
-                NavigationDirection::Forward => self.open_sibling_book(1),
-                NavigationDirection::Backward => self.open_sibling_book(-1),
-            },
+            EdgePageAction::NextBook => {
+                // The finished book stays on screen while the next one opens,
+                // so the rest of a wheel flick or a held key hits this edge
+                // again. Each hit used to reserve one more book, and the
+                // reader ended up several books further on.
+                if self.should_queue_sibling_book_turn() {
+                    return;
+                }
+                match direction {
+                    NavigationDirection::Forward => self.open_sibling_book(1),
+                    NavigationDirection::Backward => self.open_sibling_book(-1),
+                }
+            }
         }
     }
 
@@ -263,7 +286,8 @@ impl SuiSuiViewApp {
             NavigationDirection::Forward => 0,
             NavigationDirection::Backward => source.page_count().saturating_sub(1),
         };
-        self.jump_to_page(target, direction);
+        // Still a turn: the reader pressed next or previous.
+        self.jump_to_page_as(target, direction, PageTurnKind::Relative);
     }
 
     pub(in crate::app) fn random_page(&mut self, direction: NavigationDirection) {
@@ -290,6 +314,15 @@ impl SuiSuiViewApp {
     /// with a `+1` step or dropped on key release, while still waiting for
     /// final-quality pixels before committing.
     pub(in crate::app) fn jump_to_page(&mut self, target: usize, direction: NavigationDirection) {
+        self.jump_to_page_as(target, direction, PageTurnKind::Jump);
+    }
+
+    fn jump_to_page_as(
+        &mut self,
+        target: usize,
+        direction: NavigationDirection,
+        kind: PageTurnKind,
+    ) {
         if self.view_mode == ViewMode::VerticalStrip {
             self.strip_jump_to_page(target);
             return;
@@ -308,7 +341,7 @@ impl SuiSuiViewApp {
             return;
         }
         self.session.pending_page_turn = None;
-        self.apply_page_turn_target(target, direction);
+        self.apply_page_turn_target(target, direction, kind);
     }
 
     pub(in crate::app) fn set_page(&mut self, target: usize, direction: NavigationDirection) {
@@ -331,11 +364,15 @@ impl SuiSuiViewApp {
             return;
         }
         self.session.edge_prompt = None;
-        self.apply_page_turn_target(target, direction);
+        self.apply_page_turn_target(target, direction, PageTurnKind::Relative);
     }
 
-    fn apply_page_turn_target(&mut self, target: usize, direction: NavigationDirection) {
-
+    fn apply_page_turn_target(
+        &mut self,
+        target: usize,
+        direction: NavigationDirection,
+        kind: PageTurnKind,
+    ) {
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         let turn_started = Instant::now();
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -362,15 +399,24 @@ impl SuiSuiViewApp {
         self.record_cache_snapshot("page_turn");
 
         if !self.page_turn_target_ready(target) {
-            self.defer_page_turn(target, direction);
+            self.defer_page_turn(target, direction, kind);
             return;
         }
 
-        self.commit_page_turn(target, direction);
+        self.commit_page_turn(target, direction, kind);
     }
 
-    fn defer_page_turn(&mut self, target: usize, direction: NavigationDirection) {
-        self.session.pending_page_turn = Some(super::PendingPageTurn { target, direction });
+    fn defer_page_turn(
+        &mut self,
+        target: usize,
+        direction: NavigationDirection,
+        kind: PageTurnKind,
+    ) {
+        self.session.pending_page_turn = Some(super::PendingPageTurn {
+            target,
+            direction,
+            kind,
+        });
         self.session.last_nav_direction = direction;
         self.request_pending_page_turn_work();
     }
@@ -383,7 +429,7 @@ impl SuiSuiViewApp {
             return;
         }
         self.session.pending_page_turn = None;
-        self.commit_page_turn(pending.target, pending.direction);
+        self.commit_page_turn(pending.target, pending.direction, pending.kind);
         self.session.page_turn_paint_hold = true;
         self.egui_ctx
             .request_repaint_after(Duration::from_millis(16));
@@ -391,11 +437,8 @@ impl SuiSuiViewApp {
 
     fn queue_page_turn(&mut self, direction: NavigationDirection) {
         self.session.edge_prompt = None;
-        if let Some(pending) = self.session.pending_page_turn {
-            if pending.direction != direction {
-                self.cancel_or_rewind_queued_page_turn(direction);
-                return;
-            }
+        if self.take_back_pending_page_turn(direction) {
+            return;
         }
 
         push_queued_page_turn(&mut self.session.queued_page_turns, direction);
@@ -404,18 +447,56 @@ impl SuiSuiViewApp {
             .request_repaint_after(Duration::from_millis(16));
     }
 
-    fn cancel_or_rewind_queued_page_turn(&mut self, direction: NavigationDirection) {
+    /// A turn against the one still being decoded takes that one back: first
+    /// the turns queued behind it, then the turn itself. Counted from where the
+    /// pending turn leads, so Next then Previous ends on the page it started
+    /// from. Counting from the page on screen ran the first page's edge action
+    /// there (wrapping to the last image) and went one page too far elsewhere.
+    /// `false` when no turn the other way is pending.
+    fn take_back_pending_page_turn(&mut self, direction: NavigationDirection) -> bool {
+        let Some(pending) = self
+            .session
+            .pending_page_turn
+            .filter(|pending| pending.direction != direction)
+        else {
+            return false;
+        };
         match self.session.queued_page_turns.as_mut() {
-            Some(queued) if queued.remaining > 1 => {
-                queued.remaining -= 1;
-            }
-            Some(_) => {
-                self.session.queued_page_turns = None;
-            }
+            Some(queued) if queued.remaining > 1 => queued.remaining -= 1,
+            Some(_) => self.session.queued_page_turns = None,
             None => {
+                let on_screen = self.spread_indices_for_unordered(self.session.current_page);
+                let target = self
+                    .page_turn_target_from(pending.target, direction)
+                    .filter(|target| !on_screen.contains(target));
                 self.clear_pending_page_turns();
-                self.queue_page_turn(direction);
+                match target {
+                    // A jump was pending: one step back from its page.
+                    Some(target) => self.navigate_to_page_turn_target(target, direction),
+                    None => self.refresh_worker_prefetch(),
+                }
             }
+        }
+        true
+    }
+
+    /// The current page is what Delete, the external editor, copying and the
+    /// bookmark star act on. A Smart two-page turn backwards lands on the
+    /// second page of its spread and a turn forwards on the first, so the same
+    /// two pages used to have a different current page depending on the way
+    /// taken. After a turn it is always the spread's first page; a jump keeps
+    /// the page that was asked for.
+    ///
+    /// Also called when page sizes arrive, because the pairing needs both.
+    pub(in crate::app) fn settle_turned_spread_page(&mut self) {
+        if self.session.smart_page_reached_by != PageTurnKind::Relative
+            || !self.view_mode.is_smart()
+        {
+            return;
+        }
+        let spread = self.spread_indices_for_unordered(self.session.current_page);
+        if let Some(first) = spread.first() {
+            self.session.current_page = *first;
         }
     }
 
@@ -519,9 +600,20 @@ impl SuiSuiViewApp {
         })
     }
 
-    fn commit_page_turn(&mut self, target: usize, direction: NavigationDirection) {
+    fn commit_page_turn(
+        &mut self,
+        target: usize,
+        direction: NavigationDirection,
+        kind: PageTurnKind,
+    ) {
         let previous_indices = self.spread_indices_for(self.session.current_page);
         self.session.current_page = target;
+        // Only a turn made in Smart mode: switching to it later keeps the page.
+        self.session.smart_page_reached_by = if self.view_mode.is_smart() {
+            kind
+        } else {
+            PageTurnKind::Jump
+        };
         self.session.last_nav_direction = direction;
         self.session.pan = Vec2::ZERO;
 
@@ -544,6 +636,8 @@ impl SuiSuiViewApp {
                 self.session.target_long_edge,
             );
         }
+
+        self.settle_turned_spread_page();
 
         let transition_style = self.active_page_transition_style();
         if transition_style != PageTransitionStyle::None {
@@ -778,6 +872,14 @@ fn forced_smart_move(current: usize, delta: isize, max_page: usize) -> ForcedSma
         ForcedSmartMove::Edge(NavigationDirection::Backward)
     } else {
         ForcedSmartMove::Stay
+    }
+}
+
+fn direction_of(delta: isize) -> NavigationDirection {
+    if delta < 0 {
+        NavigationDirection::Backward
+    } else {
+        NavigationDirection::Forward
     }
 }
 
