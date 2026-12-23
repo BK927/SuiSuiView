@@ -413,9 +413,14 @@ try {
     if (-not (Test-Path -LiteralPath "$zipClass\shell\open\command") -or -not (Get-Item -LiteralPath $zipOpenWith).GetValueNames().Contains('SuiSuiView.Installed.zip')) { throw 'Upgrade lost the selected ZIP association' }
     if (-not (Test-TypeRegistered '.zip')) { throw 'Upgrade lost the selected ZIP type' }
     if (Test-TypeRegistered '.bmp') { throw 'Upgrade turned a type back on that the user had turned off' }
-    $listing = Get-ItemProperty -LiteralPath ('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{' + $manifest.product_code.Trim('{}') + '}')
-    if ($listing.InstallLocation.TrimEnd('\') -ne $installDir) { throw 'Installed apps entry lacks the install location' }
-    if (-not $listing.HelpLink -or -not $listing.URLUpdateInfo) { throw 'Installed apps entry lacks the support or update link' }
+    # Ask Windows Installer: where it stores a per-user product's entry is its own business.
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $listed = @{}
+    foreach ($field in @('InstallLocation', 'HelpLink', 'URLUpdateInfo')) {
+        $listed[$field] = [string]$installer.ProductInfo('{' + $manifest.product_code.Trim('{}') + '}', $field)
+    }
+    if ($listed.InstallLocation.TrimEnd('\') -ne $installDir) { throw "Installed apps entry has the wrong install location: '$($listed.InstallLocation)'" }
+    if (-not $listed.HelpLink -or -not $listed.URLUpdateInfo) { throw 'Installed apps entry lacks the support or update link' }
     $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\SuiSuiView\SuiSuiView.lnk'
     if (-not (Test-Path -LiteralPath $shortcut)) { throw 'Start menu shortcut missing' }
 
