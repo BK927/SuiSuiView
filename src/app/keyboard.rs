@@ -1,4 +1,5 @@
 use super::commands::{collect_keyboard_actions, AppCommand, KeyboardAction, NavigationRelease};
+use super::edge_prompt::TurnInput;
 use super::{SuiSuiViewApp, ViewMode};
 use crate::core::formats::OPENABLE_FILE_EXTENSIONS;
 use crate::core::worker::NavigationDirection;
@@ -137,13 +138,20 @@ impl SuiSuiViewApp {
 
     /// Key-event dispatch: sibling-book turns reserve differently for discrete
     /// taps and auto-repeat (the key release cancels only the latter), so they
-    /// keep the `repeat` flag. Every other command ignores it and shares the
-    /// pointer-driven `apply_command` path.
+    /// keep the `repeat` flag. Every other command shares the pointer-driven
+    /// `apply_command` path, where only the prompt at the end of a book asks
+    /// whether the turn was a fresh press.
     fn apply_keyboard_command(&mut self, ctx: &egui::Context, command: AppCommand, repeat: bool) {
         match command {
             AppCommand::NextBook if repeat => self.open_sibling_book_repeat(1),
             AppCommand::PreviousBook if repeat => self.open_sibling_book_repeat(-1),
-            _ => self.apply_command(ctx, command),
+            _ => {
+                if repeat {
+                    self.turn_input = TurnInput::KeyRepeat;
+                }
+                self.apply_command(ctx, command);
+                self.turn_input = TurnInput::Press;
+            }
         }
     }
 
@@ -164,10 +172,11 @@ impl SuiSuiViewApp {
                 self.close_requested = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            // Esc ends a running slideshow before it can quit the app.
+            // Esc ends a running slideshow, then fullscreen, before it can quit.
             AppCommand::QuitFromEsc if self.slideshow_running() => {
                 self.stop_slideshow(self.i18n().text("status.slideshow.stopped"));
             }
+            AppCommand::QuitFromEsc if self.fullscreen => self.toggle_fullscreen(ctx),
             AppCommand::QuitFromEsc => {
                 if self.settings.esc_to_quit {
                     self.close_requested = true;

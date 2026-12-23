@@ -363,6 +363,8 @@ pub struct AppSettings {
     pub show_main_border: bool,
     #[serde(default = "default_true")]
     pub show_page_arrows: bool,
+    #[serde(default = "default_true")]
+    pub show_page_seek_bar: bool,
     #[serde(default)]
     pub pixel_grid_enabled: bool,
     #[serde(default = "default_pixel_grid_min_zoom_pct")]
@@ -598,6 +600,7 @@ impl Default for AppSettings {
             show_filename_overlay: false,
             show_main_border: true,
             show_page_arrows: true,
+            show_page_seek_bar: true,
             pixel_grid_enabled: false,
             pixel_grid_min_zoom_pct: default_pixel_grid_min_zoom_pct(),
             edge_page_action: EdgePageAction::Stop,

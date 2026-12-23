@@ -144,6 +144,12 @@ pub(in crate::app) fn show_view_settings(
             );
             *changed |= checkbox_with_help(
                 ui,
+                &mut draft.show_page_seek_bar,
+                &i18n.text("settings.view.seek_bar"),
+                &i18n.text("settings.view.seek_bar.help"),
+            );
+            *changed |= checkbox_with_help(
+                ui,
                 &mut draft.auto_crop_margins,
                 &i18n.text("settings.view.auto_crop"),
                 &i18n.text("settings.view.auto_crop.help"),

@@ -259,6 +259,7 @@ impl SuiSuiViewApp {
             self.paint_strip(ctx, &painter, rect);
             self.paint_debug_compare_overlay(ctx, &painter, rect);
             self.paint_filename_overlay(ctx, &painter, rect);
+            self.show_page_seek_bar(ctx, rect);
             return;
         }
 
@@ -338,10 +339,11 @@ impl SuiSuiViewApp {
         self.paint_filename_overlay(ctx, &painter, rect);
         self.paint_debug_compare_overlay(ctx, &painter, rect);
         self.paint_page_arrows(ctx, &painter, &response);
+        self.show_page_seek_bar(ctx, rect);
     }
 
     fn paint_filename_overlay(&self, ctx: &egui::Context, painter: &egui::Painter, rect: Rect) {
-        if !self.settings.show_filename_overlay || self.settings.top_bar_pinned {
+        if !self.settings.show_filename_overlay || self.top_bar_takes_space() {
             return;
         }
         if self.top_bar_is_visible(ctx) {

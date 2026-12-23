@@ -1,5 +1,6 @@
 use super::ViewMode;
 use crate::app::commands::command_for_mouse_gesture;
+use crate::app::edge_prompt::TurnInput;
 use crate::app::SuiSuiViewApp;
 use crate::core::state::MouseGesture;
 use std::time::{Duration, Instant};
@@ -189,9 +190,11 @@ impl SuiSuiViewApp {
         let Some(command) = command_for_mouse_gesture(gesture, &self.settings) else {
             return;
         };
+        self.turn_input = TurnInput::Wheel;
         for _ in 0..steps.unsigned_abs() {
             self.apply_command(ui.ctx(), command);
         }
+        self.turn_input = TurnInput::Press;
     }
 
     /// Drain this frame's analog wheel/pinch input through the notch

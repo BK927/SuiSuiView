@@ -8,7 +8,8 @@ const ADJUST_GROUP_WIDTH: f32 = 120.0;
 // Only the on/off toggle: the comparison controls live in their own panel.
 const COMPARE_GROUP_WIDTH: f32 = 120.0;
 const BOOKMARKS_GROUP_WIDTH: f32 = 78.0;
-const PAGE_BASE_WIDTH: f32 = 148.0;
+// Two arrows, the page number and the overview button.
+const PAGE_BASE_WIDTH: f32 = 192.0;
 const PAGE_DIGIT_WIDTH: f32 = 10.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,7 +286,7 @@ mod tests {
 
     #[test]
     fn responsive_top_bar_layout_overflows_compare_first() {
-        let layout = responsive_top_bar_layout(all_items(), 940.0, 120);
+        let layout = responsive_top_bar_layout(all_items(), 980.0, 120);
 
         assert_eq!(
             layout.inline_groups,

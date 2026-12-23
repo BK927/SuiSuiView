@@ -114,7 +114,10 @@ impl SuiSuiViewApp {
             {
                 self.settings_open = true;
             }
-            self.show_top_bar_pin_button(ui);
+            // Pinning changes nothing in fullscreen.
+            if !self.fullscreen {
+                self.show_top_bar_pin_button(ui);
+            }
         });
     }
 }

@@ -279,6 +279,8 @@ pub struct SuiSuiViewApp {
     overview_worker: Option<overview::OverviewWorker>,
     /// A running slideshow. App state: it carries on into the next book.
     slideshow: Option<slideshow::SlideshowClock>,
+    /// What the page turn being applied came from.
+    turn_input: edge_prompt::TurnInput,
     /// The result of an "Open in external editor" still in progress.
     external_open: background_job::BackgroundJob<Result<(), String>>,
     /// The print dialog and job, while open; the slideshow waits for it.
@@ -448,6 +450,7 @@ impl SuiSuiViewApp {
             bookmark_thumbnails: None,
             overview_worker: None,
             slideshow: None,
+            turn_input: edge_prompt::TurnInput::Press,
             external_open: Default::default(),
             print_job: Default::default(),
             delete_job: None,
@@ -3765,6 +3768,134 @@ mod tests {
         println!(
             "strip_scroll_10k_probe scroll_calls={scroll_calls} paint_calls={paint_calls} steps={steps} total_ms={total_ms:.3} median_us={median_us:.2} p95_us={p95_us:.2} timed_scroll_calls={total_calls} frame_steps={frame_steps} frame_total_ms={frame_total_ms:.3} frame_median_us={frame_median_us:.2} frame_p95_us={frame_p95_us:.2} frame_calls={frame_calls}"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn escape_leaves_fullscreen_before_it_quits() {
+        let dir = temp_test_dir("escape-fullscreen");
+        let (mut app, ctx, _) = strip_test_app(&dir, "escape-book", 3, false);
+        app.settings.top_bar_pinned = true;
+        assert!(app.top_bar_takes_space());
+        app.apply_command(&ctx, AppCommand::ToggleFullscreen);
+        // The pinned bar gives its place to the picture.
+        assert!(app.fullscreen && !app.top_bar_takes_space());
+        app.apply_command(&ctx, AppCommand::QuitFromEsc);
+        assert!(!app.fullscreen && !app.close_requested);
+        assert!(app.top_bar_takes_space());
+        app.apply_command(&ctx, AppCommand::QuitFromEsc);
+        assert!(app.close_requested);
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turning_once_more_at_the_end_opens_the_next_file() {
+        use super::edge_prompt::TurnInput;
+        let dir = temp_test_dir("edge-once-more");
+        let (mut app, _ctx, _) = strip_test_app(&dir, "end-book", 3, false);
+        app.view_mode = ViewMode::Single;
+        app.settings.archive_edge_page_action = crate::core::state::EdgePageAction::Ask;
+        app.session.current_page = 2;
+        app.next_page();
+        assert!(app.session.edge_prompt.is_some());
+        // The rest of a quick run of taps stays at this book.
+        app.next_page();
+        assert!(app.session.edge_prompt.is_some() && !app.loader_pending);
+
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        app.turn_input = TurnInput::KeyRepeat;
+        app.next_page();
+        assert!(app.session.edge_prompt.is_some() && !app.loader_pending);
+        app.turn_input = TurnInput::Press;
+        app.next_page();
+        assert!(app.session.edge_prompt.is_none());
+        assert!(app.loader_pending, "the next file is being opened");
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_click_on_the_seek_bar_jumps_there_and_a_single_image_has_none() {
+        let dir = temp_test_dir("seek-bar");
+        let (mut app, ctx, _) = strip_test_app(&dir, "seek-book", 101, false);
+        app.view_mode = ViewMode::Single;
+        let viewer = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        let mut time = 0.0;
+        let mut frame = |app: &mut super::SuiSuiViewApp, events: Vec<egui::Event>| {
+            time += 0.2;
+            let input = egui::RawInput {
+                screen_rect: Some(viewer),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.show_page_seek_bar(ctx, viewer));
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let click = |app: &mut super::SuiSuiViewApp,
+                     frame: &mut dyn FnMut(&mut super::SuiSuiViewApp, Vec<egui::Event>),
+                     x: f32| {
+            let pos = egui::pos2(x, 700.0 - 12.0 - 20.0);
+            frame(app, vec![egui::Event::PointerMoved(pos)]);
+            frame(app, vec![]);
+            frame(app, vec![button(pos, true)]);
+            frame(app, vec![button(pos, false)]);
+            frame(app, vec![]);
+        };
+        // The track runs from 32 to 884 points here.
+        click(&mut app, &mut frame, 32.0 + 852.0 * 0.5);
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(50));
+        app.clear_pending_page_turns();
+        // A right-to-left spread reads from the right end.
+        app.view_mode = ViewMode::DoubleRightToLeft;
+        click(&mut app, &mut frame, 32.0 + 852.0 * 0.1);
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(90));
+        app.clear_pending_page_turns();
+
+        app.session.open_origin = Some(super::OpenOrigin::SingleImage);
+        click(&mut app, &mut frame, 500.0);
+        assert!(app.session.pending_page_turn.is_none());
+        assert_eq!(app.seekable_pages(&ctx), None);
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The panel used to grow past its frame, which moved the close button off
+    /// the right edge.
+    #[test]
+    fn the_bookmark_panel_keeps_its_width_in_both_languages() {
+        let dir = temp_test_dir("bookmark-panel-width");
+        let (mut app, ctx, _) = strip_test_app(&dir, "panel-book", 3, false);
+        super::ui::theme::apply_app_theme(&ctx);
+        for language in [
+            crate::core::state::Language::KoKr,
+            crate::core::state::Language::EnUs,
+        ] {
+            app.settings.language = language;
+            app.bookmark_popover_open = true;
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 700.0),
+                    )),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| app.show_bookmark_popover(ctx));
+            }
+            let width = ctx
+                .memory(|memory| memory.area_rect(egui::Id::new("bookmark_popover")))
+                .expect("panel shown")
+                .width();
+            assert!((429.0..432.0).contains(&width), "{language:?}: {width}");
+        }
+        drop(app);
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,6 +1,7 @@
 use super::{
     commands::{app_command_for_id, AppCommand, DeleteMode},
-    SuiSuiViewApp,
+    ui::view_mode_label,
+    SuiSuiViewApp, ViewMode,
 };
 use crate::core::effects::ImageFilter;
 use crate::core::state::{CommandId, FitMode, ReadingDirection};
@@ -11,505 +12,361 @@ impl SuiSuiViewApp {
         ctx: &egui::Context,
         response: &egui::Response,
     ) {
-        response.context_menu(|ui| {
-            ui.set_min_width(280.0);
-            let has_book = self.session.source.is_some();
-            let i18n = self.i18n();
+        response.context_menu(|ui| self.context_menu_entries(ui, ctx));
+    }
 
+    /// egui menus do not scroll, so the first level has to fit a small window
+    /// (about 600 points high on a 1080p laptop at 150 %). What people do with
+    /// a single picture stays there: copy, delete, fullscreen.
+    fn context_menu_entries(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use AppCommand as A;
+        ui.set_min_width(280.0);
+        let has_book = self.session.source.is_some();
+        let i18n = self.i18n();
+        let text = |key: &str| i18n.text(key);
+
+        self.context_action(ui, ctx, &text("context.open"), "F2", A::OpenFile, true);
+        self.context_action(
+            ui,
+            ctx,
+            &text("context.open_folder"),
+            "F",
+            A::OpenFolder,
+            true,
+        );
+        // Shown only when an enabled plugin provides a catalog.
+        if self.has_plugin_catalogs() {
             self.context_action(
                 ui,
                 ctx,
-                &i18n.text("context.open"),
-                "F2",
-                AppCommand::OpenFile,
+                &text("context.open_catalog"),
+                "",
+                A::OpenCatalog,
                 true,
             );
-            self.context_action(
-                ui,
-                ctx,
-                &i18n.text("context.open_folder"),
-                "F",
-                AppCommand::OpenFolder,
-                true,
-            );
-            // Shown only when an enabled plugin provides a catalog.
-            if self.has_plugin_catalogs() {
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.open_catalog"),
-                    "",
-                    AppCommand::OpenCatalog,
-                    true,
-                );
+        }
+
+        ui.separator();
+        let bookmark = if has_book && self.current_page_is_bookmarked() {
+            "context.bookmark_remove"
+        } else {
+            "context.bookmark_add"
+        };
+        self.context_action(
+            ui,
+            ctx,
+            &text(bookmark),
+            "B",
+            A::ToggleCurrentPageBookmark,
+            has_book,
+        );
+        self.context_action(
+            ui,
+            ctx,
+            &text("context.overview"),
+            "T",
+            A::ToggleOverview,
+            has_book,
+        );
+        ui.menu_button(text("context.image_move"), |ui| {
+            for (key, shortcut, command) in [
+                ("context.next_image", "PgDn", A::NextPage),
+                ("context.previous_image", "PgUp", A::PreviousPage),
+                ("context.first_image", "Home", A::Home),
+                ("context.last_image", "End", A::End),
+            ] {
+                self.context_action(ui, ctx, &text(key), shortcut, command, has_book);
             }
-            self.context_action(
-                ui,
-                ctx,
-                &i18n.text("context.close"),
-                "F4",
-                AppCommand::CloseBook,
-                has_book,
-            );
-
             ui.separator();
-            self.context_filter(
-                ui,
-                ctx,
-                &ImageFilter::None.label_i18n(i18n),
-                "U",
-                ImageFilter::None,
-                has_book,
-            );
-            self.context_filter(
-                ui,
-                ctx,
-                &ImageFilter::Smooth.label_i18n(i18n),
-                "I",
-                ImageFilter::Smooth,
-                has_book,
-            );
-            self.context_filter(
-                ui,
-                ctx,
-                &ImageFilter::SmoothSharpen.label_i18n(i18n),
-                "S",
-                ImageFilter::SmoothSharpen,
-                has_book,
-            );
-
+            for (key, shortcut, command) in [
+                ("context.next_10", "Ctrl+PgDn", A::MovePages(10)),
+                ("context.previous_10", "Ctrl+PgUp", A::MovePages(-10)),
+                ("context.random_next", "Ctrl+Alt+PgDn", A::RandomForward),
+                (
+                    "context.random_previous",
+                    "Ctrl+Alt+PgUp",
+                    A::RandomBackward,
+                ),
+            ] {
+                self.context_action(ui, ctx, &text(key), shortcut, command, has_book);
+            }
             ui.separator();
             self.context_action(
                 ui,
                 ctx,
-                &i18n.text("context.overview"),
-                "T",
-                AppCommand::ToggleOverview,
+                &text("context.next_book"),
+                "]",
+                A::NextBook,
                 has_book,
             );
-            if has_book || self.slideshow_running() {
-                self.context_toggle(
-                    ui,
-                    ctx,
-                    &i18n.text("context.slideshow"),
-                    "P",
-                    self.slideshow_running(),
-                    AppCommand::ToggleSlideshow,
-                );
-            }
-            if has_book && self.has_visible_animated_page() {
-                self.context_toggle(
-                    ui,
-                    ctx,
-                    &i18n.text("context.animation_playback"),
-                    "",
-                    self.session.animations.playing,
-                    AppCommand::ToggleAnimationPlayback,
-                );
-            }
+            self.context_action(
+                ui,
+                ctx,
+                &text("context.previous_book"),
+                "[",
+                A::PreviousBook,
+                has_book,
+            );
+        });
+        if has_book || self.slideshow_running() {
+            let running = self.slideshow_running();
             self.context_toggle(
                 ui,
                 ctx,
-                &i18n.text("context.auto_crop"),
+                &text("context.slideshow"),
+                "P",
+                running,
+                A::ToggleSlideshow,
+            );
+        }
+        if has_book && self.has_visible_animated_page() {
+            let playing = self.session.animations.playing;
+            self.context_toggle(
+                ui,
+                ctx,
+                &text("context.animation_playback"),
                 "",
-                self.settings.auto_crop_margins,
-                AppCommand::ToggleAutoCrop,
+                playing,
+                A::ToggleAnimationPlayback,
             );
-            ui.menu_button(i18n.text("context.image_move"), |ui| {
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.next_image"),
-                    "PgDn",
-                    AppCommand::NextPage,
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.previous_image"),
-                    "PgUp",
-                    AppCommand::PreviousPage,
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.first_image"),
-                    "Home",
-                    AppCommand::Home,
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.last_image"),
-                    "End",
-                    AppCommand::End,
-                    has_book,
-                );
-                ui.separator();
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.next_10"),
-                    "Ctrl+PgDn",
-                    AppCommand::MovePages(10),
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.previous_10"),
-                    "Ctrl+PgUp",
-                    AppCommand::MovePages(-10),
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.random_next"),
-                    "Ctrl+Alt+PgDn",
-                    AppCommand::RandomForward,
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.random_previous"),
-                    "Ctrl+Alt+PgUp",
-                    AppCommand::RandomBackward,
-                    has_book,
-                );
-                ui.separator();
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.next_book"),
-                    "]",
-                    AppCommand::NextBook,
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.previous_book"),
-                    "[",
-                    AppCommand::PreviousBook,
-                    has_book,
-                );
-            });
+        }
 
-            ui.menu_button(i18n.text("context.view_mode"), |ui| {
-                self.context_fit_mode(
-                    ui,
-                    ctx,
-                    &i18n.text("context.original_size"),
-                    "0",
-                    FitMode::Original,
-                    has_book,
-                );
-                self.context_fit_mode(
-                    ui,
-                    ctx,
-                    &i18n.text("context.fit_page"),
-                    "1 / 9 / Z",
-                    FitMode::FitPage,
-                    has_book,
-                );
-                self.context_fit_mode(
-                    ui,
-                    ctx,
-                    &i18n.text("context.fit_width"),
-                    "8",
-                    FitMode::FitWidth,
-                    has_book,
-                );
-                ui.separator();
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.double_ltr"),
-                    "7",
-                    AppCommand::SetDouble(ReadingDirection::LeftToRight),
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.double_rtl"),
-                    "6",
-                    AppCommand::SetDouble(ReadingDirection::RightToLeft),
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.toggle_double"),
-                    "2",
-                    AppCommand::ToggleDouble,
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.vertical_strip"),
-                    "3",
-                    AppCommand::ToggleVerticalStrip,
-                    has_book,
-                );
-            });
-
-            ui.menu_button(i18n.text("context.zoom_menu"), |ui| {
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.zoom_in"),
-                    "+",
-                    AppCommand::Zoom(1.1),
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.zoom_out"),
-                    "-",
-                    AppCommand::Zoom(0.9),
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.zoom_fine_in"),
-                    "Ctrl++",
-                    AppCommand::ZoomFine(0.01),
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.zoom_fine_out"),
-                    "Ctrl+-",
-                    AppCommand::ZoomFine(-0.01),
-                    has_book,
-                );
-            });
-
-            ui.menu_button(i18n.text("context.rotate_menu"), |ui| {
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.rotate_0"),
-                    "Alt+↑",
-                    AppCommand::SetRotation(0),
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.rotate_left"),
-                    "Alt+←",
-                    AppCommand::SetRotation(3),
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.rotate_right"),
-                    "Alt+→",
-                    AppCommand::SetRotation(1),
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.rotate_180"),
-                    "Alt+↓",
-                    AppCommand::SetRotation(2),
-                    has_book,
-                );
-                ui.separator();
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.rotate_ccw"),
-                    "Ctrl+L",
-                    AppCommand::RotateCounterClockwise,
-                    has_book,
-                );
-                self.context_action(
-                    ui,
-                    ctx,
-                    &i18n.text("context.rotate_cw"),
-                    "Ctrl+R",
-                    AppCommand::RotateClockwise,
-                    has_book,
-                );
-            });
-
-            ui.menu_button(i18n.text("context.processing"), |ui| {
-                self.context_toggle(
-                    ui,
-                    ctx,
-                    &i18n.text("context.invert"),
-                    "Ctrl+I",
-                    self.session.effects.invert_colors,
-                    AppCommand::ToggleInvert,
-                );
-                self.context_toggle(
-                    ui,
-                    ctx,
-                    &i18n.text("context.gamma"),
-                    "Ctrl+G",
-                    self.session.effects.gamma,
-                    AppCommand::ToggleGamma,
-                );
-                self.context_toggle(
-                    ui,
-                    ctx,
-                    &i18n.text("context.flip_vertical"),
-                    "Ctrl+F",
-                    self.session.effects.transform.flip_vertical,
-                    AppCommand::ToggleFlipVertical,
-                );
-                self.context_toggle(
-                    ui,
-                    ctx,
-                    &i18n.text("context.flip_horizontal"),
-                    "Ctrl+M",
-                    self.session.effects.transform.flip_horizontal,
-                    AppCommand::ToggleFlipHorizontal,
-                );
-            });
-
-            ui.separator();
-            self.context_action(
-                ui,
-                ctx,
-                &i18n.text("context.open_explorer"),
-                "Ctrl+Enter",
-                AppCommand::OpenExplorer,
-                has_book,
-            );
-            self.context_action(
-                ui,
-                ctx,
-                &i18n.text("context.external_editor"),
-                "Ctrl+E",
-                AppCommand::OpenInExternalEditor,
-                has_book,
-            );
-            self.context_action(
-                ui,
-                ctx,
-                &i18n.text("context.print"),
-                "Ctrl+P",
-                AppCommand::Print,
-                has_book,
-            );
-            self.context_action(
-                ui,
-                ctx,
-                &i18n.text("context.delete_file"),
-                "Del",
-                AppCommand::Delete(DeleteMode::Recycle),
-                has_book,
-            );
-            self.context_action(
-                ui,
-                ctx,
-                &i18n.text("context.delete_permanent"),
-                "Shift+Del",
-                AppCommand::Delete(DeleteMode::Permanent),
-                has_book,
-            );
-            self.context_action(
-                ui,
-                ctx,
-                &i18n.text("context.copy_page"),
-                "Ctrl+C",
-                AppCommand::CopyPageImage,
-                has_book,
-            );
-            self.context_action(
-                ui,
-                ctx,
-                &i18n.text("context.copy_display"),
-                "Ctrl+Alt+C",
-                AppCommand::CopyDisplayImage,
-                has_book,
-            );
-            self.context_action(
-                ui,
-                ctx,
-                &i18n.text("context.copy_path"),
-                "Ctrl+Alt+Shift+C",
-                AppCommand::CopyPath,
-                has_book,
-            );
-
-            ui.separator();
-            self.context_action(
-                ui,
-                ctx,
-                &i18n.text("context.fullscreen"),
-                "F11",
-                AppCommand::ToggleFullscreen,
-                true,
-            );
-            self.context_action(
-                ui,
-                ctx,
-                &i18n.text("context.maximize"),
-                "M",
-                AppCommand::ToggleMaximized,
-                true,
-            );
-            self.context_action(
-                ui,
-                ctx,
-                &i18n.text("context.minimize"),
-                "Q",
-                AppCommand::Minimize,
-                true,
-            );
-            if context_selectable(
-                ui,
-                self.settings.always_on_top,
-                &i18n.text("context.always_on_top"),
-                "Ctrl+A",
-                true,
-            )
-            .clicked()
-            {
-                self.apply_command(ctx, AppCommand::ToggleAlwaysOnTop);
-                ui.close();
+        ui.separator();
+        ui.menu_button(text("context.view_mode"), |ui| {
+            for (key, shortcut, mode) in [
+                ("context.original_size", "0", FitMode::Original),
+                ("context.fit_page", "1 / 9 / Z", FitMode::FitPage),
+                ("context.fit_width", "8", FitMode::FitWidth),
+                ("context.fit_height", "", FitMode::FitHeight),
+            ] {
+                self.context_fit_mode(ui, ctx, &text(key), shortcut, mode, has_book);
             }
-            self.context_action(
+            ui.separator();
+            for mode in [
+                ViewMode::Single,
+                ViewMode::DoubleLeftToRight,
+                ViewMode::DoubleRightToLeft,
+                ViewMode::SmartDoubleLeftToRight,
+                ViewMode::SmartDoubleRightToLeft,
+                ViewMode::VerticalStrip,
+            ] {
+                self.context_view_mode(ui, mode, has_book);
+            }
+            ui.separator();
+            let cropped = self.settings.auto_crop_margins;
+            self.context_toggle(
                 ui,
                 ctx,
-                &i18n.text("topbar.settings"),
-                "F5",
-                AppCommand::OpenSettings,
-                true,
-            );
-            self.context_action(
-                ui,
-                ctx,
-                &i18n.text("topbar.info"),
-                "F1",
-                AppCommand::OpenAbout,
-                true,
-            );
-            self.context_action(
-                ui,
-                ctx,
-                &i18n.text("context.quit"),
-                "X",
-                AppCommand::Quit,
-                true,
+                &text("context.auto_crop"),
+                "",
+                cropped,
+                A::ToggleAutoCrop,
             );
         });
+        ui.menu_button(text("context.zoom_menu"), |ui| {
+            for (key, shortcut, command) in [
+                ("context.zoom_in", "+", A::Zoom(1.1)),
+                ("context.zoom_out", "-", A::Zoom(0.9)),
+                ("context.zoom_fine_in", "Ctrl++", A::ZoomFine(0.01)),
+                ("context.zoom_fine_out", "Ctrl+-", A::ZoomFine(-0.01)),
+            ] {
+                self.context_action(ui, ctx, &text(key), shortcut, command, has_book);
+            }
+        });
+        ui.menu_button(text("context.rotate_menu"), |ui| {
+            for (key, shortcut, command) in [
+                ("context.rotate_0", "Alt+↑", A::SetRotation(0)),
+                ("context.rotate_left", "Alt+←", A::SetRotation(3)),
+                ("context.rotate_right", "Alt+→", A::SetRotation(1)),
+                ("context.rotate_180", "Alt+↓", A::SetRotation(2)),
+            ] {
+                self.context_action(ui, ctx, &text(key), shortcut, command, has_book);
+            }
+            ui.separator();
+            self.context_action(
+                ui,
+                ctx,
+                &text("context.rotate_ccw"),
+                "Ctrl+L",
+                A::RotateCounterClockwise,
+                has_book,
+            );
+            self.context_action(
+                ui,
+                ctx,
+                &text("context.rotate_cw"),
+                "Ctrl+R",
+                A::RotateClockwise,
+                has_book,
+            );
+            ui.separator();
+            let transform = self.session.effects.transform;
+            self.context_toggle(
+                ui,
+                ctx,
+                &text("context.flip_horizontal"),
+                "Ctrl+M",
+                transform.flip_horizontal,
+                A::ToggleFlipHorizontal,
+            );
+            self.context_toggle(
+                ui,
+                ctx,
+                &text("context.flip_vertical"),
+                "Ctrl+F",
+                transform.flip_vertical,
+                A::ToggleFlipVertical,
+            );
+        });
+        ui.menu_button(text("context.processing"), |ui| {
+            for (shortcut, filter) in [
+                ("U", ImageFilter::None),
+                ("I", ImageFilter::Smooth),
+                ("S", ImageFilter::SmoothSharpen),
+            ] {
+                self.context_filter(
+                    ui,
+                    ctx,
+                    &filter.label_i18n(i18n),
+                    shortcut,
+                    filter,
+                    has_book,
+                );
+            }
+            ui.separator();
+            let (inverted, gamma) = (
+                self.session.effects.invert_colors,
+                self.session.effects.gamma,
+            );
+            self.context_toggle(
+                ui,
+                ctx,
+                &text("context.invert"),
+                "Ctrl+I",
+                inverted,
+                A::ToggleInvert,
+            );
+            self.context_toggle(
+                ui,
+                ctx,
+                &text("context.gamma"),
+                "Ctrl+G",
+                gamma,
+                A::ToggleGamma,
+            );
+        });
+
+        ui.separator();
+        self.context_action(
+            ui,
+            ctx,
+            &text("context.copy_page"),
+            "Ctrl+C",
+            A::CopyPageImage,
+            has_book,
+        );
+        ui.menu_button(text("context.copy_menu"), |ui| {
+            self.context_action(
+                ui,
+                ctx,
+                &text("context.copy_display"),
+                "Ctrl+Alt+C",
+                A::CopyDisplayImage,
+                has_book,
+            );
+            self.context_action(
+                ui,
+                ctx,
+                &text("context.copy_path"),
+                "Ctrl+Alt+Shift+C",
+                A::CopyPath,
+                has_book,
+            );
+        });
+        self.context_action(
+            ui,
+            ctx,
+            &text("context.delete_file"),
+            "Del",
+            A::Delete(DeleteMode::Recycle),
+            has_book,
+        );
+        ui.menu_button(text("context.file_menu"), |ui| {
+            for (key, shortcut, command) in [
+                ("context.open_explorer", "Ctrl+Enter", A::OpenExplorer),
+                ("context.external_editor", "Ctrl+E", A::OpenInExternalEditor),
+                ("context.print", "Ctrl+P", A::Print),
+                ("context.close", "F4", A::CloseBook),
+            ] {
+                self.context_action(ui, ctx, &text(key), shortcut, command, has_book);
+            }
+            ui.separator();
+            self.context_action(
+                ui,
+                ctx,
+                &text("context.delete_permanent"),
+                "Shift+Del",
+                A::Delete(DeleteMode::Permanent),
+                has_book,
+            );
+        });
+
+        ui.separator();
+        self.context_action(
+            ui,
+            ctx,
+            &text("context.fullscreen"),
+            "F11",
+            A::ToggleFullscreen,
+            true,
+        );
+        ui.menu_button(text("context.window_menu"), |ui| {
+            self.context_action(
+                ui,
+                ctx,
+                &text("context.maximize"),
+                "M",
+                A::ToggleMaximized,
+                true,
+            );
+            self.context_action(ui, ctx, &text("context.minimize"), "Q", A::Minimize, true);
+            let shortcut = self.context_shortcut(A::ToggleAlwaysOnTop, "Ctrl+A");
+            let on_top = self.settings.always_on_top;
+            if context_selectable(ui, on_top, &text("context.always_on_top"), &shortcut, true)
+                .clicked()
+            {
+                self.apply_command(ctx, A::ToggleAlwaysOnTop);
+                ui.close();
+            }
+        });
+        self.context_action(
+            ui,
+            ctx,
+            &text("topbar.settings"),
+            "F5",
+            A::OpenSettings,
+            true,
+        );
+        self.context_action(ui, ctx, &text("topbar.info"), "F1", A::OpenAbout, true);
+        self.context_action(ui, ctx, &text("context.quit"), "X", A::Quit, true);
+    }
+
+    fn context_view_mode(&mut self, ui: &mut egui::Ui, mode: ViewMode, enabled: bool) {
+        let shortcut = match mode {
+            ViewMode::DoubleLeftToRight => {
+                self.context_shortcut(AppCommand::SetDouble(ReadingDirection::LeftToRight), "7")
+            }
+            ViewMode::DoubleRightToLeft => {
+                self.context_shortcut(AppCommand::SetDouble(ReadingDirection::RightToLeft), "6")
+            }
+            ViewMode::VerticalStrip => self.context_shortcut(AppCommand::ToggleVerticalStrip, "3"),
+            _ => String::new(),
+        };
+        let label = view_mode_label(mode, self.i18n());
+        if context_selectable(ui, self.view_mode == mode, &label, &shortcut, enabled).clicked() {
+            self.set_view_mode(mode);
+            ui.close();
+        }
     }
 
     /// The chord actually bound to `command` right now, falling back to the
@@ -635,4 +492,48 @@ fn context_selectable(
             .selected(selected)
             .shortcut_text(shortcut.to_owned()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::runtime::{AppRuntime, StartupReveal};
+    use crate::app::SuiSuiViewApp;
+    use crate::core::state::{Language, StateStore};
+
+    /// The first level must fit the window a 1080p laptop at 150 % starts with.
+    #[test]
+    fn the_first_level_fits_a_small_laptop_window() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("suisuiview-app-menu-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = SuiSuiViewApp::new(
+            AppRuntime::new(ctx.clone(), StartupReveal::HostManaged),
+            StateStore::open_in(&dir),
+            None,
+            None,
+            None,
+        );
+        crate::app::ui::theme::apply_app_theme(&ctx);
+        for language in [Language::KoKr, Language::EnUs] {
+            app.settings.language = language;
+            let mut height = 0.0;
+            for _ in 0..3 {
+                let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                    let menu = egui::Area::new("menu".into()).show(ctx, |ui| {
+                        egui::containers::menu::menu_style(ui.style_mut());
+                        egui::Frame::menu(ui.style())
+                            .show(ui, |ui| app.context_menu_entries(ui, ctx));
+                    });
+                    height = menu.response.rect.height();
+                });
+            }
+            assert!((300.0..600.0).contains(&height), "{language:?}: {height}");
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

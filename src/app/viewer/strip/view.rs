@@ -13,6 +13,7 @@ use super::{
     STRIP_SCROLL_DECAY_PER_SEC,
 };
 use crate::app::commands::{command_for_mouse_gesture, AppCommand};
+use crate::app::edge_prompt::TurnInput;
 use crate::app::navigation::MAX_QUEUED_WORKER_VISIBLE_PAGES;
 use crate::app::viewer::interaction::WHEEL_ZOOM_DELTA_EPSILON;
 use crate::app::viewer::PagePaintOutcome;
@@ -311,7 +312,9 @@ impl SuiSuiViewApp {
                     delta_px,
                     Instant::now(),
                 ) {
+                    let input = std::mem::replace(&mut self.turn_input, TurnInput::Wheel);
                     self.handle_edge_page(direction);
+                    self.turn_input = input;
                 }
             }
             _ => {

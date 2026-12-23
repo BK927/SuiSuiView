@@ -1,7 +1,7 @@
 use super::super::{SuiSuiViewApp, ViewMode};
 use super::{icons, path_labels, theme};
 use crate::core::i18n::I18n;
-use crate::core::state::{BookRecord, FitMode};
+use crate::core::state::{BookRecord, CommandId, FitMode};
 use egui::{self, Align2, Button, Color32, FontId, Frame, Margin, RichText, Sense, Stroke, Vec2};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -23,12 +23,18 @@ const TOP_BAR_SLIDE_DISTANCE: f32 = 10.0;
 
 impl SuiSuiViewApp {
     pub(in crate::app) fn show_top_bar(&mut self, ctx: &egui::Context) {
-        if self.settings.top_bar_pinned {
+        if self.top_bar_takes_space() {
             self.show_pinned_top_bar(ctx);
             return;
         }
 
         self.show_overlay_top_bar(ctx);
+    }
+
+    /// Whether the bar is always there, above the picture. In fullscreen it
+    /// never is: like an unpinned bar it comes when the pointer goes to the top.
+    pub(in crate::app) fn top_bar_takes_space(&self) -> bool {
+        self.settings.top_bar_pinned && !self.fullscreen
     }
 
     fn show_pinned_top_bar(&mut self, ctx: &egui::Context) {
@@ -110,7 +116,7 @@ impl SuiSuiViewApp {
     }
 
     fn top_bar_is_forced_visible(&self, ctx: &egui::Context) -> bool {
-        self.settings.top_bar_pinned
+        self.top_bar_takes_space()
             || self.bookmark_popover_open
             || self.settings_open
             || self.about_open
@@ -248,13 +254,17 @@ impl SuiSuiViewApp {
             .as_ref()
             .map_or(0, |source| source.page_count());
         let mut page = self.session.current_page.saturating_add(1) as i64;
-        let response = ui.add_enabled(
-            has_book,
-            egui::DragValue::new(&mut page)
-                .range(1..=total_pages.max(1) as i64)
-                .speed(1)
-                .suffix(format!(" / {}", total_pages)),
-        );
+        // Without a book there is no page to name; it used to say "1 / 0".
+        let response = if has_book {
+            ui.add(
+                egui::DragValue::new(&mut page)
+                    .range(1..=total_pages.max(1) as i64)
+                    .speed(1)
+                    .suffix(format!(" / {}", total_pages)),
+            )
+        } else {
+            ui.add_enabled(false, Button::new("–"))
+        };
         if response.changed() {
             let target = page.saturating_sub(1) as usize;
             let direction = if target >= self.session.current_page {
@@ -273,6 +283,20 @@ impl SuiSuiViewApp {
             .on_hover_text(i18n.text("topbar.next_page"));
         if next.clicked() {
             self.next_page();
+        }
+
+        let mut tooltip = i18n.text("context.overview");
+        if let Some(shortcut) = self.shortcut_hint_for_command(CommandId::ToggleOverview) {
+            tooltip = format!("{tooltip} ({shortcut})");
+        }
+        let overview = ui
+            .add_enabled(
+                has_book,
+                icon_button(icons::GRID, icons::IconStyle::Regular, 20.0),
+            )
+            .on_hover_text(tooltip);
+        if overview.clicked() {
+            self.toggle_overview();
         }
     }
 
@@ -784,7 +808,7 @@ fn bookmark_toolbar_button(
     }
 }
 
-fn view_mode_label(mode: ViewMode, i18n: I18n) -> String {
+pub(in crate::app) fn view_mode_label(mode: ViewMode, i18n: I18n) -> String {
     match mode {
         ViewMode::Single => i18n.text("label.view.single"),
         ViewMode::DoubleLeftToRight => i18n.text("label.view.double_ltr"),
