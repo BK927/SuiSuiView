@@ -2005,8 +2005,17 @@ impl SuiSuiViewApp {
                         }
                         UploadAction::Ready
                     } else if anim.uploaded_state != Some((frame_index, effects, max_side))
-                        && anim.pending_render != Some((frame_index, effects, max_side))
+                        && anim
+                            .pending_render
+                            .is_none_or(|(_, pending_effects, pending_side)| {
+                                (pending_effects, pending_side) != (effects, max_side)
+                            })
                     {
+                        // One render at a time. The clock does not wait for
+                        // it, so when a frame takes longer to render than to
+                        // show, asking for each new frame would outdate every
+                        // answer before it arrives and the picture would never
+                        // change. This way frames are skipped instead.
                         let pixels = frame.pixels.clone();
                         let width = frame.width;
                         let height = frame.height;
@@ -3478,6 +3487,62 @@ mod tests {
             "the paused animation never rendered with the current effects"
         );
         assert!(anim.pending_render.is_none());
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_render_slower_than_the_clock_still_reaches_the_screen() {
+        let (mut app, ctx, dir) = test_app_with_pages(1, None);
+        app.session.animations.playing = false;
+        let max_side = ctx.input(|input| input.max_texture_side);
+        prepare_animated_page(&mut app, 0);
+        let decode_key = needed_decode_key(&app, 0);
+        app.session.animations.entries.insert(
+            PageId(0),
+            PageAnimationEntry::Ready(ActiveAnimation::new(
+                synthetic_animation(&[50, 50, 50], AnimationLoopCount::Infinite),
+                decode_key,
+                Instant::now(),
+                1,
+            )),
+        );
+        app.session.effects = ViewEffects {
+            invert_colors: true,
+            ..ViewEffects::default()
+        };
+        let effects = app.display_effects();
+        request_animated_page(&mut app, &ctx, 0);
+
+        // The clock moves on twice before the first render is answered.
+        for frame in 1..=2 {
+            let Some(PageAnimationEntry::Ready(anim)) =
+                app.session.animations.entries.get_mut(&PageId(0))
+            else {
+                panic!("the animation is ready");
+            };
+            anim.frame_index = frame;
+            request_animated_page(&mut app, &ctx, 0);
+            assert_eq!(
+                ready_entry_of(&app, PageId(0)).pending_render,
+                Some((0, effects, max_side)),
+                "one render at a time"
+            );
+        }
+        sync_worker(app.animation_worker.as_ref().expect("animation worker"));
+        app.drain_animation_events(&ctx, false);
+        assert_eq!(
+            ready_entry_of(&app, PageId(0)).uploaded_state,
+            Some((0, effects, max_side))
+        );
+        // Then the frame the clock is at now; frame 1 is skipped.
+        request_animated_page(&mut app, &ctx, 0);
+        sync_worker(app.animation_worker.as_ref().expect("animation worker"));
+        app.drain_animation_events(&ctx, false);
+        assert_eq!(
+            ready_entry_of(&app, PageId(0)).uploaded_state,
+            Some((2, effects, max_side))
+        );
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }
