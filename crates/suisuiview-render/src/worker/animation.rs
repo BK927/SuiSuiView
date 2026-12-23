@@ -110,6 +110,8 @@ pub struct AnimationStream {
     icc_transform: Option<Transform<u8, u8>>,
     orientation: Option<Orientation>,
     frames: image::Frames<'static>,
+    /// Frames decoded since the pass began.
+    decoded_in_pass: usize,
     /// The first frames of the current pass, decoded while planning;
     /// `next_frame` returns them before decoding further.
     prefetched: VecDeque<AnimatedFrame>,
@@ -125,10 +127,15 @@ impl AnimationStream {
     }
 
     fn decode_next_frame(&mut self) -> Result<Option<AnimatedFrame>, PageError> {
-        let Some(frame_result) = self.frames.next() else {
-            return Ok(None);
+        let frame = match self.frames.next() {
+            None => return Ok(None),
+            Some(Ok(frame)) => frame,
+            // A file without its end marker, or cut off part way, still has
+            // the frames before that point: play those, like browsers do.
+            Some(Err(_)) if self.decoded_in_pass >= 2 => return Ok(None),
+            Some(Err(error)) => return Err(error.to_string().into()),
         };
-        let frame = frame_result.map_err(|error| error.to_string())?;
+        self.decoded_in_pass += 1;
         let (numer_ms, denom_ms) = frame.delay().numer_denom_ms();
         let delay = normalize_frame_delay(numer_ms, denom_ms, self.format);
         let rgba: RgbaImage = frame.into_buffer();
@@ -173,6 +180,7 @@ impl AnimationStream {
         let opened = open_animation(&self.bytes, self.format)?
             .ok_or_else(|| PageError::Detail("Animation decoder could not restart".to_owned()))?;
         self.frames = opened.frames;
+        self.decoded_in_pass = 0;
         Ok(())
     }
 
@@ -288,6 +296,7 @@ pub fn plan_animation(
         icc_transform,
         orientation,
         frames: opened.frames,
+        decoded_in_pass: 0,
         prefetched: VecDeque::new(),
     };
     let frame_bytes = frame_width.saturating_mul(frame_height).saturating_mul(4);
@@ -1212,6 +1221,45 @@ mod tests {
             stream.restart().unwrap();
             assert!(stream.prefetched.is_empty());
             assert_frames_equal(&drain_frames(&mut stream), &all.frames);
+        }
+    }
+
+    #[test]
+    fn a_gif_without_its_end_marker_plays_the_frames_it_has() {
+        let whole = synthetic_gif(4, 5, gif::Repeat::Infinite);
+        assert_eq!(whole.last(), Some(&0x3B));
+        let unterminated = whole[..whole.len() - 1].to_vec();
+        let mut padded = unterminated.clone();
+        padded.extend([0, 0]);
+        // Cut inside the last frame.
+        let cut = whole[..whole.len() - 6].to_vec();
+        for (bytes, frames) in [(unterminated, 4), (padded, 4), (cut, 3)] {
+            let bytes: Arc<[u8]> = Arc::from(bytes);
+            let AnimationPlan::AllFrames(animation) = plan_animation(
+                Arc::clone(&bytes),
+                1024,
+                DecodeOptions::default(),
+                usize::MAX,
+                &|| false,
+            )
+            .unwrap() else {
+                panic!("expected every frame");
+            };
+            assert_eq!(animation.frames.len(), frames);
+
+            let AnimationPlan::Stream(mut stream) =
+                plan_animation(bytes, 1024, DecodeOptions::default(), 0, &|| false).unwrap()
+            else {
+                panic!("expected a stream");
+            };
+            for _pass in 0..2 {
+                let mut shown = 0;
+                while stream.next_frame().unwrap().is_some() {
+                    shown += 1;
+                }
+                assert_eq!(shown, frames);
+                stream.restart().unwrap();
+            }
         }
     }
 

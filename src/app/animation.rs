@@ -21,7 +21,7 @@ use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
 use egui::{self, ColorImage, TextureHandle, TextureOptions};
 use std::collections::{HashMap, VecDeque};
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -69,6 +69,9 @@ pub(in crate::app) struct BookAnimationState {
     entries: HashMap<PageId, PageAnimationEntry>,
     all_frames_allowance_bytes: usize,
     stream_playback_sent: Option<bool>,
+    /// One flag per page with decodes asked for since it came on screen;
+    /// raised when it leaves, so the worker skips them.
+    load_cancels: HashMap<PageId, Arc<AtomicBool>>,
 }
 
 impl Default for BookAnimationState {
@@ -80,6 +83,7 @@ impl Default for BookAnimationState {
             entries: HashMap::new(),
             all_frames_allowance_bytes: animation_all_frames_allowance_bytes(),
             stream_playback_sent: None,
+            load_cancels: HashMap::new(),
         }
     }
 }
@@ -90,6 +94,9 @@ impl BookAnimationState {
         self.was_ticking = false;
         self.last_render_effects = None;
         self.stream_playback_sent = None;
+        for cancel in self.load_cancels.drain() {
+            cancel.1.store(true, Ordering::Release);
+        }
     }
 
     /// True while a page has an animation loading or ready, so static
@@ -157,6 +164,39 @@ fn pending_after_answer(
 /// a failed restart: it ends that stream only, never the worker thread.
 fn restart_guarded(restart: impl FnOnce() -> Result<(), PageError>) -> bool {
     panic::catch_unwind(AssertUnwindSafe(restart)).is_ok_and(|result| result.is_ok())
+}
+
+/// What a decode request carries besides what to decode.
+#[derive(Clone, Default)]
+struct LoadTicket {
+    /// Raised when the page leaves the screen: the request is then dropped
+    /// unanswered. Without it, flipping through animated pages made the page
+    /// one stops on wait for a full decode of every page passed.
+    cancel: Arc<AtomicBool>,
+    /// The frame on screen (counted over all loops) when playback is paused
+    /// or over. A stream then starts there and delivers that frame at once,
+    /// so zooming into a paused animation keeps the picture.
+    resume_at: Option<usize>,
+}
+
+/// Decode a fresh stream up to frame `skip` of its first pass and return that
+/// frame with its index, or the last one before it if the file has fewer.
+fn decode_up_to(
+    stream: &mut AnimationStream,
+    skip: usize,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Option<(usize, AnimatedFrame)> {
+    let mut reached = None;
+    for index in 0..=skip {
+        if is_cancelled() {
+            return None;
+        }
+        match panic::catch_unwind(AssertUnwindSafe(|| stream.next_frame())) {
+            Ok(Ok(Some(frame))) => reached = Some((index, frame)),
+            _ => break,
+        }
+    }
+    reached
 }
 
 enum PageAnimationEntry {
@@ -245,6 +285,21 @@ impl ActiveAnimation {
     fn reload_failed(&mut self, decode_key: AnimationDecodeKey) {
         self.pending_reload = pending_after_answer(self.pending_reload, decode_key);
         self.failed_reload = Some(decode_key);
+    }
+
+    /// The current frame counted over all loops, like a stream's sequence.
+    fn position(&self) -> usize {
+        (self.completed_loops as usize)
+            .saturating_mul(self.data.frames.len())
+            .saturating_add(self.frame_index)
+    }
+
+    /// Show the frame another decode of this animation was paused on.
+    fn resume_from(&mut self, position: usize, finished: bool) {
+        let frames = self.data.frames.len().max(1);
+        self.frame_index = position % frames;
+        self.completed_loops = u32::try_from(position / frames).unwrap_or(u32::MAX);
+        self.finished = finished;
     }
 
     fn current_delay(&self) -> Duration {
@@ -456,6 +511,7 @@ enum AnimationCommand {
         source: SharedSource,
         page_index: usize,
         decode_options: DecodeOptions,
+        ticket: LoadTicket,
     },
     RenderFrame {
         generation: u64,
@@ -505,6 +561,8 @@ enum AnimationEvent {
         decode_key: AnimationDecodeKey,
         stream_id: u64,
         metadata: StreamMetadata,
+        /// It starts at the frame its request was paused on.
+        resumed: bool,
     },
     StreamFrame {
         generation: u64,
@@ -551,6 +609,7 @@ struct WorkerStream {
     completed_loops: u32,
     in_flight: usize,
     finished: bool,
+    last_served: u64,
 }
 
 enum DecodeStep {
@@ -568,6 +627,7 @@ struct WorkerState {
     streams: HashMap<PageId, WorkerStream>,
     next_stream_id: u64,
     playback_active: bool,
+    frames_served: u64,
 }
 
 impl WorkerState {
@@ -622,10 +682,18 @@ impl WorkerState {
     }
 
     fn decode_one_frame(&mut self) -> DecodeStep {
-        for stream in self.streams.values_mut() {
-            if stream.finished || stream.in_flight >= STREAM_FRAMES_AHEAD {
-                continue;
-            }
+        // With two streams on screen, the one that is behind goes first, then
+        // the one that waited longer. A fixed order let a slow stream, which
+        // never gets ahead, keep the other on its first frame for good.
+        let next = self
+            .streams
+            .iter()
+            .filter(|(_, stream)| !stream.finished && stream.in_flight < STREAM_FRAMES_AHEAD)
+            .min_by_key(|(_, stream)| (stream.in_flight, stream.last_served))
+            .map(|(page_id, _)| *page_id);
+        self.frames_served = self.frames_served.wrapping_add(1);
+        if let Some(stream) = next.and_then(|page_id| self.streams.get_mut(&page_id)) {
+            stream.last_served = self.frames_served;
             // A decoder panic on one malformed file ends that stream only,
             // never this thread (and with it playback for the session).
             let next = panic::catch_unwind(AssertUnwindSafe(|| stream.stream.next_frame()))
@@ -761,6 +829,7 @@ impl WorkerState {
                 source,
                 page_index,
                 decode_options,
+                ticket,
             } => self.handle_load(
                 generation,
                 page_id,
@@ -768,6 +837,7 @@ impl WorkerState {
                 source,
                 page_index,
                 decode_options,
+                ticket,
             ),
             AnimationCommand::RenderFrame {
                 generation,
@@ -806,20 +876,25 @@ impl WorkerState {
         source: SharedSource,
         page_index: usize,
         decode_options: DecodeOptions,
+        ticket: LoadTicket,
     ) -> bool {
-        if generation != self.current_generation() {
+        let worker_generation = Arc::clone(&self.generation);
+        let is_cancelled = move || {
+            generation != worker_generation.load(Ordering::Acquire)
+                || ticket.cancel.load(Ordering::Acquire)
+        };
+        if is_cancelled() {
             return true;
         }
         let allowance = self.all_frames_allowance;
-        let worker_generation = Arc::clone(&self.generation);
-        let plan = panic::catch_unwind(AssertUnwindSafe(move || {
+        let plan = panic::catch_unwind(AssertUnwindSafe(|| {
             let bytes = source.read_page(page_index).ok();
             // Decoding needs only the bytes: let go of the book now, so an
             // open archive's file handle is not held (and the file kept
             // undeletable) for the whole decode.
             drop(source);
             let bytes = bytes?;
-            if generation != worker_generation.load(Ordering::Acquire) {
+            if is_cancelled() {
                 return None;
             }
             Some(plan_animation(
@@ -827,12 +902,12 @@ impl WorkerState {
                 decode_key.target_long_edge,
                 decode_options,
                 allowance,
-                &|| generation != worker_generation.load(Ordering::Acquire),
+                &is_cancelled,
             ))
         }))
         .ok()
         .flatten();
-        if generation != self.current_generation() {
+        if is_cancelled() {
             return true;
         }
         match plan {
@@ -845,7 +920,24 @@ impl WorkerState {
                     decoded: Some(Arc::new(animation)),
                 })
             }
-            Some(Ok(AnimationPlan::Stream(stream))) => {
+            Some(Ok(AnimationPlan::Stream(mut stream))) => {
+                let pass_len = stream.declared_frame_count().max(1);
+                let resumed = ticket.resume_at.and_then(|position| {
+                    let (index, frame) =
+                        decode_up_to(&mut stream, position % pass_len, &is_cancelled)?;
+                    Some((position / pass_len, index, frame))
+                });
+                if is_cancelled() {
+                    return true;
+                }
+                let (completed_loops, frames_in_pass, next_sequence) = match &resumed {
+                    Some((loops, index, _)) => (
+                        u32::try_from(*loops).unwrap_or(u32::MAX),
+                        index + 1,
+                        loops.saturating_mul(pass_len).saturating_add(index + 1),
+                    ),
+                    None => (0, 0, 0),
+                };
                 let stream_id = self.next_stream_id;
                 self.next_stream_id = self.next_stream_id.wrapping_add(1);
                 let metadata = StreamMetadata {
@@ -865,20 +957,34 @@ impl WorkerState {
                         stream_id,
                         stream,
                         loop_count,
-                        next_sequence: 0,
-                        frames_in_pass: 0,
-                        completed_loops: 0,
-                        in_flight: 0,
+                        next_sequence,
+                        frames_in_pass,
+                        completed_loops,
+                        in_flight: usize::from(resumed.is_some()),
                         finished: false,
+                        last_served: 0,
                     },
                 );
-                self.send_event(AnimationEvent::StreamLoaded {
+                if !self.send_event(AnimationEvent::StreamLoaded {
                     generation,
                     page_id,
                     decode_key,
                     stream_id,
                     metadata,
-                })
+                    resumed: resumed.is_some(),
+                }) {
+                    return false;
+                }
+                match resumed {
+                    Some((_, _, frame)) => self.send_event(AnimationEvent::StreamFrame {
+                        generation,
+                        page_id,
+                        stream_id,
+                        sequence: next_sequence - 1,
+                        frame,
+                    }),
+                    None => true,
+                }
             }
             Some(Ok(AnimationPlan::Cancelled))
             | Some(Ok(AnimationPlan::NotAnimated))
@@ -991,6 +1097,7 @@ impl AnimationWorker {
                     streams: HashMap::new(),
                     next_stream_id: 1,
                     playback_active: false,
+                    frames_served: 0,
                 }
                 .run(command_rx);
             })
@@ -1018,7 +1125,8 @@ impl AnimationWorker {
             .wrapping_add(1)
     }
 
-    fn enqueue_load(
+    #[allow(clippy::too_many_arguments)]
+    fn request_load(
         &self,
         generation: u64,
         page_id: PageId,
@@ -1026,6 +1134,7 @@ impl AnimationWorker {
         source: SharedSource,
         page_index: usize,
         decode_options: DecodeOptions,
+        ticket: LoadTicket,
     ) -> bool {
         self.tx
             .send(AnimationCommand::Load {
@@ -1035,6 +1144,7 @@ impl AnimationWorker {
                 source,
                 page_index,
                 decode_options,
+                ticket,
             })
             .is_ok()
     }
@@ -1314,6 +1424,7 @@ impl SuiSuiViewApp {
             return;
         }
         let visible_ids = self.animation_visible_page_ids();
+        self.cancel_offscreen_loads(&visible_ids);
         self.drop_invisible_streams(&visible_ids);
         self.release_offscreen_animations(ctx, &visible_ids);
         self.sync_stream_playback(can_tick);
@@ -1449,6 +1560,13 @@ impl SuiSuiViewApp {
                                 Some(PageAnimationEntry::Streaming(existing)) => {
                                     let mut anim =
                                         ActiveAnimation::new(data, decode_key, now, pass);
+                                    if let Some((sequence, _)) = existing
+                                        .current
+                                        .as_ref()
+                                        .filter(|_| !can_tick || existing.finished)
+                                    {
+                                        anim.resume_from(*sequence, existing.finished);
+                                    }
                                     anim.texture = existing.texture;
                                     anim.last_used_pass = existing.last_used_pass;
                                     anim.pending_reload =
@@ -1498,6 +1616,7 @@ impl SuiSuiViewApp {
                     decode_key,
                     stream_id,
                     metadata,
+                    resumed,
                 } => {
                     if generation != self.animation_generation {
                         continue;
@@ -1548,21 +1667,23 @@ impl SuiSuiViewApp {
                         }
                     }
                     let previous = self.session.animations.entries.remove(&page_id);
-                    let (texture, last_used_pass, pending_reload) = match previous {
+                    let (texture, last_used_pass, pending_reload, finished) = match previous {
                         Some(PageAnimationEntry::Ready(existing)) => (
                             existing.texture,
                             existing.last_used_pass,
                             existing.pending_reload,
+                            existing.finished,
                         ),
                         Some(PageAnimationEntry::Streaming(existing)) => (
                             existing.texture,
                             existing.last_used_pass,
                             existing.pending_reload,
+                            existing.finished,
                         ),
                         Some(PageAnimationEntry::Loading(requested)) => {
-                            (None, pass, Some(requested))
+                            (None, pass, Some(requested), false)
                         }
-                        _ => (None, pass, None),
+                        _ => (None, pass, None, false),
                     };
                     let mut anim = StreamingAnimation::new(
                         stream_id,
@@ -1574,6 +1695,8 @@ impl SuiSuiViewApp {
                         last_used_pass,
                     );
                     anim.pending_reload = pending_after_answer(pending_reload, decode_key);
+                    // An animation that played to its end stays there.
+                    anim.finished = resumed && finished;
                     self.session
                         .animations
                         .entries
@@ -1598,6 +1721,13 @@ impl SuiSuiViewApp {
                         continue;
                     }
                     anim.queue.push_back((sequence, frame));
+                    if anim.current.is_none() && (!can_tick || anim.finished) {
+                        // No clock runs to pick it up: this is the frame a
+                        // paused or finished animation was showing.
+                        if let Some((sequence, frame)) = anim.queue.pop_front() {
+                            anim.show_frame(sequence, frame, now);
+                        }
+                    }
                     received_stream_frame = true;
                 }
                 AnimationEvent::StreamEnded {
@@ -1780,6 +1910,49 @@ impl SuiSuiViewApp {
         }
     }
 
+    /// Take back the decodes of pages that left the screen; coming back asks
+    /// again.
+    fn cancel_offscreen_loads(&mut self, visible_ids: &[PageId]) {
+        let BookAnimationState {
+            entries,
+            load_cancels,
+            ..
+        } = &mut self.session.animations;
+        load_cancels.retain(|page_id, cancel| {
+            if visible_ids.contains(page_id) {
+                return true;
+            }
+            cancel.store(true, Ordering::Release);
+            match entries.get_mut(page_id) {
+                Some(PageAnimationEntry::Loading(_)) => {
+                    entries.remove(page_id);
+                }
+                Some(PageAnimationEntry::Ready(anim)) => anim.pending_reload = None,
+                Some(PageAnimationEntry::Streaming(anim)) => anim.pending_reload = None,
+                Some(PageAnimationEntry::NotAnimated) | None => {}
+            }
+            false
+        });
+    }
+
+    fn load_ticket(&mut self, page_id: PageId) -> LoadTicket {
+        let animations = &mut self.session.animations;
+        let playing = animations.playing;
+        let resume_at = match animations.entries.get(&page_id) {
+            Some(PageAnimationEntry::Ready(anim)) if !playing || anim.finished => {
+                Some(anim.position())
+            }
+            Some(PageAnimationEntry::Streaming(anim)) if !playing || anim.finished => {
+                anim.current.as_ref().map(|(sequence, _)| *sequence)
+            }
+            _ => None,
+        };
+        LoadTicket {
+            cancel: Arc::clone(animations.load_cancels.entry(page_id).or_default()),
+            resume_at,
+        }
+    }
+
     fn drop_invisible_streams(&mut self, visible_ids: &[PageId]) {
         let mut dropped = Vec::new();
         self.session
@@ -1891,15 +2064,17 @@ impl SuiSuiViewApp {
             }
             if let Some(source) = self.session.source.clone() {
                 let generation = self.animation_generation;
+                let ticket = self.load_ticket(page_id);
                 if let Some(worker) = self.ensure_animation_worker() {
                     worker.set_generation(generation);
-                    if worker.enqueue_load(
+                    if worker.request_load(
                         generation,
                         page_id,
                         needed_key,
                         source,
                         index,
                         decode_options,
+                        ticket,
                     ) {
                         self.session
                             .animations
@@ -1929,15 +2104,17 @@ impl SuiSuiViewApp {
         if upgrade_needed && self.animation_page_on_screen(index) {
             if let Some(source) = self.session.source.clone() {
                 let generation = self.animation_generation;
+                let ticket = self.load_ticket(page_id);
                 if let Some(worker) = self.ensure_animation_worker() {
                     worker.set_generation(generation);
-                    if worker.enqueue_load(
+                    if worker.request_load(
                         generation,
                         page_id,
                         needed_key,
                         source,
                         index,
                         decode_options,
+                        ticket,
                     ) {
                         match self.session.animations.entries.get_mut(&page_id) {
                             Some(PageAnimationEntry::Ready(anim)) => {
@@ -2030,6 +2207,13 @@ impl SuiSuiViewApp {
                     } else {
                         UploadAction::Ready
                     }
+                }
+                // A new stream (a larger size, or a replay) has not delivered
+                // a frame yet: keep the last picture instead of falling back
+                // to the static first frame.
+                PageAnimationEntry::Streaming(anim) if anim.current.is_none() => {
+                    anim.last_used_pass = pass;
+                    UploadAction::Ready
                 }
                 PageAnimationEntry::Streaming(anim) => {
                     anim.last_used_pass = pass;
@@ -2198,6 +2382,29 @@ fn upload_animation_texture(
 mod tests {
     use super::*;
     use crate::core::worker::{AnimatedFormat, AnimatedFrame, PagePixels};
+
+    impl AnimationWorker {
+        /// A request nothing cancels, from the first frame.
+        fn enqueue_load(
+            &self,
+            generation: u64,
+            page_id: PageId,
+            decode_key: AnimationDecodeKey,
+            source: SharedSource,
+            page_index: usize,
+            decode_options: DecodeOptions,
+        ) -> bool {
+            self.request_load(
+                generation,
+                page_id,
+                decode_key,
+                source,
+                page_index,
+                decode_options,
+                LoadTicket::default(),
+            )
+        }
+    }
 
     fn synthetic_animation(delays_ms: &[u64], loop_count: AnimationLoopCount) -> Arc<DecodedAnimation> {
         let frames: Vec<AnimatedFrame> = delays_ms
@@ -3201,6 +3408,216 @@ mod tests {
             Some(PageAnimationEntry::Loading(_))
         ));
         wait_for_stream_readahead(&mut app, &ctx, PageId(0));
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn leaving_a_page_takes_back_its_unfinished_decode() {
+        let bytes = gif_with_frames(&[500; 16], gif::Repeat::Infinite);
+        let (mut app, ctx, dir) = test_app_with_pages(2, Some(bytes));
+        app.session.animations.all_frames_allowance_bytes = 0;
+        for index in [0, 1] {
+            prepare_animated_page(&mut app, index);
+        }
+        request_animated_page(&mut app, &ctx, 0);
+        let first = Arc::clone(&app.session.animations.load_cancels[&PageId(0)]);
+
+        app.session.current_page = 1;
+        request_animated_page(&mut app, &ctx, 1);
+        app.drive_animations(&ctx);
+        assert!(first.load(Ordering::Acquire));
+        assert!(!app.session.animations.entries.contains_key(&PageId(0)));
+        // The page on screen keeps its own request, and coming back to the
+        // first one is a new request, not the withdrawn one.
+        assert!(!app.session.animations.load_cancels[&PageId(1)].load(Ordering::Acquire));
+        app.session.current_page = 0;
+        request_animated_page(&mut app, &ctx, 0);
+        assert!(!app.session.animations.load_cancels[&PageId(0)].load(Ordering::Acquire));
+        wait_for_stream_readahead(&mut app, &ctx, PageId(0));
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_withdrawn_decode_is_not_answered() {
+        let bytes = gif_with_frames(&[5; 6], gif::Repeat::Infinite);
+        let worker = AnimationWorker::try_new(egui::Context::default(), 1, 0).unwrap();
+        let ticket = LoadTicket::default();
+        ticket.cancel.store(true, Ordering::Release);
+        assert!(worker.request_load(
+            1,
+            PageId(0),
+            test_decode_key(),
+            Arc::new(OnePageBook {
+                path: std::path::PathBuf::from("book.cbz"),
+                page: Some(bytes),
+                reads: None,
+            }),
+            0,
+            DecodeOptions::default(),
+            ticket,
+        ));
+        sync_worker(&worker);
+        assert!(worker.rx.try_recv().is_err());
+    }
+
+    /// Zoom in on a streamed animation that `stop` halted on some later frame,
+    /// and return the frame number before and after the larger decode.
+    fn enlarge_stopped_stream(
+        bytes: Vec<u8>,
+        stop: impl Fn(&mut SuiSuiViewApp, &egui::Context),
+    ) -> (usize, usize, bool) {
+        let (mut app, ctx, dir) = test_app_with_pages(1, Some(bytes));
+        app.session.animations.all_frames_allowance_bytes = 0;
+        prepare_animated_page(&mut app, 0);
+        request_animated_page(&mut app, &ctx, 0);
+        let first_stream = wait_for_stream_readahead(&mut app, &ctx, PageId(0));
+        stop(&mut app, &ctx);
+        request_animated_page(&mut app, &ctx, 0);
+        let before = streaming_entry(&mut app, PageId(0))
+            .current
+            .as_ref()
+            .unwrap()
+            .0;
+        assert!(streaming_entry(&mut app, PageId(0)).texture.is_some());
+
+        // Ask for a larger size, as zooming in does.
+        streaming_entry(&mut app, PageId(0))
+            .decode_key
+            .target_long_edge = 1;
+        request_animated_page(&mut app, &ctx, 0);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "the larger stream did not arrive"
+            );
+            app.drive_animations(&ctx);
+            // Never the static first page while the new stream starts.
+            let anim = streaming_entry(&mut app, PageId(0));
+            assert!(anim.texture.is_some());
+            if anim.stream_id != first_stream && anim.current.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let anim = streaming_entry(&mut app, PageId(0));
+        let result = (before, anim.current.as_ref().unwrap().0, anim.finished);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    }
+
+    #[test]
+    fn enlarging_a_paused_stream_keeps_its_frame() {
+        let bytes = gif_with_frames(&[2; 8], gif::Repeat::Infinite);
+        let (before, after, finished) = enlarge_stopped_stream(bytes, |app, ctx| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            // Into the second loop, to cover frames counted over all loops.
+            while streaming_entry(app, PageId(0)).current.as_ref().unwrap().0 < 11 {
+                assert!(Instant::now() < deadline, "playback stalled");
+                request_animated_page(app, ctx, 0);
+                app.drive_animations(ctx);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            app.toggle_animation_playback();
+        });
+        assert!(before >= 11);
+        assert_eq!(after, before);
+        assert!(!finished);
+    }
+
+    #[test]
+    fn enlarging_a_finished_stream_does_not_play_it_again() {
+        let bytes = gif_with_frames(&[2; 6], gif::Repeat::Finite(0));
+        let (before, after, finished) = enlarge_stopped_stream(bytes, |app, ctx| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !streaming_entry(app, PageId(0)).finished {
+                assert!(Instant::now() < deadline, "playback did not finish");
+                request_animated_page(app, ctx, 0);
+                app.drive_animations(ctx);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        assert_eq!(after, before);
+        assert!(finished);
+    }
+
+    #[test]
+    fn a_stream_that_is_always_behind_does_not_starve_another() {
+        let (event_tx, _event_rx) = unbounded();
+        let mut state = WorkerState {
+            ctx: egui::Context::default(),
+            event_tx,
+            generation: Arc::new(AtomicU64::new(1)),
+            effects_revision: Arc::new(AtomicU64::new(0)),
+            all_frames_allowance: 0,
+            streams: HashMap::new(),
+            next_stream_id: 1,
+            playback_active: true,
+            frames_served: 0,
+        };
+        for page in 0..2 {
+            let AnimationPlan::Stream(stream) = plan_animation(
+                Arc::from(gif_with_frames(&[2; 8], gif::Repeat::Infinite)),
+                1024,
+                DecodeOptions::default(),
+                0,
+                &|| false,
+            )
+            .unwrap() else {
+                panic!("expected a stream");
+            };
+            state.streams.insert(
+                PageId(page),
+                WorkerStream {
+                    generation: 1,
+                    page_id: PageId(page),
+                    stream_id: page as u64,
+                    stream,
+                    loop_count: AnimationLoopCount::Infinite,
+                    next_sequence: 0,
+                    frames_in_pass: 0,
+                    completed_loops: 0,
+                    in_flight: 0,
+                    finished: false,
+                    last_served: 0,
+                },
+            );
+        }
+        let mut served = HashMap::new();
+        for _ in 0..12 {
+            if let DecodeStep::Event(AnimationEvent::StreamFrame { page_id, .. }) =
+                state.decode_one_frame()
+            {
+                *served.entry(page_id).or_insert(0) += 1;
+                // Shown at once: neither ever gets a frame ahead.
+                state.streams.get_mut(&page_id).unwrap().in_flight = 0;
+            }
+        }
+        assert_eq!(served.len(), 2, "{served:?}");
+        assert!(served.values().all(|frames| *frames >= 5), "{served:?}");
+    }
+
+    #[test]
+    fn a_failed_delete_lets_animations_load_again() {
+        let bytes = gif_with_frames(&[500; 16], gif::Repeat::Infinite);
+        let (mut app, ctx, dir) = test_app_with_pages(1, Some(bytes));
+        app.session.animations.all_frames_allowance_bytes = 0;
+        prepare_animated_page(&mut app, 0);
+        request_animated_page(&mut app, &ctx, 0);
+        let stopped = wait_for_stream_readahead(&mut app, &ctx, PageId(0));
+
+        // What a delete does before and after the file turns out to be locked.
+        app.cancel_animation_worker_blocking();
+        assert!(app.reload_current_book_after_delete_failure());
+        prepare_animated_page(&mut app, 0);
+        request_animated_page(&mut app, &ctx, 0);
+        assert_ne!(
+            wait_for_stream_readahead(&mut app, &ctx, PageId(0)),
+            stopped
+        );
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }

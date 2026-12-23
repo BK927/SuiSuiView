@@ -384,10 +384,14 @@ impl SuiSuiViewApp {
         )
     }
 
-    fn reload_current_book_after_delete_failure(&mut self) -> bool {
+    pub(in crate::app) fn reload_current_book_after_delete_failure(&mut self) -> bool {
         let Some(source) = self.session.source.clone() else {
             return false;
         };
+        // The delete made the animation worker drop its streams and its
+        // unanswered decodes. Entries still waiting for them would freeze, or
+        // never start; without an entry the next paint asks again.
+        self.session.animations.clear_entries();
         self.worker.load_book(
             source,
             self.worker_center_page(),
