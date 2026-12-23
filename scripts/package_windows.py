@@ -237,6 +237,7 @@ def main() -> None:
             'No installer, administrator access, Rust, Python or .NET runtime is required.\n'
             'This free build has no automatic updater. It is currently unsigned.\n'
             'Windows may show an unknown-publisher/SmartScreen warning. Do not disable protection.\n'
+            'If Smart App Control is on, Windows may block the unsigned app completely.\n'
             'AVIF, PDFium/AI previews and external model weights are not included.\n'
             'Settings are stored in the user AppData SuiSuiView directory.\n'
             'Build/test success does not certify a clean user PC or graphics compatibility.\n'

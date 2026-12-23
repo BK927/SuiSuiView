@@ -39,6 +39,10 @@ launch. Compare the file's SHA-256 (`Get-FileHash <file>` in PowerShell) with
 `SHA256SUMS.txt` on the release page before choosing **More info > Run anyway**.
 GitHub downloads are updated manually: there is no automatic updater.
 
+If Smart App Control is on (Windows Security > App & browser control), Windows
+may block SuiSuiView completely because it is not signed yet, and there is no
+Run anyway option. The same file can start one day and be blocked the next.
+
 A paid Microsoft Store edition with the same core viewer is planned; it is
 intended to offer installation convenience and support continued development.
 Its release date and price have not been announced. The free edition is not a
@@ -48,6 +52,8 @@ trial or a feature-limited viewer.
 Windows x64용 무료 실행 파일(포터블 ZIP, 관리자 권한이 필요 없는 사용자별 MSI 설치 파일)을
 받을 수 있습니다. 코드 서명이 없어서 처음 실행할 때 SmartScreen 경고가 뜰 수 있으니,
 릴리즈 페이지의 `SHA256SUMS.txt`와 파일의 SHA-256을 비교한 뒤 실행해 주세요.
+스마트 앱 컨트롤이 켜진 PC에서는 서명이 없는 앱이 아예 차단되어 실행되지 않을 수 있고,
+이때는 ‘실행’을 선택하는 단추도 나타나지 않습니다.
 같은 핵심 뷰어를 담은 유료 Microsoft Store판은 준비 중입니다.
 
 ![SuiSuiView showing an original sample in two-page reading mode](./assets/site/reading-spread.png)
@@ -200,6 +206,12 @@ An MSI upgrade removes the previous version first and then installs the new
 one. If the new version fails or you cancel it, SuiSuiView is left
 uninstalled; your settings, reading positions and bookmarks stay, and running
 the installer again restores the app.
+
+An upgrade keeps the file types you turned on or off in Settings > File
+associations. The first upgrade from 1.2.3 or earlier turns the default types
+back on once, because those versions did not record what you turned off. Repair
+also restores the default types. Uninstalling removes every registration and
+runs no code of its own to do so.
 
 Press `F2` / `Ctrl+O` to open an image or archive, or `F` to open a folder.
 To try GPU upscaling, select an upscaler and a fit mode. GPU acceleration is on
