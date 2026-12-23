@@ -481,6 +481,8 @@ const FILE_SHORTCUTS: &[CommandId] = &[
     CommandId::Quit,
     CommandId::QuitFromEsc,
     CommandId::OpenExplorer,
+    CommandId::OpenInExternalEditor,
+    CommandId::Print,
     CommandId::CopyPath,
 ];
 
@@ -497,6 +499,7 @@ const VIEW_SHORTCUTS: &[CommandId] = &[
     CommandId::SetDoubleRightToLeft,
     CommandId::ToggleDouble,
     CommandId::ToggleVerticalStrip,
+    CommandId::ToggleOverview,
     CommandId::ZoomIn,
     CommandId::ZoomOut,
     CommandId::ZoomFineIn,
@@ -518,6 +521,7 @@ const NAVIGATION_SHORTCUTS: &[CommandId] = &[
     CommandId::RandomBackward,
     CommandId::NextBook,
     CommandId::PreviousBook,
+    CommandId::ToggleSlideshow,
 ];
 
 const IMAGE_SHORTCUTS: &[CommandId] = &[
@@ -803,5 +807,22 @@ fn reset_mouse_gesture(bindings: &mut Vec<MouseBinding>, gesture: MouseGesture) 
         .find(|binding| binding.gesture == gesture)
     {
         bindings.push(default_binding);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{shortcut_groups, CommandId};
+
+    #[test]
+    fn the_shortcut_editor_lists_every_command_once() {
+        let listed: Vec<CommandId> = shortcut_groups()
+            .iter()
+            .flat_map(|group| group.commands.iter().copied())
+            .collect();
+        for command in CommandId::ALL {
+            let count = listed.iter().filter(|listed| **listed == command).count();
+            assert_eq!(count, 1, "{command:?} is listed {count} times");
+        }
     }
 }
