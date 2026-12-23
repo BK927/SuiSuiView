@@ -7,6 +7,7 @@ use egui_wgpu::winit::Painter;
 use egui_wgpu::{wgpu, WgpuConfiguration, WgpuSetupExisting};
 use egui_winit::winit;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::time::Instant;
 
 impl WinitHostApp {
@@ -54,7 +55,8 @@ impl WinitHostApp {
                 "WGPU prewarm device disappeared before painter setup".to_owned(),
             )
         })?;
-        let mut config = tuned_wgpu_configuration();
+        super::super::gpu_recovery::watch_device(&egui_ctx, &prewarmed.device);
+        let mut config = tuned_wgpu_configuration(&egui_ctx);
         config.wgpu_setup = WgpuSetupExisting {
             instance: prewarmed.instance,
             adapter: prewarmed.adapter,
@@ -299,8 +301,11 @@ fn app_requested_close(viewport_info: &egui::ViewportInfo) -> bool {
         .any(|event| matches!(event, egui::ViewportEvent::Close))
 }
 
-pub(in crate::app) fn tuned_wgpu_configuration() -> WgpuConfiguration {
+pub(in crate::app) fn tuned_wgpu_configuration(ctx: &egui::Context) -> WgpuConfiguration {
     let mut config = WgpuConfiguration::default();
+    let ctx = ctx.clone();
+    config.on_surface_error =
+        Arc::new(move |error| super::super::gpu_recovery::on_surface_error(&ctx, &error));
     if let egui_wgpu::WgpuSetup::CreateNew(create_new) = &mut config.wgpu_setup {
         create_new.instance_descriptor.backends =
             wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);

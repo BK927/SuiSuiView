@@ -123,6 +123,8 @@ pub(crate) enum HostFailureStage {
     WgpuPrewarm,
     WgpuSurfaceAttach,
     WgpuRenderState,
+    /// While running, twice within a short time (see `gpu_recovery`).
+    WgpuDeviceLost,
 }
 
 impl HostFailureStage {
@@ -135,6 +137,7 @@ impl HostFailureStage {
             Self::WgpuPrewarm => "wgpu_prewarm",
             Self::WgpuSurfaceAttach => "wgpu_surface_attach",
             Self::WgpuRenderState => "wgpu_render_state",
+            Self::WgpuDeviceLost => "wgpu_device_lost",
         }
     }
 

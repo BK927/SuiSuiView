@@ -287,7 +287,7 @@ mod tests {
         let prewarmed = run_wgpu_prewarm(std::time::Instant::now())
             .result
             .expect("a local WGPU adapter");
-        let mut config = tuned_wgpu_configuration();
+        let mut config = tuned_wgpu_configuration(&egui::Context::default());
         config.wgpu_setup = WgpuSetupExisting {
             instance: prewarmed.instance,
             adapter: prewarmed.adapter,

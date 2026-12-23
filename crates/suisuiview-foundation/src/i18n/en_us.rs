@@ -420,6 +420,7 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("fast_start.reason.gl_destroy", "Something went wrong while switching from the initial screen to the GPU screen."),
     ("fast_start.reason.wgpu_surface_attach", "The GPU screen could not be attached to the window."),
     ("fast_start.reason.first_wgpu_frame", "The first GPU frame could not be displayed."),
+    ("fast_start.reason.wgpu_device_lost", "The graphics driver stopped more than once in a short time."),
     ("fast_start.reason.unknown", "An unknown problem occurred during GPU fast start."),
     ("startup.gpu_fallback_save_failed", "GPU acceleration failed, and the safe setting could not be saved, so the automatic restart was cancelled.\n\nCheck that the settings file can be written, then start the app again.\n\n{error}"),
     ("startup.gpu_fallback_restart_failed", "GPU acceleration was switched to safe mode, but the app could not restart.\n\nPlease start the app again.\n\n{error}"),

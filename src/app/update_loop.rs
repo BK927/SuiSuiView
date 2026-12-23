@@ -24,6 +24,7 @@ impl SuiSuiViewApp {
             }};
         }
 
+        self.recover_from_lost_device(ctx);
         // First, so the opens and refreshes a running delete held back can
         // follow its result in the same frame.
         self.poll_delete_job();

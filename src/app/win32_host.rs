@@ -138,7 +138,7 @@ pub(crate) fn run(options: WinitHostOptions, wgpu_direct: bool) -> Result<(), Ho
     install_repaint_callback(&egui_ctx, redraw_deadline.clone(), shared.wake_handle());
 
     let renderer = match prewarm {
-        Some(receiver) => start_wgpu(&window, &shared, receiver, &mut metrics),
+        Some(receiver) => start_wgpu(&window, &shared, &egui_ctx, receiver, &mut metrics),
         None => start_glow(&window, &shared, &metrics),
     }
     .inspect_err(|failure| {
@@ -270,6 +270,7 @@ fn start_prewarm(
 fn start_wgpu(
     window: &Window,
     shared: &Shared,
+    egui_ctx: &egui::Context,
     receiver: mpsc::Receiver<PrewarmReport>,
     metrics: &mut WinitHostMetrics,
 ) -> Result<Renderer, HostFailure> {
@@ -296,7 +297,8 @@ fn start_wgpu(
         }
     };
     let painter_started = Instant::now();
-    let mut config = tuned_wgpu_configuration();
+    super::gpu_recovery::watch_device(egui_ctx, &prewarmed.device);
+    let mut config = tuned_wgpu_configuration(egui_ctx);
     config.wgpu_setup = WgpuSetupExisting {
         instance: prewarmed.instance,
         adapter: prewarmed.adapter,

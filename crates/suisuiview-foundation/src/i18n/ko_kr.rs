@@ -420,6 +420,7 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("fast_start.reason.gl_destroy", "초기 화면에서 GPU 화면으로 전환하는 중 문제가 생겼습니다."),
     ("fast_start.reason.wgpu_surface_attach", "GPU 화면을 창에 연결하지 못했습니다."),
     ("fast_start.reason.first_wgpu_frame", "GPU 화면의 첫 표시가 실패했습니다."),
+    ("fast_start.reason.wgpu_device_lost", "그래픽 드라이버가 짧은 시간에 여러 번 중단되었습니다."),
     ("fast_start.reason.unknown", "GPU 빠른 시작 중 알 수 없는 문제가 생겼습니다."),
     ("startup.gpu_fallback_save_failed", "GPU 가속 실패 후 안전 설정을 저장하지 못해 자동 재시작을 중단했습니다.\n\n설정 파일을 쓸 수 있는지 확인한 뒤 앱을 다시 실행해 주세요.\n\n{error}"),
     ("startup.gpu_fallback_restart_failed", "GPU 가속을 안전 모드로 전환했지만 앱을 다시 시작하지 못했습니다.\n\n앱을 직접 다시 실행해 주세요.\n\n{error}"),

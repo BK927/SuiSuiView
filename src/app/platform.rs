@@ -197,18 +197,27 @@ pub(in crate::app) fn open_with_external_app(
 }
 
 pub(in crate::app) fn restart_current_process(reopen_path: Option<&Path>) -> Result<(), String> {
-    restart_current_process_with_env(reopen_path, false)
+    restart_current_process_with_env(reopen_path, false, &[])
+}
+
+/// Restart with the same renderer and these extra environment variables.
+pub(in crate::app) fn restart_current_process_with(
+    reopen_path: Option<&Path>,
+    extra_env: &[(&str, String)],
+) -> Result<(), String> {
+    restart_current_process_with_env(reopen_path, false, extra_env)
 }
 
 pub(in crate::app) fn restart_current_process_into_glow(
     reopen_path: Option<&Path>,
 ) -> Result<(), String> {
-    restart_current_process_with_env(reopen_path, true)
+    restart_current_process_with_env(reopen_path, true, &[])
 }
 
 fn restart_current_process_with_env(
     reopen_path: Option<&Path>,
     force_glow_once: bool,
+    extra_env: &[(&str, String)],
 ) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut command = Command::new(exe);
@@ -220,6 +229,9 @@ fn restart_current_process_with_env(
         command.env(GPU_DEMOTION_GLOW_RESTART_ENV, "1");
     } else {
         command.env_remove(GPU_DEMOTION_GLOW_RESTART_ENV);
+    }
+    for (name, value) in extra_env {
+        command.env(name, value);
     }
     command
         .spawn()

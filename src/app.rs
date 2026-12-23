@@ -35,6 +35,7 @@ pub(crate) mod fast_start;
 mod file_associations;
 mod glow_scale;
 mod gpu_paint;
+mod gpu_recovery;
 mod image_header;
 mod image_info;
 mod keyboard;

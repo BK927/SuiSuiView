@@ -285,6 +285,7 @@ pub(in crate::app) fn stage_user_reason(stage: &str, i18n: I18n) -> String {
         "gl_destroy" => "fast_start.reason.gl_destroy",
         "wgpu_surface_attach" => "fast_start.reason.wgpu_surface_attach",
         "wgpu_render_state" | "first_wgpu_frame" => "fast_start.reason.first_wgpu_frame",
+        "wgpu_device_lost" => "fast_start.reason.wgpu_device_lost",
         _ => "fast_start.reason.unknown",
     })
 }
@@ -415,6 +416,7 @@ fn user_reason_key_for_stage(stage: &str) -> &'static str {
         "gl_destroy" => "fast_start.reason.gl_destroy",
         "wgpu_surface_attach" => "fast_start.reason.wgpu_surface_attach",
         "wgpu_render_state" | "first_wgpu_frame" => "fast_start.reason.first_wgpu_frame",
+        "wgpu_device_lost" => "fast_start.reason.wgpu_device_lost",
         _ => "fast_start.reason.unknown",
     }
 }
