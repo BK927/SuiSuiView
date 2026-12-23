@@ -433,6 +433,49 @@ fn damaged_solid_data_fails_pages_instead_of_the_reader() {
 }
 
 #[test]
+fn a_page_that_asks_for_a_huge_dictionary_is_refused() {
+    let dir = temp_dir("huge-dictionary");
+    let path = dir.join("book.cb7");
+    let page = page_bytes(3, 900);
+    let mut bytes = archive_bytes(
+        &[("001.jpg", page.clone())],
+        Layout::Solid,
+        EncoderMethod::LZMA2,
+    );
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(
+        SevenZSource::open(&path).unwrap().read_page(0).unwrap(),
+        page
+    );
+
+    // Raise the coder's dictionary to the format's 4 GiB maximum, then repair
+    // the header and start-header checksums.
+    let field = |bytes: &[u8], at: usize| {
+        usize::try_from(u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())).unwrap()
+    };
+    let header = 32 + field(&bytes, 12)..32 + field(&bytes, 12) + field(&bytes, 20);
+    // One LZMA2 coder with a one-byte property: 0x21 0x21 0x01 <dictionary>.
+    let coder = bytes[header.clone()]
+        .windows(3)
+        .position(|window| window == [0x21, 0x21, 0x01])
+        .expect("a plain LZMA2 coder in the header");
+    bytes[header.start + coder + 3] = 40;
+    let header_crc = crc32(&bytes[header]).to_le_bytes();
+    bytes[28..32].copy_from_slice(&header_crc);
+    let start_crc = crc32(&bytes[12..32]).to_le_bytes();
+    bytes[8..12].copy_from_slice(&start_crc);
+    fs::write(&path, &bytes).unwrap();
+
+    let error = SevenZSource::open(&path)
+        .unwrap()
+        .read_page(0)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("more decoder memory"), "{error}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn pages_over_the_read_limit_are_refused() {
     let dir = temp_dir("limit");
     let path = dir.join("limit.cb7");

@@ -315,8 +315,16 @@ fn decode_requests(shared: &Shared, file: &mut File) {
             target_seen: false,
             target_file: shared.pages[target].file_index,
         };
-        let result = BlockDecoder::new(1, block, &shared.archive, &password, file)
-            .for_each_entries(&mut |entry, reader| cursor.on_entry(entry, reader));
+        // The limit given when the archive was listed covers its header only.
+        let result = BlockDecoder::new_with_memory_limit(
+            1,
+            super::MEMORY_LIMIT_KB,
+            block,
+            &shared.archive,
+            &password,
+            file,
+        )
+        .for_each_entries(&mut |entry, reader| cursor.on_entry(entry, reader));
         if shared.stopped() {
             return;
         }
