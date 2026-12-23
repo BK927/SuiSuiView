@@ -251,6 +251,63 @@ fn returning_to_an_old_content_identity_reactivates_it_without_a_redirect_cycle(
 }
 
 #[test]
+fn a_copy_of_retired_content_saves_again_when_it_is_opened_elsewhere() {
+    let base = unique_base("adopt-retired-copy");
+    let original = Path::new("C:/books/original");
+    let backup = Path::new("D:/backup/original");
+    fn position<'a>(book_id: &'a str, page: usize, path: &'a Path) -> BookRecordInput<'a> {
+        BookRecordInput {
+            book_id,
+            title: "Copied folder",
+            last_page: page,
+            last_page_name: None,
+            total_pages: 10,
+            path,
+            reading_direction: ReadingDirection::LeftToRight,
+            fit_mode: FitMode::FitPage,
+            manual_zoom: None,
+            view_mode: None,
+            strip_offset_frac: None,
+            smart_spread_phase: 0,
+        }
+    }
+    let mut store = store_at(&base);
+    store
+        .upsert_book_record(position("folder:full", 2, original))
+        .unwrap();
+    // Deleting a page changes the original folder's identity and retires the
+    // old one, which the untouched backup copy still has.
+    assert_eq!(
+        store
+            .adopt_record_for_path("folder:edited", original)
+            .unwrap(),
+        BookRecordAdoption::Adopted
+    );
+    assert!(store.stored_redirect("folder:full").is_some());
+
+    assert_eq!(
+        store.adopt_record_for_path("folder:full", backup).unwrap(),
+        BookRecordAdoption::NotNeeded
+    );
+    store
+        .upsert_book_record(position("folder:full", 7, backup))
+        .unwrap();
+    store
+        .upsert_page_bookmark("folder:full", backup, 7, "Backup mark", None)
+        .unwrap();
+
+    let reopened = store_at(&base);
+    assert!(reopened.stored_redirect("folder:full").is_none());
+    let copy = reopened.book_record("folder:full").unwrap();
+    assert_eq!(copy.last_page, 7);
+    assert_eq!(copy.page_bookmarks.len(), 1);
+    // The edited original keeps the record that moved to it.
+    let edited = reopened.book_record("folder:edited").unwrap();
+    assert_eq!(edited.last_page, 2);
+    assert!(edited.page_bookmarks.is_empty());
+}
+
+#[test]
 fn adopt_record_leaves_an_unreadable_candidate_untouched() {
     let base = unique_base("adopt-record-error");
     let folder = Path::new("C:/books/edited-folder");

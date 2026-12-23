@@ -249,6 +249,16 @@ impl StateStore {
                 | BookRecordAdoptionHint::NotFound { .. } => (BookRecordAdoption::NotNeeded, None),
                 BookRecordAdoptionHint::Ambiguous { .. } => (BookRecordAdoption::Ambiguous, None),
             };
+            // A redirect makes late writers for a retired identity drop their
+            // update. Here that content itself is open, found at another path
+            // (a backup copy, or an archive moved before its old path was
+            // reused), so the identity is live again. Left in place, the
+            // redirect would silently drop every position and refuse every
+            // bookmark of this book for good.
+            if retired.is_none() && records::read_redirect(tx, book_id)?.is_some() {
+                records::remove_redirect(tx, book_id)?;
+                records::bump_catalog_revision(tx)?;
+            }
             // After a re-key both identities' buffered positions are part of the
             // committed destination; merging them again would be redundant.
             let record = if retired.is_some() {
