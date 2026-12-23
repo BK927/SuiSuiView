@@ -141,7 +141,41 @@ fn valid_jpeg_slice(bytes: &[u8], offset: usize, len: usize) -> Option<&[u8]> {
     }
     let end = offset.checked_add(len)?;
     let slice = bytes.get(offset..end)?;
-    slice.starts_with(JPEG_SOI).then_some(slice)
+    is_viewable_jpeg(slice).then_some(slice)
+}
+
+/// Whether this JPEG is one a picture viewer can show: baseline, extended or
+/// progressive. Canon's CR2 (and some DNG files) store the sensor data itself
+/// as a lossless JPEG, which starts with the same bytes and is larger than
+/// any preview, so choosing by size alone would pick it.
+fn is_viewable_jpeg(jpeg: &[u8]) -> bool {
+    if !jpeg.starts_with(JPEG_SOI) {
+        return false;
+    }
+    let mut pos = 2usize;
+    while let Some(&[0xFF, marker]) = jpeg.get(pos..pos + 2) {
+        match marker {
+            // Fill byte before a marker.
+            0xFF => pos += 1,
+            // Markers without a length.
+            0x01 | 0xD0..=0xD7 => pos += 2,
+            0xC0..=0xC2 => return true,
+            // The other frame types (lossless, hierarchical, arithmetic), or
+            // picture data and the end of the image before any frame.
+            0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xD8..=0xDA => return false,
+            _ => {
+                let Some(length) = jpeg.get(pos + 2..pos + 4) else {
+                    return false;
+                };
+                let length = usize::from(u16::from_be_bytes([length[0], length[1]]));
+                if length < 2 {
+                    return false;
+                }
+                pos += 2 + length;
+            }
+        }
+    }
+    false
 }
 
 fn consider_candidate<'a>(best: &mut Option<&'a [u8]>, candidate: &'a [u8]) {
@@ -575,6 +609,31 @@ mod tests {
         let unrotated = prepare_camera_raw_preview(&dng, 0, DecodeOptions::default())
             .expect("decode embedded preview without orientation");
         assert_eq!((unrotated.original_width, unrotated.original_height), (120, 80));
+    }
+
+    /// The same file with its frame marker changed to "lossless" (SOF3), as in
+    /// the sensor data of a CR2.
+    fn as_lossless_jpeg(jpeg: &[u8]) -> Vec<u8> {
+        let mut out = jpeg.to_vec();
+        let sof = out
+            .windows(2)
+            .position(|pair| pair == [0xFF, 0xC0])
+            .expect("baseline frame marker");
+        out[sof + 1] = 0xC3;
+        out
+    }
+
+    #[test]
+    fn larger_lossless_sensor_data_is_not_mistaken_for_the_preview() {
+        let preview = sample_jpeg(16, 12, [10, 20, 30]);
+        let sensor = as_lossless_jpeg(&sample_jpeg(120, 80, [200, 120, 40]));
+        assert!(sensor.len() > preview.len());
+        let raw = build_synthetic_dng(Some(&preview), Some(&sensor));
+        let extracted = extract_camera_raw_preview(&raw).expect("extract preview");
+        assert_eq!(extracted.jpeg, preview.as_slice());
+
+        let only_sensor = build_synthetic_dng(None, Some(&sensor));
+        assert!(extract_camera_raw_preview(&only_sensor).is_none());
     }
 
     #[test]
