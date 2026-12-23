@@ -1090,3 +1090,74 @@ fn forks_reuse_connections_and_the_last_store_closes_them() {
     assert!(!StateStore::open_in(&base).settings().top_bar_pinned);
     remove_base(&base);
 }
+
+#[test]
+fn a_state_file_in_another_encoding_does_not_block_the_import() {
+    let base = unique_base("utf16-state");
+    let fixture = write_legacy_profile(&base, 3);
+    let utf16: Vec<u8> = "\u{feff}{}"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    fs::write(base.join("state.json"), utf16).unwrap();
+
+    let store = StateStore::open_in(&base);
+    assert!(database(&base).is_file());
+    assert_eq!(store.load_all_book_records().len(), fixture.records.len());
+    drop(store);
+    remove_base(&base);
+}
+
+/// Open `path` the way a scanner or sync client does: nobody else may read it.
+#[cfg(windows)]
+fn hold_exclusively(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+        .unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn a_book_file_held_by_another_program_postpones_the_import() {
+    let base = unique_base("held-book");
+    let fixture = write_legacy_profile(&base, 3);
+    let book_id = fixture.records.keys().next().unwrap();
+    let stem = super::legacy::book_file_stem(book_id);
+    let held = hold_exclusively(&base.join("books").join(format!("{stem}.json")));
+
+    // Importing now would leave this book out for good.
+    drop(StateStore::open_in(&base));
+    assert!(!database(&base).exists());
+
+    drop(held);
+    let store = StateStore::open_in(&base);
+    assert_eq!(store.load_all_book_records().len(), fixture.records.len());
+    drop(store);
+    remove_base(&base);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_store_copy_held_by_another_program_is_kept_for_the_next_start() {
+    let base = unique_base("held-store-copy");
+    let free = base.join("Roaming").join("data");
+    let packaged = base.join("LocalState").join("data");
+    write_legacy_profile(&free, 2);
+    drop(StateStore::open_in(&free));
+    assert!(suisuiview_source::package::import_profile_into(&free, &packaged).unwrap());
+    let candidate = packaged.join("suisuiview.db.store-import");
+
+    let held = hold_exclusively(&candidate);
+    drop(StateStore::open_in(&packaged));
+    assert!(candidate.is_file(), "the copy was set aside");
+    assert!(!database(&packaged).exists());
+
+    drop(held);
+    let store = StateStore::open_in(&packaged);
+    assert_eq!(import_record(&store).source, "store-copy");
+    drop(store);
+    remove_base(&base);
+}

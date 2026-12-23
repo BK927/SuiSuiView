@@ -261,6 +261,8 @@ fn create_database(layout: &Layout, recovered: bool) -> io::Result<()> {
     if layout.store_candidate().try_exists()? {
         match adopt_store_candidate(layout) {
             Ok(()) => return Ok(()),
+            // The copy may be fine: leave everything for the next start.
+            Err(error) if is_temporary(&error) => return Err(error),
             Err(_) => {
                 let destination =
                     layout.sibling(&format!(".store-import.unreadable-{}", unix_seconds()));
@@ -434,6 +436,24 @@ fn adopt_store_candidate(layout: &Layout) -> io::Result<()> {
     candidate_wal.push("-wal");
     let _ = fs::remove_file(PathBuf::from(candidate_wal));
     Ok(())
+}
+
+/// A failure that says nothing about the data itself: a full disk, or a file
+/// another program holds right now. The first start happens once, so setting
+/// data aside for one of these would lose it for good.
+pub(in crate::state) fn is_temporary(error: &io::Error) -> bool {
+    // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_DISK_FULL
+    matches!(error.raw_os_error(), Some(32 | 33 | 112))
+        || matches!(
+            error.kind(),
+            io::ErrorKind::WouldBlock
+                | io::ErrorKind::Interrupted
+                | io::ErrorKind::TimedOut
+                | io::ErrorKind::StorageFull
+                | io::ErrorKind::PermissionDenied
+                // SQLite's "unable to open" for a file that is there but held.
+                | io::ErrorKind::NotFound
+        )
 }
 
 /// Scanners briefly hold newly written files open, and a rename fails while

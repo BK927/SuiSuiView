@@ -42,16 +42,28 @@ impl StateStore {
                     ),
                     opened.state,
                 ),
-                Err(error) => {
-                    eprintln!("SuiSuiView could not open its saved data: {error}");
-                    (
-                        Db::lazy(layout.database.clone(), storage::UI_BUSY_TIMEOUT),
-                        PersistedState::default(),
-                    )
-                }
+                Err(error) => return Self::on_defaults(layout, &error),
             };
         state.settings.normalize_product_choices();
+        Self::with_state(layout, db, state)
+    }
 
+    /// The store of a session that must not create a database: the profile it
+    /// belongs to could not be copied yet, and the next start tries again only
+    /// while the data folder is empty.
+    pub fn without_profile(error: &std::io::Error) -> Self {
+        Self::on_defaults(&Layout::current(), error)
+    }
+
+    fn on_defaults(layout: &Layout, error: &std::io::Error) -> Self {
+        eprintln!("SuiSuiView could not open its saved data: {error}");
+        let mut state = PersistedState::default();
+        state.settings.normalize_product_choices();
+        let db = Db::lazy(layout.database.clone(), storage::UI_BUSY_TIMEOUT);
+        Self::with_state(layout, db, state)
+    }
+
+    fn with_state(layout: &Layout, db: Db, state: PersistedState) -> Self {
         Self {
             path: layout.database.clone(),
             db,

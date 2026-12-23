@@ -67,19 +67,43 @@ pub(in crate::state) fn book_file_stem(book_id: &str) -> String {
         .collect()
 }
 
+/// ERROR_SHARING_VIOLATION or ERROR_LOCK_VIOLATION.
+fn is_held_elsewhere(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(32 | 33))
+}
+
+/// Read a file, waiting a moment for a scanner or sync client to let go of it.
+fn read_text(path: &Path) -> io::Result<String> {
+    for _ in 0..10 {
+        match fs::read_to_string(path) {
+            Err(error) if is_held_elsewhere(&error) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            other => return other,
+        }
+    }
+    fs::read_to_string(path)
+}
+
 pub(in crate::state) fn read_profile(
     state_path: &Path,
     books_dir: &Path,
 ) -> io::Result<LegacyProfile> {
     let mut profile = LegacyProfile::default();
-    match fs::read_to_string(state_path) {
+    let unreadable_state = format!(
+        "{}: not readable, settings start from defaults",
+        file_name(state_path)
+    );
+    match read_text(state_path) {
         Ok(text) => match parse_persisted_state(&text) {
             Ok(state) => profile.state = Some(state),
-            Err(_) => profile.notes.push(format!(
-                "{}: not readable, settings start from defaults",
-                file_name(state_path)
-            )),
+            Err(_) => profile.notes.push(unreadable_state),
         },
+        // Not UTF-8: as unreadable as text that does not parse. Failing here
+        // would fail on every start, and no database would ever exist.
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            profile.notes.push(unreadable_state);
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
@@ -120,9 +144,12 @@ pub(in crate::state) fn read_profile(
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let text = match fs::read_to_string(&path) {
+        let text = match read_text(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            // Another program holds the file. The import runs only once, so
+            // leave it for the next start rather than drop this book.
+            Err(error) if is_held_elsewhere(&error) => return Err(error),
             Err(_) => {
                 profile.notes.push(format!(
                     "books/{}: could not be read, skipped",

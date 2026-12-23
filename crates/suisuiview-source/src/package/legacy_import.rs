@@ -22,6 +22,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const STAGING_PREFIX: &str = "data.import-";
+const PLUGINS_DIR: &str = "plugins";
 /// Scanners briefly hold newly written files open, and renaming a folder
 /// fails while any file in it is open.
 const RENAME_ATTEMPTS: u32 = 10;
@@ -44,18 +45,17 @@ pub fn import_profile_into(source: &Path, target: &Path) -> io::Result<bool> {
 }
 
 /// Runs before the first state load: only inside the package, and never with
-/// an isolated profile.
-pub fn import_unpackaged_profile() {
+/// an isolated profile. After an error the caller must not create anything in
+/// the data folder: the next start copies again only while it is empty.
+pub fn import_unpackaged_profile() -> io::Result<()> {
     if !matches!(crate::profile::override_directory(), Ok(None)) {
-        return;
+        return Ok(());
     }
     let (Some(store), Some(unpackaged)) = (super::store_dirs(), crate::profile::unpackaged_dirs())
     else {
-        return;
+        return Ok(());
     };
-    if let Err(error) = import_profile(&unpackaged.data, &store.data) {
-        eprintln!("SuiSuiView could not import the existing profile: {error}");
-    }
+    import_profile(&unpackaged.data, &store.data).map(|_| ())
 }
 
 fn is_nonempty_target(target: &Path) -> io::Result<bool> {
@@ -127,7 +127,9 @@ fn copy_tree(source: &Path, destination: &Path, top_level: bool) -> io::Result<(
         } else {
             name
         });
-        if file_type.is_dir() {
+        if file_type.is_dir() && top_level && entry.file_name() == PLUGINS_DIR {
+            copy_plugins(&entry.path(), &destination)?;
+        } else if file_type.is_dir() {
             match copy_tree(&entry.path(), &destination, false) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -143,6 +145,24 @@ fn copy_tree(source: &Path, destination: &Path, top_level: bool) -> io::Result<(
                 }
                 Err(error) => return Err(error),
             }
+        }
+    }
+    Ok(())
+}
+
+/// Plugins can be installed again; books, bookmarks and settings cannot. One
+/// that cannot be copied whole (a file held open, say) is left out instead of
+/// keeping the rest of the profile from being imported.
+fn copy_plugins(source: &Path, destination: &Path) -> io::Result<()> {
+    fs::create_dir(destination)?;
+    for entry in fs::read_dir(source)?.flatten() {
+        if !entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
+            continue;
+        }
+        let destination = destination.join(entry.file_name());
+        if copy_tree(&entry.path(), &destination, false).is_err() {
+            let _ = fs::remove_dir_all(&destination);
+            eprintln!("SuiSuiView could not copy a plugin into the Store edition");
         }
     }
     Ok(())
@@ -425,6 +445,33 @@ mod tests {
             fs::read_to_string(source.join("suisuiview.db")).unwrap(),
             "database"
         );
+        remove_test_root(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_plugin_that_cannot_be_copied_does_not_keep_the_profile_back() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = test_root("held-plugin");
+        let source = root.join("Roaming").join("data");
+        write(&source.join("state.json"), "{\"settings\":{}}");
+        write(&source.join("plugins").join("ok").join("plugin.json"), "{}");
+        let busy = source.join("plugins").join("busy").join("plugin.exe");
+        write(&busy, "exe");
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&busy)
+            .unwrap();
+        let target = root.join("LocalState").join("data");
+
+        assert_eq!(
+            import_profile(&source, &target).unwrap(),
+            ImportOutcome::Imported
+        );
+        assert_eq!(file_names(&target), ["plugins", "state.json"]);
+        assert_eq!(file_names(&target.join("plugins")), ["ok"]);
+        drop(held);
         remove_test_root(&root);
     }
 }
