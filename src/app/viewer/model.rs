@@ -498,6 +498,13 @@ pub(in crate::app) enum PageVisual {
     },
 }
 
+impl PageVisual {
+    /// The page itself, not a placeholder of a guessed size.
+    pub(in crate::app) fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready { .. } | Self::ReadyGpu { .. })
+    }
+}
+
 pub(in crate::app) fn page_visual_size(visual: &PageVisual) -> Vec2 {
     match visual {
         PageVisual::Ready { size, .. } => *size,

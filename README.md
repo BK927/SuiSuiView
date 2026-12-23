@@ -252,8 +252,9 @@ nothing is written to disk.
 
 `P` starts a slideshow that turns pages like the next-page key, every 5
 seconds by default (Settings > Reading > Slideshow, 1 to 600 seconds). Each
-page gets the full time from when it appears, and the slideshow waits while a
-dialog, menu, settings or the overview is open. It ends at the last page,
+page gets the full time from when it appears (in vertical strip mode, each
+screen or panel of a tall page), and the slideshow waits while a dialog, menu,
+settings or the overview is open. It ends at the last page,
 unless the page edge setting for that kind of book moves to the next
 folder/file, in which case it continues with the next book. `P` or `Esc`
 stops it; while it runs, `Esc` stops the slideshow instead of quitting.

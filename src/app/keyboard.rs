@@ -194,11 +194,8 @@ impl SuiSuiViewApp {
             AppCommand::ForceMovePages(delta) => self.force_move_pages(delta),
             AppCommand::Home => self.jump_to_page(0, NavigationDirection::Backward),
             AppCommand::End => {
-                if let Some(source) = self.session.source.as_ref() {
-                    self.jump_to_page(
-                        source.page_count().saturating_sub(1),
-                        NavigationDirection::Forward,
-                    );
+                if let Some(target) = self.last_page_target() {
+                    self.jump_to_page(target, NavigationDirection::Forward);
                 }
             }
             AppCommand::RandomForward => self.random_page(NavigationDirection::Forward),

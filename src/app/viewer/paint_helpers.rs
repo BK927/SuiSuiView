@@ -272,7 +272,7 @@ impl SuiSuiViewApp {
     }
 }
 
-fn source_pixel_scale(pixels_per_point: f32) -> f32 {
+pub(in crate::app) fn source_pixel_scale(pixels_per_point: f32) -> f32 {
     1.0 / pixels_per_point.max(0.1)
 }
 

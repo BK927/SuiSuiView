@@ -127,6 +127,7 @@ impl SuiSuiViewApp {
             || self.session.queued_page_turns.is_some()
             || self.session.page_turn_paint_hold
             || self.session.transition.is_some()
+            || self.session.strip_scroll_pending_px != 0.0
             || self.sibling_book_turn_reserved()
             || self.sibling_book_visual_pending
     }
@@ -160,21 +161,19 @@ impl SuiSuiViewApp {
         }
     }
 
-    fn advance_slideshow(&mut self, ctx: &egui::Context) {
-        let Some(page_count) = self.session.source.as_ref().map(|s| s.page_count()) else {
+    pub(in crate::app) fn advance_slideshow(&mut self, ctx: &egui::Context) {
+        if self.session.source.is_none() {
             return;
+        }
+        let more = if self.view_mode == ViewMode::VerticalStrip {
+            // The next-page key scrolls the strip by a screen or a panel, so a
+            // page taller than the window is shown in full.
+            !self.strip_at_book_end()
+        } else {
+            self.page_turn_target_from(self.session.current_page, NavigationDirection::Forward)
+                .is_some()
         };
-        let current = self.session.current_page;
-        if self.view_mode == ViewMode::VerticalStrip {
-            // The strip has no turn of its own; step page by page instead.
-            if current + 1 < page_count {
-                self.set_page(current + 1, NavigationDirection::Forward);
-                return;
-            }
-        } else if self
-            .page_turn_target_from(current, NavigationDirection::Forward)
-            .is_some()
-        {
+        if more {
             self.apply_command(ctx, AppCommand::NextPage);
             return;
         }

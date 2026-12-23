@@ -336,7 +336,8 @@ impl SuiSuiViewApp {
                 if ui.button("-").clicked() {
                     self.adjust_zoom(0.9);
                 }
-                ui.label(format!("{:.0}%", self.session.manual_zoom * 100.0));
+                let zoom = self.shown_zoom().unwrap_or(self.session.manual_zoom);
+                ui.label(format!("{:.0}%", zoom * 100.0));
                 if ui.button("+").clicked() {
                     self.adjust_zoom(1.1);
                 }

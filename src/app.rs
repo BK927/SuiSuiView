@@ -3449,6 +3449,142 @@ mod tests {
     }
 
     #[test]
+    fn a_ten_page_step_counts_from_the_page_still_being_decoded() {
+        let dir = temp_test_dir("long-step-pending");
+        let (mut app, _ctx, _) = strip_test_app(&dir, "step-book", 35, false);
+        app.view_mode = ViewMode::Single;
+        app.settings.archive_edge_page_action = crate::core::state::EdgePageAction::Wrap;
+        let mut targets = Vec::new();
+        for _ in 0..5 {
+            app.move_pages(10);
+            targets.push(app.session.pending_page_turn.map(|p| p.target));
+        }
+        // It stops at the last page: wrapping needs that page on screen first.
+        assert_eq!(targets, [Some(10), Some(20), Some(30), Some(34), Some(34)]);
+        assert!(app.session.queued_page_turns.is_none());
+
+        // The other way starts from the page on screen, as before.
+        app.session.pending_page_turn = None;
+        app.session.current_page = 20;
+        app.move_pages(10);
+        app.move_pages(-10);
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(10));
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_end_of_a_two_page_book_keeps_the_pairs() {
+        let dir = temp_test_dir("double-end");
+        let (mut app, ctx, _) = strip_test_app(&dir, "double-book", 10, false);
+        app.settings.archive_edge_page_action = crate::core::state::EdgePageAction::Wrap;
+        for (mode, current, expected) in [
+            (ViewMode::DoubleLeftToRight, 0, 8),
+            (ViewMode::DoubleLeftToRight, 4, 8),
+            // Pairs shifted by hand stay shifted.
+            (ViewMode::DoubleRightToLeft, 3, 9),
+            (ViewMode::Single, 0, 9),
+        ] {
+            app.view_mode = mode;
+            app.clear_pending_page_turns();
+            app.session.current_page = current;
+            app.apply_command(&ctx, AppCommand::End);
+            assert_eq!(
+                app.session.pending_page_turn.map(|p| p.target),
+                Some(expected),
+                "{mode:?} from {current}"
+            );
+        }
+        // Going back over the first pair wraps to the last pair.
+        app.view_mode = ViewMode::DoubleLeftToRight;
+        app.clear_pending_page_turns();
+        app.session.current_page = 0;
+        app.previous_page();
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(8));
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_first_zoom_step_starts_from_the_size_on_screen() {
+        let dir = temp_test_dir("zoom-from-fit");
+        let (mut app, ctx, _) = strip_test_app(&dir, "zoom-book", 3, false);
+        app.view_mode = ViewMode::Single;
+        app.fit_mode = FitMode::FitPage;
+        // A page fitted at 36 %, after an older manual zoom of 200 %.
+        app.session.painted_zoom = Some(0.36);
+        app.session.manual_zoom = 2.0;
+        assert_eq!(app.shown_zoom(), Some(0.36));
+        app.apply_command(&ctx, AppCommand::Zoom(0.9));
+        assert_eq!(app.fit_mode, FitMode::Manual);
+        assert!((app.session.manual_zoom - 0.324).abs() < 1e-4);
+        // From then on it is an ordinary manual zoom.
+        app.apply_command(&ctx, AppCommand::ZoomFine(0.01));
+        assert!((app.session.manual_zoom - 0.334).abs() < 1e-4);
+
+        // Fitted below the smallest manual zoom: zooming out must not enlarge.
+        app.fit_mode = FitMode::FitPage;
+        app.session.painted_zoom = Some(0.05);
+        app.apply_command(&ctx, AppCommand::Zoom(0.9));
+        assert!((app.session.manual_zoom - 0.05).abs() < 1e-4);
+
+        // The strip starts from its column, also from the top bar's buttons.
+        app.view_mode = ViewMode::VerticalStrip;
+        app.fit_mode = FitMode::FitWidth;
+        app.session.page_metrics.insert(
+            PageId(0),
+            PageMetrics {
+                width: 2000.0,
+                height: 9000.0,
+            },
+        );
+        app.note_strip_dims_changed();
+        let shown = app.shown_zoom().expect("strip zoom");
+        assert!((shown - 0.5).abs() < 1e-3, "{shown}");
+        app.adjust_zoom(0.9);
+        assert!((app.session.manual_zoom - 0.45).abs() < 1e-3);
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_strip_slideshow_shows_all_of_a_tall_page() {
+        let dir = temp_test_dir("strip-slideshow");
+        let (mut app, ctx, _) = strip_test_app(&dir, "strip-show", 2, false);
+        app.settings.strip_panel_snap = false;
+        for page in 0..2 {
+            app.session.page_metrics.insert(
+                PageId(page),
+                PageMetrics {
+                    width: 1000.0,
+                    height: 4000.0,
+                },
+            );
+        }
+        app.strip_jump_to_page(0);
+        assert!(!app.strip_at_book_end());
+        app.toggle_slideshow();
+        let mut steps = 0;
+        while !app.strip_at_book_end() {
+            app.advance_slideshow(&ctx);
+            let step = app.session.strip_scroll_pending_px;
+            assert!(step > 0.0 && step <= 800.0, "{step}");
+            app.session.strip_scroll_pending_px = 0.0;
+            app.strip_scroll_by(step);
+            steps += 1;
+            assert!(steps < 50);
+        }
+        // Two pages of five screens each, with a little overlap.
+        assert!(steps >= 10, "{steps}");
+        assert!(app.slideshow_running());
+        app.settings.archive_edge_page_action = crate::core::state::EdgePageAction::Wrap;
+        app.advance_slideshow(&ctx);
+        assert!(!app.slideshow_running());
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn an_oversized_decode_stands_in_until_the_normal_one_arrives() {
         let dir = temp_test_dir("oversized-stand-in");
         let (mut app, ctx, _) = strip_test_app(&dir, "tall-book", 2, false);

@@ -7,7 +7,7 @@ use super::{
 use crate::core::effects::{
     apply_effects_to_image, compose_images_horizontally, transformed_page_size, ViewEffects,
 };
-use crate::core::state::PageTransitionStyle;
+use crate::core::state::{FitMode, PageTransitionStyle};
 use crate::core::worker::MAX_TARGET_LONG_EDGE;
 use egui::{
     self, Align2, Color32, ColorImage, FontId, ImageData, Pos2, Rect, Sense, Stroke, StrokeKind,
@@ -381,6 +381,21 @@ impl SuiSuiViewApp {
         );
     }
 
+    /// Remember the zoom a fit mode came to: the first manual zoom step starts
+    /// from it and the top bar shows it. The bar was drawn before the page, so
+    /// a change needs one more frame.
+    fn note_painted_zoom(&mut self, ctx: &egui::Context, scale: f32) {
+        let zoom = scale / paint_helpers::source_pixel_scale(ctx.pixels_per_point());
+        let changed = self
+            .session
+            .painted_zoom
+            .is_none_or(|previous| (previous - zoom).abs() > 0.001);
+        self.session.painted_zoom = Some(zoom);
+        if changed && self.fit_mode != FitMode::Manual {
+            ctx.request_repaint();
+        }
+    }
+
     fn paint_spread(
         &mut self,
         ctx: &egui::Context,
@@ -413,6 +428,9 @@ impl SuiSuiViewApp {
         // sit entirely outside the viewport — zooming out with a large pan used
         // to leave the image lost off-window.
         if request.offset == Vec2::ZERO && request.alpha >= 1.0 {
+            if pages.iter().all(|(_, visual, _)| visual.is_ready()) {
+                self.note_painted_zoom(ctx, scale);
+            }
             self.session.pan = paint_helpers::clamp_pan_to_viewport(
                 self.session.pan,
                 request.viewport,

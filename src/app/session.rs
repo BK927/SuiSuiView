@@ -140,6 +140,8 @@ pub(in crate::app) struct ReaderSession {
     /// How the current page was reached in Smart two-page mode. `Jump` for a
     /// freshly opened book: it opens at a remembered page, not at a spread.
     pub(in crate::app) smart_page_reached_by: PageTurnKind,
+    /// Zoom of the last settled paged paint (see `shown_zoom`).
+    pub(in crate::app) painted_zoom: Option<f32>,
     pub(in crate::app) queued_page_turns: Option<QueuedPageTurns>,
     pub(in crate::app) page_turn_paint_hold: bool,
     #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -205,6 +207,7 @@ impl ReaderSession {
             pending_page_turn: None,
             position_unknown: false,
             smart_page_reached_by: PageTurnKind::Jump,
+            painted_zoom: None,
             queued_page_turns: None,
             page_turn_paint_hold: false,
             #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]

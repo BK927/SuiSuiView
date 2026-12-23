@@ -33,6 +33,8 @@ const STRIP_FALLBACK_VIEWPORT: Vec2 = Vec2 {
 /// Upper bound on panel-gutter analyses per keyboard step, so a single press
 /// only ever scans a few sub-millisecond pages of already-decoded pixels.
 const STRIP_SNAP_MAX_ANALYSES: usize = 8;
+/// How little is left below the screen when the strip counts as at its end.
+const STRIP_END_SLACK_PX: f32 = 1.0;
 
 impl SuiSuiViewApp {
     pub(in crate::app) fn paint_strip(
@@ -390,11 +392,9 @@ impl SuiSuiViewApp {
                 self.strip_jump_to_page(self.strip_clamped_target(delta));
             }
             AppCommand::Zoom(factor) => {
-                self.strip_begin_manual_zoom();
                 self.adjust_zoom(factor);
             }
             AppCommand::ZoomFine(delta) => {
-                self.strip_begin_manual_zoom();
                 self.adjust_zoom_by_delta(delta);
             }
             _ => return false,
@@ -402,10 +402,9 @@ impl SuiSuiViewApp {
         true
     }
 
-    /// Re-express the current effective column as a Manual zoom so switching into
-    /// Manual from any fit does not jump; the shared `adjust_zoom*` then applies
-    /// the step with the usual clamps/persist. Idempotent once already Manual.
-    fn strip_begin_manual_zoom(&mut self) {
+    /// The current effective column expressed as a Manual zoom, so leaving any
+    /// fit for Manual does not jump (see `begin_manual_zoom`).
+    pub(in crate::app) fn strip_shown_zoom(&self) -> Option<f32> {
         let viewport = self
             .last_viewer_size_points
             .unwrap_or(STRIP_FALLBACK_VIEWPORT);
@@ -419,10 +418,35 @@ impl SuiSuiViewApp {
             ppp,
         );
         let original = column_width(FitMode::Original, 1.0, viewport, median, ppp);
-        self.fit_mode = FitMode::Manual;
-        if original > 0.0 {
-            self.session.manual_zoom = current / original;
-        }
+        (original > 0.0).then(|| current / original)
+    }
+
+    /// The last page's bottom is on screen: scrolling on would not move.
+    pub(in crate::app) fn strip_at_book_end(&mut self) -> bool {
+        let Some(source) = self.session.source.clone() else {
+            return true;
+        };
+        let page_count = source.page_count();
+        let viewport = self
+            .last_viewer_size_points
+            .unwrap_or(STRIP_FALLBACK_VIEWPORT);
+        let Some((index, offset_frac)) = self.strip_resolve_anchor(source.as_ref(), page_count)
+        else {
+            return true;
+        };
+        let column = self.strip_column_width(viewport);
+        let fallback = self.strip_fallback_height(source.as_ref(), page_count, column, viewport.y);
+        let height_of =
+            |index: usize| self.strip_display_height(source.as_ref(), index, column, fallback);
+        let (_, _, edge) = scroll_by(
+            index,
+            offset_frac,
+            STRIP_END_SLACK_PX,
+            viewport.y,
+            page_count,
+            &height_of,
+        );
+        edge == Some(NavigationDirection::Forward)
     }
 
     fn strip_clamped_target(&self, delta: isize) -> usize {

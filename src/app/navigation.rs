@@ -63,7 +63,7 @@ impl SuiSuiViewApp {
             return;
         }
         if let Some(target) = self.page_turn_target(direction) {
-            self.navigate_to_page_turn_target(target, direction);
+            self.navigate_to_page_turn_target(target, direction, Self::set_page);
         } else {
             self.handle_edge_page(direction);
         }
@@ -71,14 +71,19 @@ impl SuiSuiViewApp {
 
     /// Resolve `target` past any vanished folder pages, then navigate. When a
     /// missing file was skipped (or ran off the edge), the open folder snapshot
-    /// is stale, so kick off an off-thread rebuild.
-    fn navigate_to_page_turn_target(&mut self, target: usize, direction: NavigationDirection) {
+    /// is stale, so kick off an off-thread rebuild. `go` makes the move.
+    fn navigate_to_page_turn_target(
+        &mut self,
+        target: usize,
+        direction: NavigationDirection,
+        go: fn(&mut Self, usize, NavigationDirection),
+    ) {
         match self.skip_missing_page_target(target, direction) {
             MissingPageProbe::Found(resolved) => {
                 if resolved != target {
                     self.request_folder_refresh();
                 }
-                self.set_page(resolved, direction);
+                go(self, resolved, direction);
             }
             MissingPageProbe::Edge => {
                 self.request_folder_refresh();
@@ -157,37 +162,44 @@ impl SuiSuiViewApp {
 
     pub(in crate::app) fn move_pages(&mut self, delta: isize) {
         let direction = direction_of(delta);
-        if delta.unsigned_abs() == 1 {
+        let mut start = self.session.current_page;
+        // A single step queues behind the turn being decoded. A longer move
+        // replaces it and counts on from where it leads: queued, it would
+        // lose its distance, and a held +10 key would crawl page by page.
+        let go: fn(&mut Self, usize, NavigationDirection) = if delta.unsigned_abs() == 1 {
             if self.take_back_pending_page_turn(direction) {
                 return;
             }
-        } else if self
-            .session
-            .pending_page_turn
-            .is_some_and(|pending| pending.direction != direction)
-        {
-            // A longer move the other way starts from the page on screen.
-            self.clear_pending_page_turns();
-        }
+            Self::set_page
+        } else {
+            match self.session.pending_page_turn {
+                Some(pending) if pending.direction == direction => start = pending.target,
+                // A longer move the other way starts from the page on screen.
+                Some(_) => self.clear_pending_page_turns(),
+                None => {}
+            }
+            |app, target, direction| {
+                app.jump_to_page_as(target, direction, PageTurnKind::Relative);
+            }
+        };
         let Some(source) = self.session.source.as_ref() else {
             return;
         };
         let max_page = source.page_count().saturating_sub(1);
         let target = if delta.is_negative() {
-            self.session
-                .current_page
-                .saturating_sub(delta.unsigned_abs())
+            start.saturating_sub(delta.unsigned_abs())
         } else {
-            self.session
-                .current_page
-                .saturating_add(delta as usize)
-                .min(max_page)
+            start.saturating_add(delta as usize).min(max_page)
         };
-        if target == self.session.current_page && delta != 0 {
-            self.handle_edge_page(direction);
+        if target == start && delta != 0 {
+            // Not while a move to that last (or first) page is still decoding:
+            // the reader has not seen it yet.
+            if start == self.session.current_page {
+                self.handle_edge_page(direction);
+            }
             return;
         }
-        self.navigate_to_page_turn_target(target, direction);
+        self.navigate_to_page_turn_target(target, direction, go);
     }
 
     /// Folder pages can vanish underneath the open snapshot (external delete),
@@ -278,13 +290,26 @@ impl SuiSuiViewApp {
         }
     }
 
+    /// Where "the end of the book" is: the last page, or in plain two-page
+    /// mode the page that starts the last pair. Those pairs have no fixed
+    /// grid (each turn moves two pages from where the reader is), so landing
+    /// on the last page itself could show it alone and shift every pair on the
+    /// way back by one, splitting drawn spreads.
+    pub(in crate::app) fn last_page_target(&self) -> Option<usize> {
+        let last = self.session.source.as_ref()?.page_count().checked_sub(1)?;
+        if self.view_mode.step() != 2 || self.view_mode.is_smart() {
+            return Some(last);
+        }
+        Some(last - last.saturating_sub(self.session.current_page) % 2)
+    }
+
     pub(in crate::app) fn wrap_edge_page(&mut self, direction: NavigationDirection) {
-        let Some(source) = self.session.source.as_ref() else {
-            return;
-        };
         let target = match direction {
             NavigationDirection::Forward => 0,
-            NavigationDirection::Backward => source.page_count().saturating_sub(1),
+            NavigationDirection::Backward => match self.last_page_target() {
+                Some(target) => target,
+                None => return,
+            },
         };
         // Still a turn: the reader pressed next or previous.
         self.jump_to_page_as(target, direction, PageTurnKind::Relative);
@@ -472,7 +497,9 @@ impl SuiSuiViewApp {
                 self.clear_pending_page_turns();
                 match target {
                     // A jump was pending: one step back from its page.
-                    Some(target) => self.navigate_to_page_turn_target(target, direction),
+                    Some(target) => {
+                        self.navigate_to_page_turn_target(target, direction, Self::set_page);
+                    }
                     None => self.refresh_worker_prefetch(),
                 }
             }
@@ -694,13 +721,38 @@ impl SuiSuiViewApp {
         let previous_decode = self.decode_options();
         let previous_intent = self.current_prepared_target_intent();
         self.clear_pending_page_turns();
-        self.fit_mode = FitMode::Manual;
+        self.begin_manual_zoom();
         self.session.manual_zoom =
-            (self.session.manual_zoom * factor).clamp(MIN_MANUAL_ZOOM, MAX_MANUAL_ZOOM);
+            zoom_within_limits(self.session.manual_zoom, self.session.manual_zoom * factor);
         self.schedule_high_target_cleanup_if_leaving_target_intent(previous_intent);
         self.request_page_if_decode_or_target_intent_changed(previous_decode, previous_intent);
         // Wheel and pinch zoom arrive several times per frame; debounce the write.
         self.persist_reading_position_deferred();
+    }
+
+    /// Leave a fit mode at the size on screen, so the first zoom step goes
+    /// from what the reader sees. It used to start from 100 % (or an older
+    /// zoom), and zooming out of a page fitted at 36 % enlarged it to 90 %.
+    fn begin_manual_zoom(&mut self) {
+        if self.fit_mode == FitMode::Manual {
+            return;
+        }
+        if let Some(zoom) = self.shown_zoom() {
+            self.session.manual_zoom = zoom;
+        }
+        self.fit_mode = FitMode::Manual;
+    }
+
+    /// The zoom on screen in any fit mode, where 1.0 is one image pixel per
+    /// screen pixel. `None` until a page has been painted.
+    pub(in crate::app) fn shown_zoom(&self) -> Option<f32> {
+        if self.fit_mode == FitMode::Manual {
+            Some(self.session.manual_zoom)
+        } else if self.view_mode == ViewMode::VerticalStrip {
+            self.strip_shown_zoom()
+        } else {
+            self.session.painted_zoom
+        }
     }
 
     pub(in crate::app) fn adjust_zoom_by_delta(&mut self, delta: f32) {
@@ -708,9 +760,9 @@ impl SuiSuiViewApp {
         let previous_decode = self.decode_options();
         let previous_intent = self.current_prepared_target_intent();
         self.clear_pending_page_turns();
-        self.fit_mode = FitMode::Manual;
+        self.begin_manual_zoom();
         self.session.manual_zoom =
-            (self.session.manual_zoom + delta).clamp(MIN_MANUAL_ZOOM, MAX_MANUAL_ZOOM);
+            zoom_within_limits(self.session.manual_zoom, self.session.manual_zoom + delta);
         self.schedule_high_target_cleanup_if_leaving_target_intent(previous_intent);
         self.request_page_if_decode_or_target_intent_changed(previous_decode, previous_intent);
         self.persist_reading_position_deferred();
@@ -873,6 +925,13 @@ fn forced_smart_move(current: usize, delta: isize, max_page: usize) -> ForcedSma
     } else {
         ForcedSmartMove::Stay
     }
+}
+
+/// `wanted`, held to the zoom range. A fit mode can start outside it (a huge
+/// page in a small window); a step from there must not jump to the limit in
+/// the other direction.
+fn zoom_within_limits(from: f32, wanted: f32) -> f32 {
+    wanted.clamp(MIN_MANUAL_ZOOM.min(from), MAX_MANUAL_ZOOM.max(from))
 }
 
 fn direction_of(delta: isize) -> NavigationDirection {
