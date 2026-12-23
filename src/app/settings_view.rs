@@ -144,15 +144,15 @@ pub(in crate::app) fn show_view_settings(
             );
             *changed |= checkbox_with_help(
                 ui,
-                &mut draft.pixel_grid_enabled,
-                &i18n.text("settings.view.pixel_grid"),
-                &i18n.text("settings.view.pixel_grid.help"),
-            );
-            *changed |= checkbox_with_help(
-                ui,
                 &mut draft.auto_crop_margins,
                 &i18n.text("settings.view.auto_crop"),
                 &i18n.text("settings.view.auto_crop.help"),
+            );
+            *changed |= checkbox_with_help(
+                ui,
+                &mut draft.pixel_grid_enabled,
+                &i18n.text("settings.view.pixel_grid"),
+                &i18n.text("settings.view.pixel_grid.help"),
             );
             ui.add_enabled_ui(draft.pixel_grid_enabled, |ui| {
                 ui.horizontal(|ui| {
