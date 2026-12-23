@@ -545,6 +545,11 @@ impl CachedPageRef {
         self.key.covers(page_id, target, decode) && self.page.strong_count() != 0
     }
 
+    /// The page itself, if something still owns exactly this key's pixels.
+    pub(super) fn owned_page(&self, key: CachedPageKey) -> Option<Arc<PreparedPage>> {
+        (self.key == key).then(|| self.page.upgrade()).flatten()
+    }
+
     pub(super) fn is_alive(&self) -> bool {
         self.page.strong_count() != 0
     }

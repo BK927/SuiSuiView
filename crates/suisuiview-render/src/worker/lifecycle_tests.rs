@@ -250,6 +250,61 @@ fn dropped_publications_are_prefetched_again_after_worker_lru_eviction() {
 }
 
 #[test]
+fn reading_on_decodes_each_prefetched_page_once() {
+    let source = Arc::new(FixtureSource::new("book", 40, 8));
+    let mut worker = PageWorker::new(Default::default());
+    let mut shown: Vec<Arc<super::PreparedPage>> = Vec::new();
+    let mut refs = Vec::new();
+    worker.load_book(
+        source.clone(),
+        0,
+        NavigationDirection::Forward,
+        1024,
+        1,
+        options(true),
+    );
+    // Turn the pages as a reader does; the app keeps every page it was given
+    // and says so with each request.
+    for center in 0..20_u32 {
+        if center > 0 {
+            let mut request = options(true);
+            request.app_cached_pages = refs.clone();
+            worker.set_page(
+                center as usize,
+                NavigationDirection::Forward,
+                1024,
+                1,
+                request,
+            );
+        }
+        let mut visible_delivered = false;
+        for event in receive_through(&worker, center + 12) {
+            let WorkerEvent::PageReady {
+                page_id,
+                page,
+                decode,
+                ..
+            } = event
+            else {
+                panic!("a synthetic page failed");
+            };
+            visible_delivered |= page_id.0 == center;
+            refs.push(CachedPageRef::new(
+                CachedPageKey::new(page_id, 1024, decode),
+                &page,
+            ));
+            shown.push(page);
+        }
+        // The visible page is still answered on every request (ADR 0005).
+        assert!(visible_delivered, "page {center} was not delivered");
+    }
+    for page in 0..=31 {
+        assert_eq!(source.count(page), 1, "page {page} was read again");
+    }
+    assert!(worker.request_shutdown_within(TIMEOUT));
+}
+
+#[test]
 fn expired_app_cache_observation_cannot_hide_a_visible_request() {
     for clear_worker_cache in [false, true] {
         let source = Arc::new(FixtureSource::new("book", 2, 8));

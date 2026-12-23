@@ -107,7 +107,7 @@ pub(in crate::worker) fn run_worker(
 
                 // Weak observations avoid redundant prefetch. They do not prove
                 // the UI still owns a page: the worker may be its last owner.
-                // Always satisfy visible requests, reusing worker pixels below.
+                // Always satisfy visible requests, reusing retained pixels below.
                 if !visible
                     && state
                         .options
@@ -117,7 +117,12 @@ pub(in crate::worker) fn run_worker(
                 }
                 let cached = state
                     .take_page(page_id, job.target_long_edge)
-                    .or_else(|| state.cache.get(&key).cloned());
+                    .or_else(|| state.cache.get(&key).cloned())
+                    .or_else(|| {
+                        visible
+                            .then(|| state.app_owned_page(page_id, job.target_long_edge))
+                            .flatten()
+                    });
                 let cache_hit = cached.is_some();
                 let page = if let Some(page) = cached {
                     page

@@ -10,7 +10,7 @@ use super::read_ahead::{self, ReadAhead};
 use super::scheduler::PageJob;
 use super::source_bytes::SourcePageBytes;
 use super::{
-    DecodeOptions, NavigationDirection, PreparedPage, WorkerCommand, WorkerOptions,
+    CachedPageKey, DecodeOptions, NavigationDirection, PreparedPage, WorkerCommand, WorkerOptions,
     DEFAULT_TARGET_LONG_EDGE,
 };
 use lru::LruCache;
@@ -275,6 +275,18 @@ impl WorkerSession {
         } else {
             None
         }
+    }
+
+    /// Pixels the app still owns for exactly this request. With the default
+    /// prefetch a page is prepared about twelve turns before it is shown, so
+    /// by then the worker's own small LRU has let go of it.
+    pub fn app_owned_page(&self, page_id: PageId, target: u32) -> Option<Arc<PreparedPage>> {
+        let key = CachedPageKey::new(page_id, target, self.options.decode);
+        self.options
+            .app_cached_pages
+            .iter()
+            .chain(&self.published_app_cache_hints)
+            .find_map(|cached| cached.owned_page(key))
     }
 
     pub fn has_completed_work(&self) -> bool {
