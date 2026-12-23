@@ -6,7 +6,8 @@
 
 use super::bookmarks::path_key;
 use super::now_unix_nanos;
-use super::storage::{self, startup, Db, Layout};
+use super::persistence::write_record_locked;
+use super::storage::{self, records, startup, Db, Layout};
 use super::{
     AppSettings, BookRecord, BookRecordInput, FastStartFailureNotice, PersistedState,
     ReadingPosition, RendererMode, StateStore, WindowPlacement,
@@ -264,23 +265,33 @@ impl StateStore {
 
     pub fn clear_archive_page_names(&mut self) -> std::io::Result<usize> {
         self.flush_pending_books()?;
-        let mut cleared = 0;
-        for record in self.load_all_book_records() {
-            if !looks_like_archive_book(&record) {
-                continue;
-            }
-            if let Some(count) = self.mutate_book_record(&record.book_id, |record| {
+        // One transaction for the whole library: a write per book would stall
+        // the caller, the settings window, once per archive ever read.
+        let (cleared, changed) = self.db.write(|tx| {
+            let mut cleared = 0;
+            let mut changed = Vec::new();
+            for before in records::read_all_records(tx)? {
+                if !looks_like_archive_book(&before) {
+                    continue;
+                }
+                let mut record = before.clone();
                 let mut count = usize::from(record.last_page_name.take().is_some());
                 for position in record.path_positions.values_mut() {
                     count += usize::from(position.last_page_name.take().is_some());
                 }
                 if count > 0 {
-                    record.updated_at = now_unix_nanos();
+                    // `updated_at` stays: it orders the recent books, and
+                    // forgetting a name is not reading the book.
+                    write_record_locked(tx, &record, Some(&before))?;
+                    cleared += count;
+                    changed.push(record);
                 }
-                (count, count > 0)
-            })? {
-                cleared += count;
             }
+            Ok((cleared, changed))
+        })?;
+        let mut books = self.books.borrow_mut();
+        for record in changed {
+            books.records.insert(record.book_id.clone(), record);
         }
         Ok(cleared)
     }

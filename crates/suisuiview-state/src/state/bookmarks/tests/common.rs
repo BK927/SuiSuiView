@@ -551,8 +551,20 @@ fn archive_page_name_cleanup_covers_7z_books_and_keeps_folders() {
             .unwrap();
     }
 
+    let recent = |store: &StateStore| -> Vec<String> {
+        store
+            .recent_books(8)
+            .into_iter()
+            .map(|record| record.book_id)
+            .collect()
+    };
+    let order = recent(&store);
+    assert_eq!(order, ["folder", "generic-7z", "comic-7z"]);
     // The record's name and its path position's name, for each 7z book.
     assert_eq!(store.clear_archive_page_names().unwrap(), 4);
+    // Forgetting names is not reading: the recent books keep their order.
+    assert_eq!(recent(&store), order);
+    assert_eq!(recent(&store_at(&base)), order);
     for book_id in ["comic-7z", "generic-7z"] {
         let record = store.book_record(book_id).unwrap();
         assert_eq!(record.last_page, 1);
