@@ -383,6 +383,7 @@ impl SuiSuiViewApp {
             prefetch_enabled: self.settings.prefetch_enabled
                 && !self.loader_pending
                 && !self.sibling_book_turn_reserved(),
+            prefetch_forward_pages: self.prefetch_pages_worth_decoding(),
             progressive_preview_enabled: self.settings.progressive_preview_enabled,
             cache_bytes: self.worker_cache_budget_bytes(),
             app_cached_pages: self.app_cached_page_refs(),

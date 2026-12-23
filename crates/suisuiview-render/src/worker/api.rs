@@ -520,6 +520,10 @@ pub struct WorkerOptions {
     pub decode: DecodeOptions,
     pub target_intent: PreparedTargetIntent,
     pub prefetch_enabled: bool,
+    /// How many pages ahead to decode in full, at most
+    /// [`FULL_QUALITY_PREFETCH_FORWARD_PAGES`]. The app lowers it for large
+    /// pages: what its cache cannot keep would be decoded again every turn.
+    pub prefetch_forward_pages: usize,
     pub progressive_preview_enabled: bool,
     pub cache_bytes: usize,
     pub app_cached_pages: Vec<CachedPageRef>,
@@ -578,6 +582,7 @@ impl Default for WorkerOptions {
             decode: DecodeOptions::default(),
             target_intent: PreparedTargetIntent::NormalNavigation,
             prefetch_enabled: true,
+            prefetch_forward_pages: FULL_QUALITY_PREFETCH_FORWARD_PAGES,
             progressive_preview_enabled: true,
             cache_bytes: WORKER_CACHE_BYTES,
             app_cached_pages: Vec::new(),

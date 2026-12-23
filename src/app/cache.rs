@@ -305,6 +305,7 @@ impl SuiSuiViewApp {
         if self.session.target_long_edge > MAX_TARGET_LONG_EDGE {
             pinned.extend(self.normal_navigation_pin_keys_for_visible_pages());
         }
+        pinned.extend(self.oversized_stand_ins());
         pinned.extend(self.full_quality_prefetch_pin_keys());
         pinned.extend(self.queued_page_turn_pin_keys());
         pinned.extend(self.debug_compare_pin_keys());
@@ -534,6 +535,52 @@ impl SuiSuiViewApp {
                 requested,
             )
         }
+    }
+
+    /// The decode above the normal size limit left from a tall neighbour or
+    /// the original size, when it is all there is of this page: painted (never
+    /// counted as ready) until the normal decode replaces it, instead of the
+    /// loading placeholder.
+    pub(in crate::app) fn oversized_page_key(
+        &self,
+        requested: PageCacheKey,
+    ) -> Option<PageCacheKey> {
+        oversized_page_key_in_cache(&self.session.decoded_pages, requested)
+    }
+
+    /// Oversized decodes that stand in for a visible page right now.
+    fn oversized_stand_ins(&self) -> Vec<PageCacheKey> {
+        self.visible_page_indices()
+            .into_iter()
+            .filter_map(|index| self.page_key_at(index, self.session.target_long_edge))
+            .filter(|key| {
+                !self.session.page_errors.contains_key(key) && self.best_page_key(*key).is_none()
+            })
+            .filter_map(|key| self.oversized_page_key(key))
+            .collect()
+    }
+
+    /// How many pages ahead are worth decoding: as many as the cache keeps.
+    /// Beyond that, each turn decoded several large pages only to drop them
+    /// on arrival. Unknown page sizes (a book just opened) count as small.
+    pub(in crate::app) fn prefetch_pages_worth_decoding(&self) -> usize {
+        let decode = self.decode_options();
+        let (pages, bytes) = self
+            .session
+            .decoded_pages
+            .iter()
+            .filter(|(key, _)| {
+                key.target_long_edge == self.session.target_long_edge && key.decode == decode
+            })
+            .fold((0usize, 0usize), |(pages, bytes), (_, page)| {
+                (pages + 1, bytes.saturating_add(page.byte_size))
+            });
+        prefetch_pages_that_fit(
+            self.cpu_cache_budget_bytes()
+                .max(self.exact_prefetch_pin_budget_bytes()),
+            self.visible_page_count(),
+            bytes.checked_div(pages).unwrap_or(0),
+        )
     }
 
     pub(in crate::app) fn final_quality_page_key(
@@ -801,6 +848,37 @@ pub(in crate::app) fn best_page_key_excluding_preview_fallback_in_cache(
         .max_by_key(|key| key.target_long_edge)
 }
 
+fn oversized_page_key_in_cache(
+    cache: &LruCache<PageCacheKey, Arc<crate::core::worker::PreparedPage>>,
+    requested: PageCacheKey,
+) -> Option<PageCacheKey> {
+    cache
+        .iter()
+        .map(|(key, _page)| *key)
+        .filter(|key| {
+            key.page_id == requested.page_id
+                && key.decode == requested.decode
+                && key.target_long_edge > MAX_TARGET_LONG_EDGE
+        })
+        .min_by_key(|key| key.target_long_edge)
+}
+
+/// Pages ahead that fit beside the visible ones and the one behind; always
+/// enough for the next turn.
+fn prefetch_pages_that_fit(
+    capacity_bytes: usize,
+    visible_pages: usize,
+    page_bytes: usize,
+) -> usize {
+    let visible_pages = visible_pages.max(1);
+    let Some(kept) = capacity_bytes.checked_div(page_bytes) else {
+        return FULL_QUALITY_PREFETCH_FORWARD_PAGES;
+    };
+    kept.saturating_sub(visible_pages + FULL_QUALITY_PREFETCH_BACKWARD_PAGES)
+        .min(FULL_QUALITY_PREFETCH_FORWARD_PAGES)
+        .max(visible_pages)
+}
+
 pub(in crate::app) fn final_quality_page_key_in_cache(
     cache: &LruCache<PageCacheKey, Arc<crate::core::worker::PreparedPage>>,
     requested: PageCacheKey,
@@ -882,5 +960,27 @@ pub(in crate::app) fn page_cache_state_from_hit(
         Ordering::Equal => perf::PageCacheState::DecodedExact,
         Ordering::Less => perf::PageCacheState::DecodedPreview,
         Ordering::Greater => perf::PageCacheState::DecodedFallback,
+    }
+}
+
+#[cfg(test)]
+mod prefetch_depth_tests {
+    use super::{prefetch_pages_that_fit, FULL_QUALITY_PREFETCH_FORWARD_PAGES};
+
+    const MIB: usize = 1024 * 1024;
+
+    #[test]
+    fn prefetch_goes_as_far_as_the_cache_keeps_pages() {
+        let ahead =
+            |page_mib: usize, visible| prefetch_pages_that_fit(192 * MIB, visible, page_mib * MIB);
+        // Small pages, or none measured yet: the full depth.
+        assert_eq!(ahead(0, 1), FULL_QUALITY_PREFETCH_FORWARD_PAGES);
+        assert_eq!(ahead(8, 1), FULL_QUALITY_PREFETCH_FORWARD_PAGES);
+        // 192 / 24 = 8 pages kept: one visible, one behind, six ahead.
+        assert_eq!(ahead(24, 1), 6);
+        assert_eq!(ahead(24, 2), 5);
+        // Always the next turn, however large the pages are.
+        assert_eq!(ahead(500, 1), 1);
+        assert_eq!(ahead(500, 2), 2);
     }
 }

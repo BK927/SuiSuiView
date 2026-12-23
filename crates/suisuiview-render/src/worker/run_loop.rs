@@ -58,7 +58,10 @@ pub(in crate::worker) fn run_worker(
                 state.target_long_edge,
                 state.options.target_intent,
                 state.visible_pages,
-                state.options.prefetch_enabled,
+                state
+                    .options
+                    .prefetch_enabled
+                    .then_some(state.options.prefetch_forward_pages),
                 state.options.progressive_preview_enabled,
             );
             state.reconcile(&source, &jobs);

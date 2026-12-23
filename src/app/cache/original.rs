@@ -35,10 +35,16 @@ impl SuiSuiViewApp {
             return;
         }
 
-        self.pending_original_inspection_cache_cleanup_at = None;
         if self.current_prepared_target_intent() != PreparedTargetIntent::NormalNavigation {
+            self.pending_original_inspection_cache_cleanup_at = None;
             return;
         }
+        if !self.oversized_stand_ins().is_empty() {
+            // Still on screen. The normal decode repaints when it arrives, or
+            // when it fails, and the cleanup goes ahead then.
+            return;
+        }
+        self.pending_original_inspection_cache_cleanup_at = None;
 
         self.drop_original_inspection_cache_entries();
         self.pending_gpu_original_inspection_cleanup = true;

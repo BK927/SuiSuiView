@@ -20,14 +20,16 @@ pub(super) fn prioritized_jobs(
     target_long_edge: u32,
     target_intent: PreparedTargetIntent,
     visible_pages: usize,
-    prefetch_enabled: bool,
+    // `None` turns prefetch off.
+    prefetch_forward_pages: Option<usize>,
     progressive_preview_enabled: bool,
 ) -> Vec<PageJob> {
+    let prefetch_enabled = prefetch_forward_pages.is_some();
     let target_long_edge = clamp_target_long_edge(target_long_edge);
     let full_indices = if target_intent.keeps_exact_prefetch_lightweight() {
         visible_indices(center, page_count, visible_pages)
-    } else if prefetch_enabled {
-        prioritized_indices(center, page_count, direction, visible_pages)
+    } else if let Some(forward_pages) = prefetch_forward_pages {
+        prioritized_indices(center, page_count, direction, visible_pages, forward_pages)
     } else {
         visible_indices(center, page_count, visible_pages)
     };
@@ -121,13 +123,15 @@ pub(super) fn prioritized_indices(
     page_count: usize,
     direction: NavigationDirection,
     visible_pages: usize,
+    forward_pages: usize,
 ) -> Vec<usize> {
     if page_count == 0 {
         return Vec::new();
     }
 
-    let forward_prefetch_pages =
-        FULL_QUALITY_PREFETCH_FORWARD_PAGES.max(visible_pages.saturating_sub(1));
+    let forward_prefetch_pages = forward_pages
+        .min(FULL_QUALITY_PREFETCH_FORWARD_PAGES)
+        .max(visible_pages.saturating_sub(1));
     let backward_prefetch_pages = FULL_QUALITY_PREFETCH_BACKWARD_PAGES;
     let mut indices = Vec::with_capacity(
         forward_prefetch_pages
@@ -185,13 +189,33 @@ mod tests {
         prioritized_indices, prioritized_jobs, should_skip_ai_preview_or_prefetch, PageJob,
     };
     use crate::worker::{
-        NavigationDirection, PreparedTargetIntent, MAX_TARGET_LONG_EDGE, PREVIEW_TARGET_LONG_EDGE,
+        NavigationDirection, PreparedTargetIntent, FULL_QUALITY_PREFETCH_FORWARD_PAGES,
+        MAX_TARGET_LONG_EDGE, PREVIEW_TARGET_LONG_EDGE,
     };
+
+    const ALL: usize = FULL_QUALITY_PREFETCH_FORWARD_PAGES;
+
+    #[test]
+    fn large_pages_are_prefetched_only_as_far_as_they_can_be_kept() {
+        assert_eq!(
+            prioritized_indices(5, 30, NavigationDirection::Forward, 1, 3),
+            vec![5, 6, 7, 8, 4]
+        );
+        assert_eq!(
+            prioritized_indices(5, 30, NavigationDirection::Backward, 2, 3),
+            vec![5, 6, 4, 3, 2]
+        );
+        // Never deeper than the fixed depth, whatever the cache could hold.
+        assert_eq!(
+            prioritized_indices(5, 30, NavigationDirection::Forward, 1, 99),
+            prioritized_indices(5, 30, NavigationDirection::Forward, 1, ALL)
+        );
+    }
 
     #[test]
     fn priority_tracks_forward_reading() {
         assert_eq!(
-            prioritized_indices(5, 12, NavigationDirection::Forward, 1),
+            prioritized_indices(5, 12, NavigationDirection::Forward, 1, ALL),
             vec![5, 6, 7, 8, 9, 10, 11, 4]
         );
     }
@@ -199,7 +223,7 @@ mod tests {
     #[test]
     fn priority_tracks_backward_reading() {
         assert_eq!(
-            prioritized_indices(5, 12, NavigationDirection::Backward, 1),
+            prioritized_indices(5, 12, NavigationDirection::Backward, 1, ALL),
             vec![5, 4, 3, 2, 1, 0, 6]
         );
     }
@@ -207,7 +231,7 @@ mod tests {
     #[test]
     fn backward_spread_decodes_both_visible_pages_before_prefetch() {
         assert_eq!(
-            prioritized_indices(5, 12, NavigationDirection::Backward, 2),
+            prioritized_indices(5, 12, NavigationDirection::Backward, 2, ALL),
             vec![5, 6, 4, 3, 2, 1, 0]
         );
     }
@@ -215,7 +239,7 @@ mod tests {
     #[test]
     fn priority_can_extend_full_prefetch_for_queued_turns() {
         assert_eq!(
-            prioritized_indices(5, 20, NavigationDirection::Forward, 6),
+            prioritized_indices(5, 20, NavigationDirection::Forward, 6, ALL),
             vec![5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 4]
         );
     }
@@ -230,7 +254,7 @@ mod tests {
                 2048,
                 PreparedTargetIntent::NormalNavigation,
                 2,
-                true,
+                Some(ALL),
                 true,
             ),
             vec![
@@ -316,10 +340,10 @@ mod tests {
                 PREVIEW_TARGET_LONG_EDGE,
                 PreparedTargetIntent::NormalNavigation,
                 2,
-                true,
+                Some(ALL),
                 true,
             ),
-            prioritized_indices(5, 12, NavigationDirection::Forward, 2)
+            prioritized_indices(5, 12, NavigationDirection::Forward, 2, ALL)
                 .into_iter()
                 .map(|index| PageJob {
                     index,
@@ -339,7 +363,7 @@ mod tests {
                 2048,
                 PreparedTargetIntent::NormalNavigation,
                 2,
-                false,
+                None,
                 false,
             ),
             vec![
@@ -365,7 +389,7 @@ mod tests {
                 MAX_TARGET_LONG_EDGE + 1,
                 PreparedTargetIntent::OriginalInspection,
                 2,
-                true,
+                Some(ALL),
                 true,
             ),
             vec![
@@ -391,7 +415,7 @@ mod tests {
                 MAX_TARGET_LONG_EDGE + 512,
                 PreparedTargetIntent::LargeFitDisplay,
                 2,
-                true,
+                Some(ALL),
                 true,
             ),
             vec![

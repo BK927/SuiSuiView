@@ -14,7 +14,10 @@ impl SuiSuiViewApp {
         if let Some(visual) = self.original_texture_only_visual(index, key) {
             return visual;
         }
-        let Some(best_key) = self.best_page_key(key) else {
+        let Some(best_key) = self
+            .best_page_key(key)
+            .or_else(|| self.oversized_page_key(key))
+        else {
             if self.debug_compare.enabled {
                 self.request_debug_compare_page(key);
             }

@@ -3449,6 +3449,38 @@ mod tests {
     }
 
     #[test]
+    fn an_oversized_decode_stands_in_until_the_normal_one_arrives() {
+        let dir = temp_test_dir("oversized-stand-in");
+        let (mut app, ctx, _) = strip_test_app(&dir, "tall-book", 2, false);
+        app.view_mode = ViewMode::Single;
+        app.fit_mode = FitMode::FitPage;
+        app.session.target_long_edge = 2048;
+        let normal = app.page_key_at(0, 2048).unwrap();
+        let oversized = PageCacheKey {
+            target_long_edge: MAX_TARGET_LONG_EDGE + 2000,
+            ..normal
+        };
+        app.session
+            .decoded_pages
+            .put(oversized, dummy_page(oversized.target_long_edge));
+
+        // Painted, but not a finished page turn.
+        assert_eq!(app.oversized_page_key(normal), Some(oversized));
+        assert!(app.final_quality_page_key(normal).is_none());
+        app.schedule_original_inspection_cache_cleanup(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        app.drain_pending_original_inspection_cache_cleanup(&ctx);
+        assert!(app.session.decoded_pages.peek(&oversized).is_some());
+
+        app.session.decoded_pages.put(normal, dummy_page(2048));
+        app.drain_pending_original_inspection_cache_cleanup(&ctx);
+        assert!(app.session.decoded_pages.peek(&oversized).is_none());
+        assert!(!app.original_inspection_cache_cleanup_pending());
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_smart_spread_has_one_current_page_whichever_way_it_is_reached() {
         let dir = temp_test_dir("smart-current-page");
         let (mut app, _ctx, _) = strip_test_app(&dir, "smart-book", 10, false);
