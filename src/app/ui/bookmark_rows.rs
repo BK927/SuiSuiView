@@ -1,4 +1,5 @@
 use super::path_labels;
+use crate::core::source::readable_entry_name;
 use crate::app::background_job::BackgroundJob;
 use crate::core::state::StateStore;
 use std::sync::Arc;
@@ -29,6 +30,8 @@ pub(in crate::app) struct BookmarkRow {
     pub(in crate::app) known_path: Option<String>,
     pub(in crate::app) bookmark: PageBookmark,
     pub(in crate::app) display_name: String,
+    /// The page's name inside its book.
+    pub(in crate::app) page_label: String,
     search_text: String,
 }
 
@@ -186,11 +189,19 @@ fn bookmark_row(entry: PageBookmarkEntry) -> BookmarkRow {
     .join("\n")
     .to_lowercase();
 
+    let page_label = entry
+        .bookmark
+        .page_name
+        .as_deref()
+        .map(|name| readable_entry_name(name).into_owned())
+        .unwrap_or_default();
+
     BookmarkRow {
         book_id: entry.book_id,
         known_path: entry.known_path,
         bookmark: entry.bookmark,
         display_name: parts.full,
+        page_label,
         search_text,
     }
 }

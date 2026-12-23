@@ -11,6 +11,51 @@ const TEXT_MAX_CHARS: usize = 240;
 const TEXT_MAX_LINES: usize = 3;
 const MISSING_LABEL_FONT_SIZE: f32 = 12.5;
 
+/// Within one book every row has the same path, which left the page to be read
+/// off the end of it. There a row is the page number over the page's file name.
+fn paint_page_in_book(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    page: &str,
+    file: &str,
+    width: f32,
+    missing: Option<&MissingNote>,
+) {
+    let small = FontId::proportional(MISSING_LABEL_FONT_SIZE);
+    let file = bookmark_display_lines(ui, file, width, &small, 1);
+    let mut lines = vec![(
+        page,
+        FontId::proportional(16.0),
+        if missing.is_some() {
+            theme::TEXT_MUTED
+        } else {
+            theme::TEXT_PRIMARY
+        },
+    )];
+    lines.extend(
+        file.first()
+            .map(|file| (file.as_str(), small.clone(), theme::TEXT_MUTED)),
+    );
+    lines.extend(missing.map(|note| (note.label.as_str(), small.clone(), theme::TEXT_MUTED)));
+    let height: f32 = lines
+        .iter()
+        .map(|(_, font, _)| text_line_height(font.size))
+        .sum();
+    let mut y = rect.center().y - height * 0.5;
+    for (text, font, color) in lines {
+        let line = text_line_height(font.size);
+        painter.text(
+            egui::pos2(rect.left() + TEXT_HORIZONTAL_PADDING, y + line * 0.5),
+            Align2::LEFT_CENTER,
+            text,
+            font,
+            color,
+        );
+        y += line;
+    }
+}
+
 /// `missing` is set when the bookmark's file or page is known to be gone;
 /// the title is then muted, a short label follows it, and the tooltip says
 /// which file is missing.
@@ -31,6 +76,7 @@ pub(super) fn paint_bookmark_title(
     ui: &egui::Ui,
     rect: Rect,
     row: &BookmarkRow,
+    in_book: Option<&str>,
     missing: Option<&MissingNote>,
 ) {
     if !rect.is_positive() {
@@ -40,6 +86,18 @@ pub(super) fn paint_bookmark_title(
     let painter = ui.painter_at(rect);
     let font_id = FontId::proportional(14.0);
     let text_width = (rect.width() - TEXT_HORIZONTAL_PADDING * 2.0).max(1.0);
+    if let Some(page) = in_book {
+        paint_page_in_book(
+            ui,
+            &painter,
+            rect,
+            page,
+            &row.page_label,
+            text_width,
+            missing,
+        );
+        return;
+    }
     // The label takes the last of the three lines.
     let max_lines = if missing.is_some() {
         TEXT_MAX_LINES - 1

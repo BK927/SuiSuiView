@@ -12,6 +12,8 @@ use egui::{
 };
 
 const POPOVER_WIDTH: f32 = 430.0;
+/// The search box's own margins and border.
+const SEARCH_BOX_CHROME: f32 = 26.0;
 const THUMBNAIL_SIZE: egui::Vec2 = egui::vec2(64.0, 54.0);
 const BOOKMARK_ROW_HEIGHT: f32 = 82.0;
 /// Title, search row, separators and the filter tabs. Fixed, so the popover
@@ -273,12 +275,17 @@ impl SuiSuiViewApp {
         });
 
         ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            let bookmark_count = self.bookmark_delete_scope_count();
-            let search_width = (ui.available_width() - 122.0).max(168.0);
-            bookmark_search_box(ui, &mut self.bookmark_search, search_width, i18n);
-            self.show_bookmark_clear_button(ui, bookmark_count);
-        });
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 42.0),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                // The button first: its text sets how much is left to search in.
+                let bookmark_count = self.bookmark_delete_scope_count();
+                self.show_bookmark_clear_button(ui, bookmark_count);
+                let search_width = (ui.available_width() - SEARCH_BOX_CHROME).max(120.0);
+                bookmark_search_box(ui, &mut self.bookmark_search, search_width, i18n);
+            },
+        );
 
         ui.add_space(12.0);
         ui.separator();
@@ -616,7 +623,19 @@ impl SuiSuiViewApp {
                 StrokeKind::Inside,
             );
         }
-        paint_bookmark_title(ui, title_rect, &row, missing_note.as_ref());
+        let in_book = (self.bookmark_filter == BookmarkFilter::ThisBook).then(|| {
+            self.i18n().with_vars(
+                "bookmark.page",
+                &[("page", (row.bookmark.page + 1).to_string())],
+            )
+        });
+        paint_bookmark_title(
+            ui,
+            title_rect,
+            &row,
+            in_book.as_deref(),
+            missing_note.as_ref(),
+        );
         if row_response.clicked() {
             jump_to_page = true;
         }
