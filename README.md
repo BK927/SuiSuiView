@@ -64,7 +64,7 @@ The reading samples were made for this project and opened in the actual app.
 
 | Focus | What it means |
 | --- | --- |
-| Choose the enlargement | Use Anime4K v3.2 CNN x2 S/M, CuNNy or ACNet variants for fit-mode display enlargement with GPU acceleration. CPU upscale filters are also selectable. |
+| Choose the enlargement | Use Anime4K v3.2 CNN x2 S/M (or M after Anime4K's restore step, for anime art damaged by compression), CuNNy or ACNet variants for fit-mode display enlargement with GPU acceleration. CPU upscale filters are also selectable. |
 | Make the controls yours | Set keyboard and mouse bindings, choose top-bar scaler quick picks, and adjust scrolling and page-turn behavior. |
 | Read local files | Open image folders, `.zip`, `.cbz`, `.7z`, `.cb7`, `.rar` and `.cbr` without unpacking them yourself; switch between single-page, two-page and vertical reading. |
 | Keep your place | Reading progress and manual bookmarks use the contents of a ZIP/CBZ, 7Z/CB7 or RAR/CBR as its identity, so renaming or moving the same archive keeps them. |

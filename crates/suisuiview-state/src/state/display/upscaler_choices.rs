@@ -1,7 +1,7 @@
 use super::WgpuUpscaleMethod;
 
 impl WgpuUpscaleMethod {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 36] = [
         Self::Recommended,
         Self::None,
         Self::WgslBilinear,
@@ -9,6 +9,7 @@ impl WgpuUpscaleMethod {
         Self::WgslFsr1EasuRcas,
         Self::WgslAnime4kV32CnnX2S,
         Self::WgslAnime4kV32CnnX2M,
+        Self::WgslAnime4kRestoreUpscaleM,
         Self::WgslAcnetF8B4Luma,
         Self::WgslAcnetF8B4BoxLuma,
         Self::WgslAcnetF8B4HdnLuma,
@@ -93,7 +94,7 @@ impl WgpuUpscaleMethod {
         Self::WgslArtcnnC4F32Ds,
     ];
 
-    pub const SETTINGS_CHOICES: [Self; 42] = [
+    pub const SETTINGS_CHOICES: [Self; 43] = [
         Self::Recommended,
         Self::None,
         Self::WgslBilinear,
@@ -102,6 +103,7 @@ impl WgpuUpscaleMethod {
         Self::WgslNisStyle,
         Self::WgslAnime4kV32CnnX2S,
         Self::WgslAnime4kV32CnnX2M,
+        Self::WgslAnime4kRestoreUpscaleM,
         Self::WgslArtcnnC4F16,
         Self::WgslArtcnnC4F16Dn,
         Self::WgslArtcnnC4F16Ds,

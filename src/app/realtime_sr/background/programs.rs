@@ -18,6 +18,12 @@ pub(super) enum Program {
 
 pub(super) struct AnimeProgram {
     medium: bool,
+    /// Repairs the picture first: its feature and combine passes.
+    restore: Option<(
+        wgpu::RenderPipeline,
+        wgpu::RenderPipeline,
+        wgpu::BindGroupLayout,
+    )>,
     layouts: Vec<wgpu::BindGroupLayout>,
     pipelines: Vec<wgpu::RenderPipeline>,
 }
@@ -32,7 +38,9 @@ pub(super) struct ComputeProgram {
 pub(super) fn supported(method: WgpuUpscaleMethod) -> bool {
     matches!(
         method,
-        WgpuUpscaleMethod::WgslAnime4kV32CnnX2S | WgpuUpscaleMethod::WgslAnime4kV32CnnX2M
+        WgpuUpscaleMethod::WgslAnime4kV32CnnX2S
+            | WgpuUpscaleMethod::WgslAnime4kV32CnnX2M
+            | WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM
     ) || CUNNY_VARIANTS
         .iter()
         .any(|variant| variant.method == method)
@@ -46,6 +54,9 @@ pub(super) fn graph_bytes(method: WgpuUpscaleMethod, size: [usize; 2]) -> Option
         2 * 8
     } else if method == WgpuUpscaleMethod::WgslAnime4kV32CnnX2M {
         8 * 8
+    } else if method == WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM {
+        // The M model's eight and the repaired picture.
+        9 * 8
     } else if acnet::background_source(method).is_some() {
         4 * 8
     } else {
@@ -64,11 +75,10 @@ pub(super) fn graph_bytes(method: WgpuUpscaleMethod, size: [usize; 2]) -> Option
 impl Program {
     pub(super) fn new(device: &wgpu::Device, method: WgpuUpscaleMethod) -> Option<Self> {
         match method {
-            WgpuUpscaleMethod::WgslAnime4kV32CnnX2S | WgpuUpscaleMethod::WgslAnime4kV32CnnX2M => {
-                Some(Self::Anime(AnimeProgram::new(
-                    device,
-                    method == WgpuUpscaleMethod::WgslAnime4kV32CnnX2M,
-                )))
+            WgpuUpscaleMethod::WgslAnime4kV32CnnX2S
+            | WgpuUpscaleMethod::WgslAnime4kV32CnnX2M
+            | WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM => {
+                Some(Self::Anime(AnimeProgram::new(device, method)))
             }
             _ if method.is_cunny() || acnet::background_source(method).is_some() => {
                 Some(Self::Compute(ComputeProgram::new(device, method)?))
@@ -90,7 +100,8 @@ impl Program {
 }
 
 impl AnimeProgram {
-    fn new(device: &wgpu::Device, medium: bool) -> Self {
+    fn new(device: &wgpu::Device, method: WgpuUpscaleMethod) -> Self {
+        let medium = method != WgpuUpscaleMethod::WgslAnime4kV32CnnX2S;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("suisuiview-refine-anime4k"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(if medium {
@@ -113,54 +124,70 @@ impl AnimeProgram {
                 })
             })
             .collect();
+        let last = layouts.len() - 1;
         let pipelines = layouts
             .iter()
             .enumerate()
             .map(|(i, layout)| {
-                let final_pass = i == layouts.len() - 1;
-                let pipeline_layout =
-                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: None,
-                        bind_group_layouts: &[layout],
-                        push_constant_ranges: &[],
-                    });
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("suisuiview-refine-anime4k-pipeline"),
-                    layout: Some(&pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module: &shader,
-                        entry_point: Some("vs_main"),
-                        buffers: &[],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader,
-                        entry_point: Some(if final_pass {
-                            "fs_final_main"
-                        } else if i == 0 {
-                            "fs_conv_main"
-                        } else {
-                            "fs_combine_main"
-                        }),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: if final_pass { RGBA8 } else { FP16 },
-                            blend: Some(wgpu::BlendState::REPLACE),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: Default::default(),
-                    depth_stencil: None,
-                    multisample: Default::default(),
-                    multiview: None,
-                    cache: None,
-                })
+                let (entry_point, format) = match i {
+                    _ if i == last => ("fs_final_main", RGBA8),
+                    0 => ("fs_conv_main", FP16),
+                    _ => ("fs_combine_main", FP16),
+                };
+                anime_pipeline(device, &shader, layout, entry_point, format)
             })
             .collect();
+        let restore = (method == WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM).then(|| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("suisuiview-refine-anime4k-restore"),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(anime4k::RESTORE_M_SHADER)),
+            });
+            let entries: Vec<_> = (0..8).map(|i| graph::sampled(i, false)).collect();
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("suisuiview-refine-anime4k-restore-layout"),
+                entries: &entries,
+            });
+            (
+                anime_pipeline(device, &shader, &layouts[0], "fs_conv_main", FP16),
+                anime_pipeline(device, &shader, &layout, "fs_combine_main", FP16),
+                layout,
+            )
+        });
         Self {
             medium,
+            restore,
             layouts,
             pipelines,
+        }
+    }
+
+    /// One feature pass at the picture's own size.
+    fn conv_layer(
+        &self,
+        device: &wgpu::Device,
+        pipeline: &wgpu::RenderPipeline,
+        input: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+        pass_id: usize,
+        size: [usize; 2],
+    ) -> Layer {
+        let params = graph::params(device, &[pass_id as u32, 0, 0, 0]);
+        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.layouts[0],
+            entries: &[
+                graph::binding(0, input),
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: params.as_entire_binding(),
+                },
+            ],
+        });
+        Layer::Render {
+            pipeline: pipeline.clone(),
+            bindings,
+            target: target.clone(),
+            size: [size[0] as u32, size[1] as u32],
         }
     }
 
@@ -170,7 +197,11 @@ impl AnimeProgram {
         source: &wgpu::TextureView,
         size: [usize; 2],
     ) -> TextureGraph {
-        let count = if self.medium { 8 } else { 2 };
+        let count = match (&self.restore, self.medium) {
+            (Some(_), _) => 9,
+            (None, true) => 8,
+            (None, false) => 2,
+        };
         let textures: Vec<_> = (0..count)
             .map(|_| graph::texture(device, size, FP16))
             .collect();
@@ -180,6 +211,37 @@ impl AnimeProgram {
             .collect();
         let output = graph::output(device, size);
         let mut layers = Vec::new();
+        let mut source = source;
+        if let Some((conv, combine, layout)) = &self.restore {
+            for pass_id in 0..7 {
+                let input = if pass_id == 0 {
+                    source
+                } else {
+                    &views[pass_id - 1]
+                };
+                layers.push(self.conv_layer(device, conv, input, &views[pass_id], pass_id, size));
+            }
+            let mut entries: Vec<_> = views[..7]
+                .iter()
+                .enumerate()
+                .map(|(i, view)| graph::binding(i as u32, view))
+                .collect();
+            entries.push(graph::binding(7, source));
+            let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout,
+                entries: &entries,
+            });
+            layers.push(Layer::Render {
+                pipeline: combine.clone(),
+                bindings,
+                target: views[8].clone(),
+                size: [size[0] as u32, size[1] as u32],
+            });
+            // Every layer finishes before the next starts, so the enlargement
+            // reuses the feature textures.
+            source = &views[8];
+        }
         let conv_count = if self.medium { 7 } else { 4 };
         for pass_id in 0..conv_count {
             let input = if pass_id == 0 {
@@ -194,24 +256,8 @@ impl AnimeProgram {
             } else {
                 &views[pass_id % 2]
             };
-            let params = graph::params(device, &[pass_id as u32, 0, 0, 0]);
-            let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.layouts[0],
-                entries: &[
-                    graph::binding(0, input),
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: params.as_entire_binding(),
-                    },
-                ],
-            });
-            layers.push(Layer::Render {
-                pipeline: self.pipelines[0].clone(),
-                bindings,
-                target: target.clone(),
-                size: [size[0] as u32, size[1] as u32],
-            });
+            let pipeline = &self.pipelines[0];
+            layers.push(self.conv_layer(device, pipeline, input, target, pass_id, size));
         }
         if self.medium {
             let entries: Vec<_> = views[..7]
@@ -249,6 +295,45 @@ impl AnimeProgram {
         let bytes = size[0] * size[1] * count * 8 + output.byte_size;
         TextureGraph::new(layers, output, textures, bytes)
     }
+}
+
+fn anime_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::BindGroupLayout,
+    entry_point: &str,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[layout],
+        push_constant_ranges: &[],
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("suisuiview-refine-anime4k-pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry_point),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview: None,
+        cache: None,
+    })
 }
 
 fn offset_shader(source: &str, cunny: bool) -> String {
@@ -483,6 +568,10 @@ mod tests {
         assert_eq!(
             graph_bytes(WgpuUpscaleMethod::WgslAnime4kV32CnnX2M, [100, 100]),
             Some(800_000)
+        );
+        assert_eq!(
+            graph_bytes(WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM, [100, 100]),
+            Some(880_000)
         );
         assert_eq!(
             graph_bytes(WgpuUpscaleMethod::WgslAcnetF8B4Luma, [100, 100]),

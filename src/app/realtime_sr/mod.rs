@@ -35,6 +35,7 @@ pub(super) struct RealtimeSrResources {
     cunny: Option<CunnyRenderer>,
     anime4k_s: Option<Anime4kSRenderer>,
     anime4k_m: Option<Anime4kMRenderer>,
+    anime4k_restore: Option<Anime4kMRenderer>,
     artcnn: Option<ArtcnnRenderer>,
     acnet: Option<AcnetRenderer>,
 }
@@ -52,6 +53,7 @@ impl RealtimeSrResources {
             cunny: None,
             anime4k_s: None,
             anime4k_m: None,
+            anime4k_restore: None,
             artcnn: None,
             acnet: None,
         }
@@ -86,6 +88,7 @@ impl RealtimeSrResources {
                 | WgpuUpscaleMethod::Cunny8x32Nvl
                 | WgpuUpscaleMethod::WgslAnime4kV32CnnX2S
                 | WgpuUpscaleMethod::WgslAnime4kV32CnnX2M
+                | WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM
                 | WgpuUpscaleMethod::WgslArtcnnC4F16
                 | WgpuUpscaleMethod::WgslArtcnnC4F16Dn
                 | WgpuUpscaleMethod::WgslArtcnnC4F16Ds
@@ -154,7 +157,12 @@ impl RealtimeSrResources {
             ),
             WgpuUpscaleMethod::WgslAnime4kV32CnnX2M => Some(
                 self.anime4k_m
-                    .get_or_insert_with(|| Anime4kMRenderer::new(device))
+                    .get_or_insert_with(|| Anime4kMRenderer::new(device, false))
+                    .render(device, encoder, source_view, source_size),
+            ),
+            WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM => Some(
+                self.anime4k_restore
+                    .get_or_insert_with(|| Anime4kMRenderer::new(device, true))
                     .render(device, encoder, source_view, source_size),
             ),
             method if method.is_artcnn() => self

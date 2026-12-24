@@ -725,3 +725,17 @@ fn exact_cunny_variants_render_only_when_upscaling() {
         Some(WgpuUpscaleMethod::WgslAcnetF8B4BoxHdnLuma)
     );
 }
+
+#[test]
+fn restore_runs_before_the_first_2x_pass_only() {
+    use WgpuUpscaleMethod as M;
+    let restore = M::WgslAnime4kRestoreUpscaleM;
+    assert!(restore.user_selectable() && restore.is_fixed_2x_sr());
+    assert_eq!(restore.fixed_2x_stack_passes([1000, 1000], [3000, 3000]), 2);
+    assert_eq!(restore.second_2x_pass(), M::WgslAnime4kV32CnnX2M);
+    for method in M::SETTINGS_CHOICES {
+        if method != restore {
+            assert_eq!(method.second_2x_pass(), method);
+        }
+    }
+}

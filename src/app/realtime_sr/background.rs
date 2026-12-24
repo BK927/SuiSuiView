@@ -273,13 +273,13 @@ fn can_start(shared: &Shared, generation: u64, now: Instant) -> bool {
 
 fn make_graph(
     device: &wgpu::Device,
-    request: &RefineRequest,
+    method: WgpuUpscaleMethod,
     source: &wgpu::TextureView,
     size: [usize; 2],
     allowance: usize,
     programs: &mut HashMap<WgpuUpscaleMethod, programs::Program>,
 ) -> Result<Graph, &'static str> {
-    if !programs::supported(request.method) {
+    if !programs::supported(method) {
         return Err("unsupported_method");
     }
     if size.contains(&0)
@@ -289,18 +289,15 @@ fn make_graph(
     {
         return Err("texture_limit");
     }
-    let bytes = programs::graph_bytes(request.method, size).ok_or("size_overflow")?;
+    let bytes = programs::graph_bytes(method, size).ok_or("size_overflow")?;
     if bytes > allowance {
         return Err("memory_budget");
     }
-    if let std::collections::hash_map::Entry::Vacant(entry) = programs.entry(request.method) {
-        entry.insert(programs::Program::new(device, request.method).ok_or("unsupported_method")?);
+    if let std::collections::hash_map::Entry::Vacant(entry) = programs.entry(method) {
+        entry.insert(programs::Program::new(device, method).ok_or("unsupported_method")?);
     }
     Ok(Graph(
-        programs
-            .get(&request.method)
-            .unwrap()
-            .graph(device, source, size),
+        programs.get(&method).unwrap().graph(device, source, size),
     ))
 }
 

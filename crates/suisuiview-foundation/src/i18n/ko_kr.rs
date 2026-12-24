@@ -418,7 +418,7 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("settings.rendering.upscaler_catalog.experimental", "실험"),
     ("settings.rendering.upscaler_catalog.intro", "추천은 자주 쓰는 방식입니다. 전체에서 모든 계열을 비교해 보세요."),
     ("settings.rendering.upscaler_catalog.basic", "기본"),
-    ("settings.rendering.upscaler_catalog.anime4k.help", "선화용 2배 보정. S는 작은 모델, M은 더 큰 모델입니다."),
+    ("settings.rendering.upscaler_catalog.anime4k.help", "선화용 2배 보정. S는 작은 모델, M은 더 큰 모델입니다. Restore는 선을 먼저 복원하므로, 압축으로 손상된 애니풍 그림에 알맞습니다."),
     ("settings.rendering.upscaler_catalog.acnet.help", "휘도 중심 2배 보정. Box와 HDN 변형은 질감과 잡티 처리에 차이가 있습니다."),
     ("settings.rendering.upscaler_catalog.cunny.help", "선화용 2배 보정. 모델 크기와 변형에 따라 속도, 선명도, 질감이 달라집니다."),
     ("settings.rendering.upscaler_catalog.other.help", "선택한 방법으로 페이지를 늘립니다."),

@@ -9,6 +9,8 @@ pub(super) static S_SHADER: &str =
     include_str!("../../../crates/suisuiview-render/src/anime4k_v32_cnn_x2_s.wgsl");
 pub(super) static M_SHADER: &str =
     include_str!("../../../crates/suisuiview-render/src/anime4k_v32_cnn_x2_m.wgsl");
+pub(super) static RESTORE_M_SHADER: &str =
+    include_str!("../../../crates/suisuiview-render/src/anime4k_v40_restore_cnn_m.wgsl");
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -261,7 +263,15 @@ impl Anime4kSRenderer {
     }
 }
 
+/// Repairs the picture at its own size, before the M model enlarges it.
+struct RestoreStage {
+    conv_pipeline: wgpu::RenderPipeline,
+    combine_pipeline: wgpu::RenderPipeline,
+    combine_bind_group_layout: wgpu::BindGroupLayout,
+}
+
 pub(super) struct Anime4kMRenderer {
+    restore: Option<RestoreStage>,
     conv_pipeline: wgpu::RenderPipeline,
     combine_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
@@ -271,7 +281,7 @@ pub(super) struct Anime4kMRenderer {
 }
 
 impl Anime4kMRenderer {
-    pub(super) fn new(device: &wgpu::Device) -> Self {
+    pub(super) fn new(device: &wgpu::Device, restore_first: bool) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("suisuiview-realtime-anime4k-v32-cnn-x2-m-shader"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(M_SHADER)),
@@ -389,7 +399,10 @@ impl Anime4kMRenderer {
             cache: None,
         });
 
+        let restore = restore_first.then(|| RestoreStage::new(device, &conv_pipeline_layout));
+
         Self {
+            restore,
             conv_pipeline,
             combine_pipeline,
             final_pipeline,
@@ -435,28 +448,35 @@ impl Anime4kMRenderer {
         });
         let output_view = output_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        self.render_conv_pass(device, encoder, source_view, &feature_views[0], 0);
-        for pass_id in 1..7 {
-            self.render_conv_pass(
+        // The repaired picture replaces the source; its features are done by
+        // then, so the enlargement reuses their textures.
+        let restored_view = self.restore.as_ref().map(|restore| {
+            let restored = self.feature_texture(device, source_extent, "restored");
+            let restored_view = restored.create_view(&wgpu::TextureViewDescriptor::default());
+            let conv_pipeline = &restore.conv_pipeline;
+            self.render_conv_passes(device, encoder, conv_pipeline, source_view, &feature_views);
+            let mut entries = feature_bindings(&feature_views);
+            entries.push(texture_binding(7, source_view));
+            render_combine_pass(
                 device,
                 encoder,
-                &feature_views[pass_id - 1],
-                &feature_views[pass_id],
-                pass_id as u32,
+                &restore.combine_pipeline,
+                &restore.combine_bind_group_layout,
+                &entries,
+                &restored_view,
             );
-        }
-        self.render_combine_pass(
+            restored_view
+        });
+        let source_view = restored_view.as_ref().unwrap_or(source_view);
+
+        let conv_pipeline = &self.conv_pipeline;
+        self.render_conv_passes(device, encoder, conv_pipeline, source_view, &feature_views);
+        render_combine_pass(
             device,
             encoder,
-            [
-                &feature_views[0],
-                &feature_views[1],
-                &feature_views[2],
-                &feature_views[3],
-                &feature_views[4],
-                &feature_views[5],
-                &feature_views[6],
-            ],
+            &self.combine_pipeline,
+            &self.combine_bind_group_layout,
+            &feature_bindings(&feature_views),
             &combined_feature_view,
         );
         self.render_final_pass(
@@ -495,10 +515,27 @@ impl Anime4kMRenderer {
         })
     }
 
+    /// The seven feature passes, each reading the one before it.
+    fn render_conv_passes(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::RenderPipeline,
+        source_view: &wgpu::TextureView,
+        feature_views: &[wgpu::TextureView],
+    ) {
+        let mut input = source_view;
+        for (pass_id, output) in feature_views.iter().enumerate() {
+            self.render_conv_pass(device, encoder, pipeline, input, output, pass_id as u32);
+            input = output;
+        }
+    }
+
     fn render_conv_pass(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::RenderPipeline,
         input_view: &wgpu::TextureView,
         output_view: &wgpu::TextureView,
         pass_id: u32,
@@ -537,45 +574,7 @@ impl Anime4kMRenderer {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(&self.conv_pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.draw(0..3, 0..1);
-    }
-
-    fn render_combine_pass(
-        &self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        feature_views: [&wgpu::TextureView; 7],
-        output_view: &wgpu::TextureView,
-    ) {
-        let entries = [
-            texture_binding(0, feature_views[0]),
-            texture_binding(1, feature_views[1]),
-            texture_binding(2, feature_views[2]),
-            texture_binding(3, feature_views[3]),
-            texture_binding(4, feature_views[4]),
-            texture_binding(5, feature_views[5]),
-            texture_binding(6, feature_views[6]),
-        ];
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("suisuiview-realtime-anime4k-m-combine-bind-group"),
-            layout: &self.combine_bind_group_layout,
-            entries: &entries,
-        });
-
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("suisuiview-realtime-anime4k-m-combine-pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: output_view,
-                resolve_target: None,
-                ops: clear_store_ops(),
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-        pass.set_pipeline(&self.combine_pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -613,6 +612,91 @@ impl Anime4kMRenderer {
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
+}
+
+fn render_combine_pass(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    pipeline: &wgpu::RenderPipeline,
+    layout: &wgpu::BindGroupLayout,
+    entries: &[wgpu::BindGroupEntry<'_>],
+    output_view: &wgpu::TextureView,
+) {
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("suisuiview-realtime-anime4k-m-combine-bind-group"),
+        layout,
+        entries,
+    });
+
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("suisuiview-realtime-anime4k-m-combine-pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: output_view,
+            resolve_target: None,
+            ops: clear_store_ops(),
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &bind_group, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+impl RestoreStage {
+    fn new(device: &wgpu::Device, conv_pipeline_layout: &wgpu::PipelineLayout) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("suisuiview-realtime-anime4k-v40-restore-m-shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(RESTORE_M_SHADER)),
+        });
+        let combine_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("suisuiview-realtime-anime4k-restore-combine-bind-group-layout"),
+                entries: &std::array::from_fn::<_, 8, _>(|binding| texture_entry(binding as u32)),
+            });
+        let combine_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("suisuiview-realtime-anime4k-restore-combine-pipeline-layout"),
+                bind_group_layouts: &[&combine_bind_group_layout],
+                push_constant_ranges: &[],
+            });
+        let pipeline = |layout: &wgpu::PipelineLayout, entry_point: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("suisuiview-realtime-anime4k-restore-pipeline"),
+                layout: Some(layout),
+                vertex: vertex_state(&shader),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: FEATURE_FORMAT,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        Self {
+            conv_pipeline: pipeline(conv_pipeline_layout, "fs_conv_main"),
+            combine_pipeline: pipeline(&combine_pipeline_layout, "fs_combine_main"),
+            combine_bind_group_layout,
+        }
+    }
+}
+
+fn feature_bindings(views: &[wgpu::TextureView]) -> Vec<wgpu::BindGroupEntry<'_>> {
+    views
+        .iter()
+        .enumerate()
+        .map(|(binding, view)| texture_binding(binding as u32, view))
+        .collect()
 }
 
 fn vertex_state(shader: &wgpu::ShaderModule) -> wgpu::VertexState<'_> {

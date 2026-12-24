@@ -538,6 +538,7 @@ fn compact_wgpu_upscale_label(method: WgpuUpscaleMethod) -> String {
         WgpuUpscaleMethod::WgslNisStyle | WgpuUpscaleMethod::NvidiaNis => "NIS".to_owned(),
         WgpuUpscaleMethod::WgslAnime4kV32CnnX2S => "Anime4K S".to_owned(),
         WgpuUpscaleMethod::WgslAnime4kV32CnnX2M => "Anime4K M".to_owned(),
+        WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM => "Anime4K Restore".to_owned(),
         WgpuUpscaleMethod::Cunny4x12Soft => "CuNNy 4x12".to_owned(),
         _ => abbreviate(method.label(), 14),
     }

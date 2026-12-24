@@ -84,14 +84,15 @@ fn recommended(method: WgpuUpscaleMethod) -> bool {
             | WgpuUpscaleMethod::WgslFsr1EasuRcas
             | WgpuUpscaleMethod::Cunny4x12Soft
             | WgpuUpscaleMethod::WgslAnime4kV32CnnX2M
+            | WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM
     )
 }
 
 fn family_of(method: WgpuUpscaleMethod) -> &'static str {
     match method {
-        WgpuUpscaleMethod::WgslAnime4kV32CnnX2S | WgpuUpscaleMethod::WgslAnime4kV32CnnX2M => {
-            "Anime4K"
-        }
+        WgpuUpscaleMethod::WgslAnime4kV32CnnX2S
+        | WgpuUpscaleMethod::WgslAnime4kV32CnnX2M
+        | WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM => "Anime4K",
         WgpuUpscaleMethod::WgslAcnetF8B4Luma
         | WgpuUpscaleMethod::WgslAcnetF8B4BoxLuma
         | WgpuUpscaleMethod::WgslAcnetF8B4HdnLuma

@@ -118,14 +118,27 @@ fn background_rows_match_synchronous_manual_models() {
     let size = [97, 193];
     let (source, view) = source(&device, &queue, size);
     let mut realtime = super::super::RealtimeSrResources::new();
+    let mut images = Vec::new();
     for method in [
         WgpuUpscaleMethod::WgslAnime4kV32CnnX2S,
         WgpuUpscaleMethod::WgslAnime4kV32CnnX2M,
+        WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM,
         WgpuUpscaleMethod::CunnyVeryfastNvl,
         WgpuUpscaleMethod::WgslAcnetF8B4Luma,
     ] {
-        assert_rows_match_synchronous(&device, &queue, &mut realtime, method, &view, size);
+        images.push(assert_rows_match_synchronous(
+            &device,
+            &queue,
+            &mut realtime,
+            method,
+            &view,
+            size,
+        ));
     }
+    assert_ne!(
+        images[1], images[2],
+        "restoring first must change the result"
+    );
     drop(source);
 }
 
@@ -218,6 +231,74 @@ fn assert_rows_match_synchronous(
         method.token()
     );
     expected
+}
+
+/// A large enlargement runs a second 2x pass. It must enlarge the repaired
+/// picture with the plain model, not repair it again.
+#[test]
+#[ignore = "requires a local GPU; generated image, no app/profile"]
+fn the_second_2x_pass_does_not_restore_again() {
+    let (device, queue) = device();
+    let size = [32, 48];
+    let (texture, view) = source(&device, &queue, size);
+    let restore = WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM;
+    let mut realtime = super::super::RealtimeSrResources::new();
+    let mut render = |method, view: &wgpu::TextureView, size| {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let output = realtime
+            .render(method, 1, &device, &mut encoder, view, size)
+            .expect("synchronous method");
+        queue.submit(Some(encoder.finish()));
+        output
+    };
+    let first = render(restore, &view, size);
+    let plain = render(
+        WgpuUpscaleMethod::WgslAnime4kV32CnnX2M,
+        &first.view,
+        first.size,
+    );
+    let twice = render(restore, &first.view, first.size);
+    let plain = read(&device, &queue, &plain.view, plain.size);
+    let twice = read(&device, &queue, &twice.view, twice.size);
+    let difference = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(
+        difference(&plain, &twice) > Some(8),
+        "the two must be told apart"
+    );
+
+    let worker = BackgroundRefiner::new(device.clone(), queue.clone(), egui::Context::default());
+    let started = Instant::now();
+    let output = loop {
+        worker.update(RefineSnapshot {
+            generation: 1,
+            requests: vec![RefineRequest {
+                key: 1,
+                source_key: 100,
+                method: restore,
+                _source_texture: texture.clone(),
+                source_view: view.clone(),
+                source_size: size,
+                source_byte_size: size[0] * size[1] * 4,
+                stack_passes: 2,
+                source_ready: Arc::new(AtomicBool::new(true)),
+            }],
+            quiet_until: started,
+            budget_bytes: 64 * 1024 * 1024,
+        });
+        match worker.drain().pop() {
+            Some(RefineEvent::Ready { output, .. }) => break output,
+            Some(RefineEvent::Skipped { reason, .. }) => panic!("unexpected skip: {reason}"),
+            None => {}
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "never finished"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(output.size, [128, 192]);
+    let actual = read(&device, &queue, &output.view, output.size);
+    assert!(difference(&plain, &actual) <= Some(1));
 }
 
 fn device() -> (wgpu::Device, wgpu::Queue) {

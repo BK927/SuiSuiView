@@ -120,7 +120,7 @@ pub(super) fn run_worker(
                             .checked_mul(2)
                             .ok_or("size_overflow")?,
                     ];
-                    let peak = programs::graph_bytes(request.method, next)
+                    let peak = programs::graph_bytes(request.method.second_2x_pass(), next)
                         .and_then(|bytes| {
                             bytes.checked_add(next[0].checked_mul(next[1])?.checked_mul(4)?)
                         })
@@ -131,7 +131,7 @@ pub(super) fn run_worker(
                 }
                 make_graph(
                     &device,
-                    &request,
+                    request.method,
                     &request.source_view,
                     request.source_size,
                     allowance,
@@ -230,7 +230,7 @@ pub(super) fn run_worker(
             match allowance.ok_or("memory_budget").and_then(|allowance| {
                 make_graph(
                     &device,
-                    &request,
+                    request.method.second_2x_pass(),
                     &output.view,
                     output.size,
                     allowance,

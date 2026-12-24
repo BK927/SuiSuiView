@@ -1640,9 +1640,11 @@ License: MIT
 Copyright: Copyright (c) 2019-2021 bloc97
 Source: https://github.com/bloc97/Anime4K
   Note: The real-time display path includes WGSL ports derived from
-  `glsl/Upscale/Anime4K_Upscale_CNN_x2_S.glsl` and
-  `glsl/Upscale/Anime4K_Upscale_CNN_x2_M.glsl`. The benchmark harness uses
-  the same checked-in WGSL ports for quality and performance comparison.
+  `glsl/Upscale/Anime4K_Upscale_CNN_x2_S.glsl`,
+  `glsl/Upscale/Anime4K_Upscale_CNN_x2_M.glsl` and
+  `glsl/Restore/Anime4K_Restore_CNN_M.glsl`. The benchmark harness uses
+  the same checked-in WGSL ports of the two upscalers for quality and
+  performance comparison.
 
 ArtCNN
 License: MIT

@@ -28,6 +28,8 @@ pub enum WgpuUpscaleMethod {
     NvidiaNis,
     WgslAnime4kV32CnnX2S,
     WgslAnime4kV32CnnX2M,
+    /// Repairs lines and compression damage first, then enlarges with the M model.
+    WgslAnime4kRestoreUpscaleM,
     WgslArtcnnC4F16,
     WgslArtcnnC4F16Dn,
     WgslArtcnnC4F16Ds,
@@ -227,6 +229,16 @@ impl WgpuUpscaleMethod {
                 "Anime4K",
                 "Anime4K v3.2 CNN x2 M",
                 "Anime4K v3.2",
+                "MIT",
+                "2x",
+                "multi-pass",
+                "wgpu compute",
+                true,
+            ),
+            Self::WgslAnime4kRestoreUpscaleM => upscaler_candidate!(
+                "Anime4K",
+                "Anime4K Restore + Upscale M",
+                "Anime4K v4.0 Restore, v3.2 Upscale",
                 "MIT",
                 "2x",
                 "multi-pass",
@@ -562,6 +574,7 @@ impl WgpuUpscaleMethod {
             Self::NvidiaNis => "nvidia_nis",
             Self::WgslAnime4kV32CnnX2S => "anime4k_v32_cnn_x2_s",
             Self::WgslAnime4kV32CnnX2M => "anime4k_v32_cnn_x2_m",
+            Self::WgslAnime4kRestoreUpscaleM => "anime4k_restore_upscale_m",
             Self::WgslArtcnnC4F16 => "artcnn_c4f16",
             Self::WgslArtcnnC4F16Dn => "artcnn_c4f16_dn",
             Self::WgslArtcnnC4F16Ds => "artcnn_c4f16_ds",
@@ -663,6 +676,7 @@ impl WgpuUpscaleMethod {
             Self::NvidiaNis
             | Self::WgslAnime4kV32CnnX2S
             | Self::WgslAnime4kV32CnnX2M
+            | Self::WgslAnime4kRestoreUpscaleM
             | Self::WgslArtcnnC4F16
             | Self::WgslArtcnnC4F16Dn
             | Self::WgslArtcnnC4F16Ds

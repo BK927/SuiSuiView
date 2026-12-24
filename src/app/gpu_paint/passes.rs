@@ -447,6 +447,13 @@ impl GpuPaintResources {
                 stack_passes,
                 deband,
             );
+            // The key keeps the chosen method: its first pass, the input here,
+            // differs from the plain model's.
+            let stage_upscaler = if stage_index == 0 {
+                upscaler
+            } else {
+                upscaler.second_2x_pass()
+            };
             if self.should_defer_realtime_sr_first_frame(stage_key, upscaler) {
                 self.realtime_sr.warm_up_async(upscaler, device);
                 ctx.request_repaint_after(Duration::from_millis(16));
@@ -483,7 +490,7 @@ impl GpuPaintResources {
                     stage_key,
                     &input._view,
                     current_size,
-                    upscaler,
+                    stage_upscaler,
                 )
             };
             if self.realtime_sr.has_pending_async_work(upscaler) {

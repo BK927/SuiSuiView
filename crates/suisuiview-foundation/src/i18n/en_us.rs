@@ -418,7 +418,7 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("settings.rendering.upscaler_catalog.experimental", "Experimental"),
     ("settings.rendering.upscaler_catalog.intro", "Start with the common choices, or browse All to compare every family."),
     ("settings.rendering.upscaler_catalog.basic", "Basic"),
-    ("settings.rendering.upscaler_catalog.anime4k.help", "2× line-art enhancement. S is the smaller model; M is larger."),
+    ("settings.rendering.upscaler_catalog.anime4k.help", "2× line-art enhancement. S is the smaller model; M is larger. Restore repairs lines first: use it for anime art damaged by compression."),
     ("settings.rendering.upscaler_catalog.acnet.help", "Luma-focused 2× enhancement. Box and HDN variants differ in texture and artifact treatment."),
     ("settings.rendering.upscaler_catalog.cunny.help", "2× line-art enhancement. Model sizes and variants trade processing cost against edges and texture."),
     ("settings.rendering.upscaler_catalog.other.help", "Enlarges pages with the selected method."),

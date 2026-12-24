@@ -317,12 +317,22 @@ impl WgpuUpscaleMethod {
             self,
             Self::WgslAnime4kV32CnnX2S
                 | Self::WgslAnime4kV32CnnX2M
+                | Self::WgslAnime4kRestoreUpscaleM
                 | Self::WgslAcnetF8B4Luma
                 | Self::WgslAcnetF8B4BoxLuma
                 | Self::WgslAcnetF8B4HdnLuma
                 | Self::WgslAcnetF8B4BoxHdnLuma
         ) || self.is_artcnn()
             || self.is_cunny()
+    }
+
+    /// The model for the second 2x pass of a large enlargement. The picture is
+    /// repaired once, from the original; doing it again would only blur it.
+    pub fn second_2x_pass(self) -> Self {
+        match self {
+            Self::WgslAnime4kRestoreUpscaleM => Self::WgslAnime4kV32CnnX2M,
+            method => method,
+        }
     }
 
     pub fn fixed_2x_stack_passes(self, output_size: [usize; 2], target_size: [u32; 2]) -> usize {
