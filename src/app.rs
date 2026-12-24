@@ -770,7 +770,9 @@ impl SuiSuiViewApp {
         let dropped_files = ctx.input(|input| input.raw.dropped_files.clone());
         for dropped in dropped_files {
             if let Some(path) = dropped.path {
-                self.open_path(path);
+                if !self.add_dropped_connection(ctx, &path) {
+                    self.open_path(path);
+                }
                 break;
             }
         }

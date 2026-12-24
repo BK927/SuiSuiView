@@ -326,20 +326,20 @@ impl SuiSuiViewApp {
 
     /// Connected upscalers, once the user chose their program in settings.
     fn show_tool_row(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, i18n: I18n) {
-        for connection in external_tool::connection::built_in() {
-            if external_tool::tool_program(&self.settings, &connection.id).is_none() {
-                continue;
-            }
+        let tools: Vec<(String, String)> = self
+            .settings
+            .tool_connections
+            .values()
+            .filter(|tool| external_tool::tool_program(&self.settings, &tool.id).is_some())
+            .map(|tool| (tool.id.clone(), tool.name.clone()))
+            .collect();
+        for (id, name) in tools {
             ui.separator();
-            let mut on = self.settings.upscale_tool == connection.id;
-            let label = i18n.with_vars("topbar.scale.tool", &[("tool", connection.name.clone())]);
+            let mut on = self.settings.upscale_tool == id;
+            let label = i18n.with_vars("topbar.scale.tool", &[("tool", name)]);
             if ui.checkbox(&mut on, label).changed() {
                 let mut settings = self.settings.clone();
-                settings.upscale_tool = if on {
-                    connection.id.clone()
-                } else {
-                    String::new()
-                };
+                settings.upscale_tool = if on { id } else { String::new() };
                 self.apply_settings(ctx, settings);
             }
             if on {

@@ -4,8 +4,8 @@
 //! The pages exist as files only while the program runs. The folder is removed
 //! when the run ends, and folders a crash left behind go with a later run.
 
-use super::connection::Connection;
 use crate::core::plugin::transport::{launch_contained, ProcessLimits};
+use crate::core::state::ToolConnection;
 use crate::core::worker::PagePixels;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder};
@@ -50,7 +50,7 @@ pub(in crate::app) enum ToolError {
 }
 
 pub(in crate::app) struct ToolRun<'a> {
-    pub(in crate::app) connection: &'a Connection,
+    pub(in crate::app) connection: &'a ToolConnection,
     pub(in crate::app) program: &'a Path,
     /// Folder the run's own folder is made in.
     pub(in crate::app) work_root: &'a Path,

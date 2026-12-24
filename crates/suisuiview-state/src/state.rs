@@ -28,6 +28,7 @@ mod settings_tests;
 mod storage;
 mod store;
 mod tolerant;
+mod tool_connection;
 pub use bookmarks::{
     BookRecord, BookRecordAdoption, BookRecordInput, PageBookmark, PageBookmarkChange,
     PageBookmarkEntry, PageBookmarkPathRebase, ReadingPosition,
@@ -46,6 +47,9 @@ pub use scalers::{
     CPU_DOWNSCALE_FILTER, WGPU_DOWNSCALE_METHOD,
 };
 pub use suisuiview_foundation::deband::DebandStrength;
+pub use tool_connection::{
+    ToolConnection, ToolConnectionChange, ToolConnectionError, ToolKind, MAX_CONNECTION_FILE_BYTES,
+};
 pub use suisuiview_foundation::i18n::Language;
 pub const DEFAULT_TOP_BAR_CPU_SCALE_FILTERS: [CpuScaleFilter; 5] = [
     CpuScaleFilter::Nearest,
@@ -492,6 +496,9 @@ pub struct AppSettings {
     /// the file's Windows default app.
     #[serde(default)]
     pub external_editor_path: String,
+    /// Image tools the user added with a connection file, by connection id.
+    #[serde(default)]
+    pub tool_connections: BTreeMap<String, ToolConnection>,
     /// Programs chosen for connected image tools, by connection id.
     #[serde(default)]
     pub tool_programs: BTreeMap<String, String>,
@@ -655,6 +662,7 @@ impl Default for AppSettings {
             default_app_hint_shown: false,
             slideshow_interval_secs: default_slideshow_interval_secs(),
             external_editor_path: String::new(),
+            tool_connections: BTreeMap::new(),
             tool_programs: BTreeMap::new(),
             upscale_tool: String::new(),
         }

@@ -386,7 +386,7 @@ position and page bookmarks are saved in one database file, `suisuiview.db`.
   and camera RAW are listed, and selected by default, only when the Windows
   codec for them is installed; the MSI does not register them by default and
   the Store edition does not declare them.
-- Plugins: connects image tools you installed (see Image tools below) and lists
+- Plugins: adds image tools you installed (see Image tools below) and lists
   the plugins installed in the profile's `plugins` folder, what
   each one opens and the permissions it declares, and turns them on or off.
   Installed plugins stay off until you enable them. A plugin's own settings
@@ -442,19 +442,29 @@ SuiSuiView can hand pages that are shown larger than their source to an upscaler
 you installed yourself. The page appears at once, and the tool's picture takes
 its place when it is ready; the next two page turns are prepared in advance.
 
-[MangaJaNaiCLI](https://github.com/the-database/MangaJaNaiCLI) is the first
-supported tool. Set it up from its homepage, then choose `mangajanai.exe` in
-Settings > Plugins, use Try it, and turn it on there or in the scale menu.
+A tool is added with a connection file: a few lines that say which program to
+run and how. Drop the file on the window or use Settings > Plugins > Add
+connection file, choose the program you installed, press Try it, and turn it on
+there or in the scale menu.
+
+| Connection | What it does |
+| --- | --- |
+| [MangaJaNai](https://github.com/BK927/suisuiview-mangajanai) | Restores the screentones and lines of manga. Its models are for non-commercial use only. |
+
+That repository is also the example for connecting another tool: any program that
+reads a folder of images and writes images of the same name to another folder
+works, without changes to it.
 
 - It needs GPU acceleration (WGPU) and works in fit-page, fit-width and
   fit-height views. Manual zoom and original size show the page's own pixels.
 - Pages are written to a temporary folder in the app's cache only while the tool
   runs and are deleted right after. Results stay in memory and are gone when the
   book closes. Your files are never changed.
-- A tool runs with your user permissions, and Settings shows the exact command.
-  SuiSuiView does not download, update or bundle tools or models. Tools and
-  models have their own licenses; the MangaJaNai models are for non-commercial
-  use only.
+- A tool runs with your user permissions, so add only connection files you trust.
+  A new one starts turned off, never names a folder or program path of its own,
+  and Settings shows the exact command before you turn it on.
+- SuiSuiView does not include, download or update connection files, tools or
+  models. Tools and models have their own licenses.
 
 ## Plugins
 

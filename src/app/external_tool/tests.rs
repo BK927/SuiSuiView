@@ -1,11 +1,9 @@
 //! The tool is played by `cmd.exe`, which copies a prepared picture into the
 //! output folder, so runs go through a real process and real files.
-use super::connection::{built_in, Connection};
 use super::runner::{remove_stale_runs, ToolRun};
 use super::*;
 use crate::app::runtime::{AppRuntime, StartupReveal};
 use crate::app::viewer::PageVisual;
-use crate::core::i18n::{I18n, ResolvedLanguage};
 use crate::core::source::{BookSource, SourceError};
 use crate::core::state::{StateStore, WgpuUpscaleMethod};
 use crate::core::worker::DecodeBackend;
@@ -31,11 +29,22 @@ impl Drop for TestDir {
     }
 }
 
-fn connection_with(run: &[&str]) -> Result<Connection, String> {
-    let mut document: serde_json::Value =
-        serde_json::from_str(include_str!("mangajanai.json")).unwrap();
+/// The connection of github.com/BK927/suisuiview-mangajanai, without its text.
+const CONNECTION: &str = r#"{
+  "connection": 1,
+  "id": "mangajanai",
+  "name": "MangaJaNai",
+  "kind": "upscale",
+  "homepage": "https://github.com/the-database/MangaJaNaiCLI",
+  "program": "mangajanai.exe",
+  "run": ["{in}", "-o", "{out}", "--no-config", "--preset", "manga", "--format", "png"],
+  "network": false
+}"#;
+
+fn connection_with(run: &[&str]) -> ToolConnection {
+    let mut document: serde_json::Value = serde_json::from_str(CONNECTION).unwrap();
     document["run"] = serde_json::json!(run);
-    Connection::parse(&document.to_string())
+    ToolConnection::parse(document.to_string().as_bytes()).unwrap()
 }
 
 fn gray(size: [usize; 2], value: u8) -> ToolImage {
@@ -43,30 +52,6 @@ fn gray(size: [usize; 2], value: u8) -> ToolImage {
         pixels: PagePixels::Luma(Arc::new(vec![value; size[0] * size[1]])),
         size,
     }
-}
-
-#[test]
-fn built_in_connections_are_valid_and_explained_in_both_languages() {
-    assert_eq!(built_in().len(), 1, "a shipped connection file is broken");
-    for connection in built_in() {
-        for language in [ResolvedLanguage::KoKr, ResolvedLanguage::EnUs] {
-            let key = format!("settings.tools.{}.about", connection.id);
-            assert_ne!(I18n::resolved(language).text(&key), key);
-        }
-    }
-}
-
-#[test]
-fn arguments_keep_folder_names_in_one_piece() {
-    let connection = connection_with(&["--from={in}", "-o", "{out}", "--x"]).unwrap();
-    let arguments = connection.arguments(Path::new("C:/a b/in"), Path::new("C:/a b/out"));
-    assert_eq!(arguments, ["--from=C:/a b/in", "-o", "C:/a b/out", "--x"]);
-}
-
-#[test]
-fn a_connection_without_both_folders_is_refused() {
-    assert!(connection_with(&["{in}"]).is_err());
-    assert!(connection_with(&["{out}"]).is_err());
 }
 
 #[cfg(windows)]
@@ -84,7 +69,7 @@ mod runs {
         timeout: Duration,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<Result<ToolImage, String>>, ToolError> {
-        let connection = connection_with(arguments).unwrap();
+        let connection = connection_with(arguments);
         ToolRun {
             connection: &connection,
             program: &cmd(),
@@ -196,7 +181,7 @@ mod runs {
     #[test]
     fn a_missing_program_is_a_start_error() {
         let dir = TestDir::new("missing");
-        let connection = connection_with(&["{in}", "{out}"]).unwrap();
+        let connection = connection_with(&["{in}", "{out}"]);
         let result = ToolRun {
             connection: &connection,
             program: &dir.0.join("gone.exe"),
@@ -259,6 +244,8 @@ fn app_with_enlarged_pages(dir: &TestDir, ctx: &egui::Context) -> SuiSuiViewApp 
     app.gpu_effects_available = true;
     app.gpu_target_format = Some(wgpu::TextureFormat::Bgra8Unorm);
     app.settings.renderer_mode = RendererMode::Wgpu;
+    let connection = ToolConnection::parse(CONNECTION.as_bytes()).unwrap();
+    app.settings.add_tool_connection(connection);
     app.settings.upscale_tool = "mangajanai".to_owned();
     app.settings
         .tool_programs
@@ -400,6 +387,26 @@ fn the_picture_replaces_the_pixels_but_not_the_layout() {
     assert_eq!(painted(&mut app, &ctx).0, [80, 120]);
 }
 
+/// The same program with other arguments makes other pictures.
+#[test]
+fn a_replaced_connection_starts_over() {
+    let dir = TestDir::new("replaced");
+    let ctx = egui::Context::default();
+    let mut app = app_with_enlarged_pages(&dir, &ctx);
+    app.settings.wgpu_upscale_method = WgpuUpscaleMethod::WgslBilinear;
+    app.drive_external_tool(&ctx);
+    let book = app.gpu_paint_book_key();
+    finish_run(&mut app, &ctx, book);
+    assert_eq!(painted(&mut app, &ctx).0, [80, 120]);
+
+    app.settings
+        .add_tool_connection(connection_with(&["{in}", "{out}", "--other"]));
+    assert!(app.settings.upscale_tool.is_empty());
+    app.settings.upscale_tool = "mangajanai".to_owned();
+    app.drive_external_tool(&ctx);
+    assert_eq!(painted(&mut app, &ctx).0, PAGE);
+}
+
 #[test]
 fn a_late_picture_of_another_book_is_dropped() {
     let dir = TestDir::new("late");
@@ -417,8 +424,11 @@ fn a_program_that_cannot_start_rests_until_it_is_turned_on_again() {
     let ctx = egui::Context::default();
     let mut app = app_with_enlarged_pages(&dir, &ctx);
     app.rest_tool(ToolError::Start("gone".to_owned()));
-    app.external_tool.tool = chosen_upscaler(&app.settings)
-        .map(|(connection, program)| (connection.id.clone(), program));
+    app.external_tool.tool =
+        chosen_upscaler(&app.settings).map(|(connection, program)| ToolChoice {
+            connection: connection.clone(),
+            program,
+        });
     app.drive_external_tool(&ctx);
     std::thread::sleep(QUIET);
     app.drive_external_tool(&ctx);
@@ -437,14 +447,88 @@ fn a_program_that_cannot_start_rests_until_it_is_turned_on_again() {
 
 /// One frame of the whole app, without a window.
 fn frame(app: &mut SuiSuiViewApp, ctx: &egui::Context) {
+    frame_with_drop(app, ctx, None);
+}
+
+/// Returns every text the frame drew.
+fn frame_with_drop(
+    app: &mut SuiSuiViewApp,
+    ctx: &egui::Context,
+    dropped: Option<PathBuf>,
+) -> String {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(800.0, 600.0),
+            egui::vec2(1000.0, 800.0),
         )),
+        dropped_files: dropped
+            .map(|path| egui::DroppedFile {
+                path: Some(path),
+                ..Default::default()
+            })
+            .into_iter()
+            .collect(),
         ..Default::default()
     };
-    let _ = ctx.run(input, |ctx| app.update_frame(ctx));
+    fn collect(shape: &egui::Shape, texts: &mut String) {
+        match shape {
+            egui::Shape::Text(text) => {
+                texts.push_str(text.galley.text());
+                texts.push('\n');
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, texts)),
+            _ => {}
+        }
+    }
+    let output = ctx.run(input, |ctx| app.update_frame(ctx));
+    let mut texts = String::new();
+    for clipped in &output.shapes {
+        collect(&clipped.shape, &mut texts);
+    }
+    texts
+}
+
+/// Dropping the file from a repository is all it takes to add a tool, and
+/// nothing runs until the user has chosen its program and turned it on.
+#[test]
+fn a_dropped_connection_file_is_added_turned_off_and_shown() {
+    let dir = TestDir::new("drop");
+    let ctx = egui::Context::default();
+    let mut app = app_with_enlarged_pages(&dir, &ctx);
+    app.settings = Default::default();
+    app.settings.language = crate::core::state::Language::EnUs;
+    app.settings.renderer_mode = RendererMode::Wgpu;
+    let settings = app.settings.clone();
+    app.settings = app.store.update_settings(settings).unwrap();
+    let file = dir.0.join("mangajanai.JSON");
+
+    // Any other JSON file is a file to open, as before.
+    std::fs::write(&file, r#"{"name": "something else"}"#).unwrap();
+    assert!(!app.add_dropped_connection(&ctx, &file));
+    assert!(!app.settings_open);
+
+    // A broken connection says what is wrong with it.
+    std::fs::write(&file, CONNECTION.replace("{out}", "out")).unwrap();
+    frame_with_drop(&mut app, &ctx, Some(file.clone()));
+    assert!(app.settings.tool_connections.is_empty());
+    let texts = (0..3).fold(String::new(), |_, _| frame_with_drop(&mut app, &ctx, None));
+    assert!(texts.contains("run must contain {out}"), "{texts}");
+
+    std::fs::write(&file, CONNECTION).unwrap();
+    frame_with_drop(&mut app, &ctx, Some(file));
+    assert!(app.settings_open);
+    assert_eq!(app.settings.tool_connections.len(), 1);
+    assert_eq!(app.store.settings().tool_connections.len(), 1);
+    assert!(app.settings.upscale_tool.is_empty());
+    assert!(chosen_upscaler(&app.settings).is_none());
+    let texts = (0..3).fold(String::new(), |_, _| frame_with_drop(&mut app, &ctx, None));
+    for shown in [
+        "Added the connection for MangaJaNai",
+        "mangajanai.exe {in} -o {out} --no-config --preset manga --format png",
+        "No program chosen yet",
+    ] {
+        assert!(texts.contains(shown), "{shown} is missing in {texts}");
+    }
 }
 
 #[test]

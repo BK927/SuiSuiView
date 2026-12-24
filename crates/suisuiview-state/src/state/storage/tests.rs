@@ -833,6 +833,7 @@ fn an_app_state_document_without_newer_settings_loads_their_defaults() {
             "default_app_hint_shown",
             "slideshow_interval_secs",
             "external_editor_path",
+            "tool_connections",
             "tool_programs",
             "upscale_tool",
         ] {
@@ -851,6 +852,7 @@ fn an_app_state_document_without_newer_settings_loads_their_defaults() {
     assert!(!settings.default_app_hint_shown);
     assert_eq!(settings.slideshow_interval_secs, 5);
     assert!(settings.external_editor_path.is_empty());
+    assert!(settings.tool_connections.is_empty());
     assert!(settings.tool_programs.is_empty());
     assert!(settings.upscale_tool.is_empty());
     drop(store);

@@ -4,7 +4,7 @@
 //! the `protocol` major version guards incompatible changes.
 
 use super::{protocol_major, PROTOCOL_MAJOR};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -181,7 +181,7 @@ pub enum FilesystemAccess {
 }
 
 /// A plain string, or a map from locale tags to strings.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum LocalizedText {
     Plain(String),

@@ -7,7 +7,7 @@
 //! have held still for a moment, and one that no longer helps is ended.
 //! Pictures live in memory with the book's session; nothing is kept on disk.
 
-pub(in crate::app) mod connection;
+pub(in crate::app) mod connection_file;
 mod runner;
 #[cfg(test)]
 mod tests;
@@ -17,9 +17,8 @@ use super::gpu_paint::fit_mode_allows_display_upscale;
 use super::{PageCacheKey, SuiSuiViewApp, ViewMode};
 use crate::core::i18n::I18n;
 use crate::core::source::PageId;
-use crate::core::state::{AppSettings, FitMode, RendererMode};
+use crate::core::state::{AppSettings, FitMode, RendererMode, ToolConnection, ToolKind};
 use crate::core::worker::{DecodeOptions, PagePixels, PreparedPage};
-use connection::{Connection, ToolKind};
 use lru::LruCache;
 use runner::ToolRun;
 pub(in crate::app) use runner::{ToolError, ToolImage};
@@ -86,8 +85,12 @@ impl Default for ToolPages {
     }
 }
 
-/// Which program is used, as set by the user: connection id and path.
-type ToolChoice = (String, PathBuf);
+/// What is run, as set by the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ToolChoice {
+    connection: ToolConnection,
+    program: PathBuf,
+}
 
 struct FinishedRun {
     tool: ToolChoice,
@@ -121,9 +124,11 @@ pub(in crate::app) enum ToolStatus {
 /// The upscaler the settings turn on, if its program was chosen.
 pub(in crate::app) fn chosen_upscaler(
     settings: &AppSettings,
-) -> Option<(&'static Connection, PathBuf)> {
-    let connection =
-        connection::find(&settings.upscale_tool).filter(|tool| tool.kind == ToolKind::Upscale)?;
+) -> Option<(&ToolConnection, PathBuf)> {
+    let connection = settings
+        .tool_connections
+        .get(&settings.upscale_tool)
+        .filter(|tool| tool.kind == ToolKind::Upscale)?;
     Some((connection, tool_program(settings, &connection.id)?))
 }
 
@@ -134,7 +139,7 @@ pub(in crate::app) fn tool_program(settings: &AppSettings, id: &str) -> Option<P
 
 impl SuiSuiViewApp {
     /// The tool only works where its picture can be painted: the WGPU path.
-    fn active_upscale_tool(&self) -> Option<(&'static Connection, PathBuf)> {
+    fn active_upscale_tool(&self) -> Option<(&ToolConnection, PathBuf)> {
         (matches!(self.settings.renderer_mode, RendererMode::Wgpu) && self.can_paint_wgsl_effects())
             .then(|| chosen_upscaler(&self.settings))
             .flatten()
@@ -168,7 +173,13 @@ impl SuiSuiViewApp {
     /// Once per frame, after the viewer was painted: which pages are shown
     /// enlarged is known only then.
     pub(in crate::app) fn drive_external_tool(&mut self, ctx: &egui::Context) {
-        let Some((connection, program)) = self.active_upscale_tool() else {
+        let tool = self
+            .active_upscale_tool()
+            .map(|(connection, program)| ToolChoice {
+                connection: connection.clone(),
+                program,
+            });
+        let Some(tool) = tool else {
             if self.external_tool.tool.is_some() {
                 // Pictures stay with the book, so turning the tool off and on
                 // compares at once.
@@ -177,7 +188,6 @@ impl SuiSuiViewApp {
             }
             return;
         };
-        let tool = (connection.id.clone(), program);
         if self.external_tool.tool.as_ref() != Some(&tool) {
             self.external_tool = ExternalTool {
                 tool: Some(tool.clone()),
@@ -228,7 +238,7 @@ impl SuiSuiViewApp {
         if pages.is_empty() || !self.view_has_settled(ctx, on_screen) {
             return;
         }
-        self.start_tool_run(ctx, connection, tool, pages);
+        self.start_tool_run(ctx, tool, pages);
     }
 
     fn view_has_settled(&mut self, ctx: &egui::Context, on_screen: Vec<usize>) -> bool {
@@ -324,7 +334,6 @@ impl SuiSuiViewApp {
     fn start_tool_run(
         &mut self,
         ctx: &egui::Context,
-        connection: &'static Connection,
         tool: ToolChoice,
         pages: Vec<(ToolPageKey, Arc<PreparedPage>)>,
     ) {
@@ -342,8 +351,8 @@ impl SuiSuiViewApp {
                     .collect();
                 let result = work_root().map_err(ToolError::Files).and_then(|root| {
                     ToolRun {
-                        connection,
-                        program: &tool.1,
+                        connection: &tool.connection,
+                        program: &tool.program,
                         work_root: &root,
                         timeout: RUN_TIMEOUT,
                     }
@@ -518,42 +527,51 @@ pub(in crate::app) enum TrialState {
     Failed(ToolError),
 }
 
-static TRIAL: Mutex<Option<(PathBuf, TrialState)>> = Mutex::new(None);
+static TRIAL: Mutex<Option<(ToolChoice, TrialState)>> = Mutex::new(None);
 
-/// The last trial of `program`.
-pub(in crate::app) fn trial_state(program: &Path) -> Option<TrialState> {
+/// The last trial of exactly this command.
+pub(in crate::app) fn trial_state(
+    connection: &ToolConnection,
+    program: &Path,
+) -> Option<TrialState> {
     TRIAL
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
-        .filter(|(tried, _)| tried == program)
+        .filter(|(tried, _)| tried.connection == *connection && tried.program == program)
         .map(|(_, state)| state.clone())
 }
 
 pub(in crate::app) fn start_trial(
     ctx: &egui::Context,
-    connection: &'static Connection,
+    connection: ToolConnection,
     program: PathBuf,
 ) {
-    let set = |program: PathBuf, state| {
-        *TRIAL.lock().unwrap_or_else(PoisonError::into_inner) = Some((program, state));
+    let set = |tool: ToolChoice, state| {
+        *TRIAL.lock().unwrap_or_else(PoisonError::into_inner) = Some((tool, state));
     };
-    set(program.clone(), TrialState::Running);
-    let (ctx, tried) = (ctx.clone(), program.clone());
+    let tool = ToolChoice {
+        connection,
+        program,
+    };
+    set(tool.clone(), TrialState::Running);
+    let (ctx, tried) = (ctx.clone(), tool.clone());
     let started = std::thread::Builder::new()
         .name("suisuiview-tool-trial".to_owned())
         .spawn(move || {
-            let state = trial(connection, &program);
-            set(program, state);
+            let state = trial(&tool.connection, &tool.program);
+            set(tool, state);
             ctx.request_repaint();
         });
     if let Err(error) = started {
-        let state = TrialState::Failed(ToolError::Start(error.to_string()));
-        *TRIAL.lock().unwrap_or_else(PoisonError::into_inner) = Some((tried, state));
+        set(
+            tried,
+            TrialState::Failed(ToolError::Start(error.to_string())),
+        );
     }
 }
 
-fn trial(connection: &Connection, program: &Path) -> TrialState {
+fn trial(connection: &ToolConnection, program: &Path) -> TrialState {
     let started = Instant::now();
     let page = trial_page();
     let result = work_root().map_err(ToolError::Files).and_then(|root| {
