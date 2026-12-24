@@ -643,6 +643,7 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("topbar.scale.current_display", "Current display"),
     ("topbar.scale.downscale", "Downscale"),
     ("topbar.scale.status_upscale", "GPU upscale active · {method}"),
+    ("topbar.scale.status_cpu_upscale", "CPU enlargement active · {method}"),
     ("topbar.scale.status_downscale", "GPU quality downscale active · {method}"),
     ("topbar.scale.status_wgpu_off", "GPU scaling off (Low-memory OpenGL)"),
     ("topbar.scale.status_inspection", "Original / Manual zoom · direct display"),

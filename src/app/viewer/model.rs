@@ -301,6 +301,10 @@ pub(in crate::app) enum WgpuScaleState {
         method: WgpuUpscaleMethod,
     },
     Downscale(WgpuDownscaleMethod),
+    /// The CPU enlarged the page past the size it is shown at (fit page prepares
+    /// to the longer side of the window) and the GPU brings it back. On balance
+    /// the page is enlarged, so this must not read as a reduction.
+    FitsCpuEnlargement(WgpuDownscaleMethod),
 }
 
 impl WgpuScaleState {
@@ -315,6 +319,9 @@ impl WgpuScaleState {
                 method.label()
             ),
             Self::Downscale(method) => format!("WGPU downscale ({})", method.label()),
+            Self::FitsCpuEnlargement(method) => {
+                format!("WGPU fit of the CPU-enlarged page ({})", method.label())
+            }
         }
     }
 
@@ -348,6 +355,7 @@ pub(in crate::app) struct PageRenderInfo {
     pub(in crate::app) target_long_edge: u32,
     pub(in crate::app) decode_backend: DecodeBackend,
     pub(in crate::app) prepare_scale: PrepareScaleState,
+    pub(in crate::app) original_long_edge: usize,
 }
 
 impl PageRenderInfo {
@@ -361,6 +369,7 @@ impl PageRenderInfo {
             target_long_edge: key.target_long_edge,
             decode_backend: page.decode_backend,
             prepare_scale: PrepareScaleState::from_page(key, page),
+            original_long_edge: page.original_width.max(page.original_height),
         }
     }
 }
@@ -433,6 +442,14 @@ impl CurrentViewState {
                 )
             {
                 wgpu_scale = WgpuScaleState::SrExceedsTextureLimit { method };
+            }
+        }
+        if let WgpuScaleState::Downscale(method) = wgpu_scale {
+            let shown_long_edge = target_size[0].max(target_size[1]) as usize;
+            if matches!(render.prepare_scale, PrepareScaleState::CpuUpscale(_))
+                && shown_long_edge > render.original_long_edge
+            {
+                wgpu_scale = WgpuScaleState::FitsCpuEnlargement(method);
             }
         }
         Self {
@@ -605,6 +622,7 @@ mod tests {
                     target_long_edge: 9000,
                     decode_backend: DecodeBackend::ImageCrate,
                     prepare_scale: PrepareScaleState::Native,
+                    original_long_edge: 9000,
                 },
                 [800, 9000],
                 ViewEffects::default(),
@@ -632,6 +650,46 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_page_the_cpu_enlarged_too_far_is_not_reported_as_reduced() {
+        use super::{CurrentViewState, PageRenderInfo, PrepareScaleState, WgpuScaleState};
+        use crate::core::deband::ResolvedDeband;
+        use crate::core::effects::ViewEffects;
+        use crate::core::state::{CpuScaleFilter, WgpuDownscaleMethod, WgpuUpscaleMethod};
+        use crate::core::worker::{DecodeBackend, PreparedTargetIntent};
+
+        // Fit page in a 2560x1380 window: the CPU prepares a 707x1000 page to
+        // 2560 high, and the GPU draws it at 1380.
+        let shown_at = |target_size| {
+            CurrentViewState::from_gpu(
+                PageRenderInfo {
+                    page_index: 0,
+                    target_long_edge: 2560,
+                    decode_backend: DecodeBackend::ImageCrate,
+                    prepare_scale: PrepareScaleState::CpuUpscale(CpuScaleFilter::CatmullRom),
+                    original_long_edge: 1000,
+                },
+                [1810, 2560],
+                ViewEffects::default(),
+                target_size,
+                WgpuUpscaleMethod::None,
+                WgpuDownscaleMethod::PyramidLanczos3,
+                1.1,
+                true,
+                ResolvedDeband::Off,
+                PreparedTargetIntent::NormalNavigation,
+                16384,
+            )
+            .wgpu_scale
+        };
+        assert!(matches!(
+            shown_at([976, 1380]),
+            WgpuScaleState::FitsCpuEnlargement(_)
+        ));
+        // Smaller than the original on screen: that is a reduction.
+        assert!(matches!(shown_at([636, 900]), WgpuScaleState::Downscale(_)));
     }
 
     #[test]

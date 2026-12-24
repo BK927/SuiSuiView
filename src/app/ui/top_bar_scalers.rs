@@ -99,6 +99,20 @@ pub(in crate::app::ui) fn resolve_upscale_status_badge(
             status_line: i18n.with_vars("topbar.scale.status_upscale", &[("method", summary)]),
         };
     }
+    if let (
+        PrepareScaleState::CpuUpscale(filter),
+        WgpuScaleState::Native | WgpuScaleState::Inactive | WgpuScaleState::FitsCpuEnlargement(_),
+    ) = (view.prepare_scale, view.wgpu_scale)
+    {
+        return UpscaleStatusBadge {
+            kind: UpscaleBadgeKind::Neutral,
+            chip_text: summary,
+            status_line: i18n.with_vars(
+                "topbar.scale.status_cpu_upscale",
+                &[("method", scale_filter_label(filter))],
+            ),
+        };
+    }
     if let WgpuScaleState::SrExceedsTextureLimit { method } = view.wgpu_scale {
         return UpscaleStatusBadge {
             kind: UpscaleBadgeKind::Neutral,
@@ -125,7 +139,9 @@ pub(in crate::app::ui) fn resolve_upscale_status_badge(
     } else {
         match view.wgpu_scale {
             WgpuScaleState::Native => "topbar.scale.status_native",
-            WgpuScaleState::Mixed | WgpuScaleState::Inactive => "topbar.scale.status_basic",
+            WgpuScaleState::Mixed
+            | WgpuScaleState::Inactive
+            | WgpuScaleState::FitsCpuEnlargement(_) => "topbar.scale.status_basic",
             WgpuScaleState::Upscale { .. }
             | WgpuScaleState::SrExceedsTextureLimit { .. }
             | WgpuScaleState::Downscale(_) => unreachable!(),
@@ -482,7 +498,10 @@ fn compact_prepare_scale_state_label(state: PrepareScaleState) -> Option<String>
 
 fn compact_wgpu_scale_state_label(state: WgpuScaleState, i18n: I18n) -> Option<String> {
     match state {
-        WgpuScaleState::Inactive | WgpuScaleState::Native => None,
+        // The CPU filter's own label already names the enlargement.
+        WgpuScaleState::Inactive
+        | WgpuScaleState::Native
+        | WgpuScaleState::FitsCpuEnlargement(_) => None,
         WgpuScaleState::Mixed | WgpuScaleState::SrExceedsTextureLimit { .. } => {
             Some("Bilinear".to_owned())
         }
@@ -756,6 +775,23 @@ mod tests {
         );
         assert_eq!(inspection.kind, UpscaleBadgeKind::Neutral);
         assert!(inspection.status_line.contains("Original / Manual"));
+
+        // With the upscaler off the CPU enlarges the page. That is what the badge
+        // says, also when the GPU trims the result to the window.
+        for wgpu_scale in [
+            WgpuScaleState::Native,
+            WgpuScaleState::FitsCpuEnlargement(WgpuDownscaleMethod::PyramidLanczos3),
+        ] {
+            let view = test_view_state(
+                PrepareScaleState::CpuUpscale(CpuScaleFilter::CatmullRom),
+                wgpu_scale,
+            );
+            let badge =
+                resolve_upscale_status_badge(Some(&view), &settings, FitMode::FitPage, false, i18n);
+            assert_eq!(badge.kind, UpscaleBadgeKind::Neutral);
+            assert_eq!(badge.chip_text, "CatmullRom");
+            assert!(badge.status_line.contains("CPU enlargement active"));
+        }
 
         // An SR model whose output exceeds the texture limit is drawn with basic
         // interpolation: the badge must not claim the model is active.

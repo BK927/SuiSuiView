@@ -643,6 +643,7 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("topbar.scale.current_display", "현재 표시"),
     ("topbar.scale.downscale", "축소"),
     ("topbar.scale.status_upscale", "GPU 업스케일 적용 중 · {method}"),
+    ("topbar.scale.status_cpu_upscale", "CPU 확대 적용 중 · {method}"),
     ("topbar.scale.status_downscale", "GPU 고품질 축소 적용 중 · {method}"),
     ("topbar.scale.status_wgpu_off", "GPU 스케일링 꺼짐 (저메모리 OpenGL)"),
     ("topbar.scale.status_inspection", "원본·수동 배율 · 직접 검사 표시 중"),
