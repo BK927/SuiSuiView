@@ -67,6 +67,7 @@ fn create_version_1(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             view_mode TEXT,
             strip_offset_frac REAL,
             smart_spread_phase INTEGER NOT NULL,
+            -- Not used since 1.2.6; kept so that older versions can read the file.
             upscale_probe TEXT,
             updated_at INTEGER NOT NULL,
             -- The last known path when it is not empty: what makes a book a

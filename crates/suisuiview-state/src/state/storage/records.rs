@@ -1,14 +1,12 @@
 //! Book records, redirects and the catalog revision as rows.
 //!
 //! A `BookRecord` is read and written whole, inside the caller's transaction;
-//! the merge rules that keep automatic resume, manual bookmarks and the
-//! upscaler probe independent stay in `persistence`, unchanged from the JSON
-//! files. Child rows keep their order (`ordinal`) so a record reads back
+//! the merge rules that keep automatic resume and manual bookmarks independent
+//! stay in `persistence`, unchanged from the JSON files. Child rows keep their order (`ordinal`) so a record reads back
 //! exactly as it was written.
 
 use crate::state::{
     BookRecord, FitMode, PageBookmark, PageBookmarkEntry, ReadingDirection, ReadingPosition,
-    UpscaleProbeRecord,
 };
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::de::DeserializeOwned;
@@ -47,12 +45,6 @@ fn enum_from_token<T: DeserializeOwned + Default>(token: &str) -> T {
     serde_json::from_value(serde_json::Value::String(token.to_owned())).unwrap_or_default()
 }
 
-/// The upscaler probe is a regenerable cache: a payload this build cannot
-/// read is dropped, as the JSON reader did.
-fn probe_from_text(text: Option<String>) -> Option<UpscaleProbeRecord> {
-    text.and_then(|text| serde_json::from_str(&text).ok())
-}
-
 fn recent_path(record: &BookRecord) -> Option<&str> {
     record
         .known_paths
@@ -63,7 +55,7 @@ fn recent_path(record: &BookRecord) -> Option<&str> {
 
 const BOOK_COLUMNS: &str = "book_id, title, last_page, last_page_name, total_pages, \
      reading_direction, fit_mode, manual_zoom, view_mode, strip_offset_frac, \
-     smart_spread_phase, upscale_probe, updated_at";
+     smart_spread_phase, updated_at";
 
 fn book_from_row(row: &Row<'_>) -> rusqlite::Result<BookRecord> {
     let reading_direction: String = row.get(5)?;
@@ -86,8 +78,7 @@ fn book_from_row(row: &Row<'_>) -> rusqlite::Result<BookRecord> {
         smart_spread_phase: u8::try_from(smart_spread_phase).unwrap_or(0),
         path_positions: BTreeMap::new(),
         page_bookmarks: Vec::new(),
-        upscale_probe: probe_from_text(row.get(11)?),
-        updated_at: from_sql_u64(row.get(12)?),
+        updated_at: from_sql_u64(row.get(11)?),
     })
 }
 
@@ -236,15 +227,11 @@ pub(in crate::state) fn write_record(
     record: &BookRecord,
     previous: Option<&BookRecord>,
 ) -> rusqlite::Result<()> {
-    let probe = record
-        .upscale_probe
-        .as_ref()
-        .and_then(|probe| serde_json::to_string(probe).ok());
     conn.prepare_cached(
         "INSERT INTO books (book_id, title, last_page, last_page_name, total_pages,
              reading_direction, fit_mode, manual_zoom, view_mode, strip_offset_frac,
-             smart_spread_phase, upscale_probe, updated_at, recent_path)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             smart_spread_phase, updated_at, recent_path)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT (book_id) DO UPDATE SET
              title = excluded.title, last_page = excluded.last_page,
              last_page_name = excluded.last_page_name, total_pages = excluded.total_pages,
@@ -252,8 +239,7 @@ pub(in crate::state) fn write_record(
              manual_zoom = excluded.manual_zoom, view_mode = excluded.view_mode,
              strip_offset_frac = excluded.strip_offset_frac,
              smart_spread_phase = excluded.smart_spread_phase,
-             upscale_probe = excluded.upscale_probe, updated_at = excluded.updated_at,
-             recent_path = excluded.recent_path",
+             updated_at = excluded.updated_at, recent_path = excluded.recent_path",
     )?
     .execute(params![
         record.book_id,
@@ -267,7 +253,6 @@ pub(in crate::state) fn write_record(
         record.view_mode,
         record.strip_offset_frac.map(f64::from),
         i64::from(record.smart_spread_phase),
-        probe,
         to_sql_u64(record.updated_at),
         recent_path(record),
     ])?;

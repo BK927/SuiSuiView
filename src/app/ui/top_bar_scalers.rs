@@ -1,7 +1,5 @@
 use super::super::external_tool::{self, ToolStatus};
-use super::super::viewer::{
-    CurrentViewState, PrepareScaleState, UpscaleDecisionOrigin, WgpuScaleState,
-};
+use super::super::viewer::{CurrentViewState, PrepareScaleState, WgpuScaleState};
 use super::super::{KernelChoice, SuiSuiViewApp};
 use super::{icons, theme};
 use crate::core::i18n::I18n;
@@ -344,7 +342,7 @@ impl SuiSuiViewApp {
     }
 
     fn show_wgpu_upscale_row(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, i18n: I18n) {
-        let current = wgpu_upscale_menu_current(&self.settings);
+        let current = self.settings.wgpu_upscale_method;
         ui.label(format!(
             "{}: {}",
             i18n.text("topbar.scale.wgpu_up"),
@@ -446,13 +444,17 @@ fn wgpu_upscale_candidates(
     configured: &[WgpuUpscaleMethod],
     current: WgpuUpscaleMethod,
 ) -> Vec<WgpuUpscaleMethod> {
-    unique_candidates(
-        configured.iter().copied().filter(|method| {
-            *method != WgpuUpscaleMethod::None
-                && WgpuUpscaleMethod::SETTINGS_CHOICES.contains(method)
-        }),
+    let mut candidates = unique_candidates(
+        configured
+            .iter()
+            .copied()
+            .filter(|method| WgpuUpscaleMethod::SETTINGS_CHOICES.contains(method)),
         current,
-    )
+    );
+    // Turning the upscaler off is always one of the choices, and the last one.
+    candidates.retain(|method| *method != WgpuUpscaleMethod::None);
+    candidates.push(WgpuUpscaleMethod::None);
+    candidates
 }
 
 fn unique_candidates<T: Copy + Eq>(configured: impl IntoIterator<Item = T>, current: T) -> Vec<T> {
@@ -466,16 +468,6 @@ fn unique_candidates<T: Copy + Eq>(configured: impl IntoIterator<Item = T>, curr
         candidates.push(current);
     }
     candidates
-}
-
-fn wgpu_upscale_menu_current(settings: &AppSettings) -> WgpuUpscaleMethod {
-    if matches!(settings.renderer_mode, RendererMode::Wgpu)
-        && settings.wgpu_upscale_method == WgpuUpscaleMethod::None
-    {
-        WgpuUpscaleMethod::Auto
-    } else {
-        settings.wgpu_upscale_method
-    }
 }
 
 fn compact_prepare_scale_state_label(state: PrepareScaleState) -> Option<String> {
@@ -496,11 +488,9 @@ fn compact_wgpu_scale_state_label(state: WgpuScaleState, i18n: I18n) -> Option<S
         }
         WgpuScaleState::Upscale {
             method,
-            origin,
             substituted_below,
         } => Some(compact_wgpu_upscale_provenance_label(
             method,
-            origin,
             substituted_below,
         )),
         // Keep the chip compact; the hover shows the actual preparation branch.
@@ -508,46 +498,31 @@ fn compact_wgpu_scale_state_label(state: WgpuScaleState, i18n: I18n) -> Option<S
     }
 }
 
-/// The compact upscale method name plus a provenance suffix. Substitution wins over the
-/// origin suffix because it is the more specific story (and implies the shown method is FSR).
+/// The compact name of the upscaler. FSR standing in for a fixed-2x model says so.
 fn compact_wgpu_upscale_provenance_label(
     method: WgpuUpscaleMethod,
-    origin: UpscaleDecisionOrigin,
     substituted_below: Option<f32>,
 ) -> String {
     let base = compact_wgpu_upscale_label(method);
     match substituted_below {
         Some(threshold) => format!("{base}·<{threshold:.2}x"),
-        None => match origin {
-            UpscaleDecisionOrigin::User => base,
-            UpscaleDecisionOrigin::ProbeAuto => format!("{base}·probe"),
-            UpscaleDecisionOrigin::AutoDefault => format!("{base}·auto"),
-        },
+        None => base,
     }
 }
 
-/// One-sentence provenance note for the scaler button hover, or `None` for a plain
-/// user-picked upscale (and any non-upscale state).
+/// Why FSR is shown instead of the chosen fixed-2x model, for the hover text.
 fn wgpu_scale_provenance_sentence(state: WgpuScaleState, i18n: I18n) -> Option<String> {
     let WgpuScaleState::Upscale {
-        origin,
-        substituted_below,
+        substituted_below: Some(threshold),
         ..
     } = state
     else {
         return None;
     };
-    if let Some(threshold) = substituted_below {
-        return Some(i18n.with_vars(
-            "top_bar.scaler.origin.substituted",
-            &[("threshold", format!("{threshold:.2}"))],
-        ));
-    }
-    match origin {
-        UpscaleDecisionOrigin::User => None,
-        UpscaleDecisionOrigin::ProbeAuto => Some(i18n.text("top_bar.scaler.origin.probe")),
-        UpscaleDecisionOrigin::AutoDefault => Some(i18n.text("top_bar.scaler.origin.auto")),
-    }
+    Some(i18n.with_vars(
+        "top_bar.scaler.origin.substituted",
+        &[("threshold", format!("{threshold:.2}"))],
+    ))
 }
 
 fn scale_filter_label(filter: CpuScaleFilter) -> String {
@@ -556,7 +531,7 @@ fn scale_filter_label(filter: CpuScaleFilter) -> String {
 
 fn compact_wgpu_upscale_label(method: WgpuUpscaleMethod) -> String {
     match method {
-        WgpuUpscaleMethod::Auto => "Auto".to_owned(),
+        WgpuUpscaleMethod::Recommended => compact_wgpu_upscale_label(method.resolved()),
         WgpuUpscaleMethod::None => "None".to_owned(),
         WgpuUpscaleMethod::WgslBilinear => "Linear".to_owned(),
         WgpuUpscaleMethod::WgslFsr1Style | WgpuUpscaleMethod::WgslFsr1EasuRcas => "FSR".to_owned(),
@@ -581,11 +556,9 @@ fn abbreviate(label: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        cpu_filter_candidates, top_bar_scaler_summary, unique_candidates, wgpu_upscale_menu_current,
+        cpu_filter_candidates, top_bar_scaler_summary, unique_candidates, wgpu_upscale_candidates,
     };
-    use crate::app::viewer::{
-        CurrentViewState, PrepareScaleState, UpscaleDecisionOrigin, WgpuScaleState,
-    };
+    use crate::app::viewer::{CurrentViewState, PrepareScaleState, WgpuScaleState};
     use crate::app::KernelChoice;
     use crate::core::i18n::{I18n, ResolvedLanguage};
     use crate::core::state::{
@@ -631,51 +604,23 @@ mod tests {
     }
 
     #[test]
-    fn scaler_summary_marks_upscale_provenance() {
+    fn scaler_summary_names_the_upscaler_and_its_stand_in() {
         let i18n = I18n::resolved(ResolvedLanguage::EnUs);
 
-        // User-picked method: no suffix.
-        let user = test_view_state(
-            PrepareScaleState::Native,
-            WgpuScaleState::Upscale {
-                method: WgpuUpscaleMethod::WgslAnime4kV32CnnX2M,
-                origin: UpscaleDecisionOrigin::User,
-                substituted_below: None,
-            },
-        );
-        assert_eq!(top_bar_scaler_summary(Some(&user), i18n), "Anime4K M");
-
-        // AUTO routed by the probe.
-        let probe = test_view_state(
+        let plain = test_view_state(
             PrepareScaleState::Native,
             WgpuScaleState::Upscale {
                 method: WgpuUpscaleMethod::Cunny4x12Soft,
-                origin: UpscaleDecisionOrigin::ProbeAuto,
                 substituted_below: None,
             },
         );
-        assert_eq!(
-            top_bar_scaler_summary(Some(&probe), i18n),
-            "CuNNy 4x12·probe"
-        );
+        assert_eq!(top_bar_scaler_summary(Some(&plain), i18n), "CuNNy 4x12");
 
-        // AUTO with no decision yet: the built-in default.
-        let auto = test_view_state(
-            PrepareScaleState::Native,
-            WgpuScaleState::Upscale {
-                method: WgpuUpscaleMethod::WgslFsr1EasuRcas,
-                origin: UpscaleDecisionOrigin::AutoDefault,
-                substituted_below: None,
-            },
-        );
-        assert_eq!(top_bar_scaler_summary(Some(&auto), i18n), "FSR·auto");
-
-        // Substitution wins over the origin suffix.
+        // FSR standing in for the chosen model says so.
         let substituted = test_view_state(
             PrepareScaleState::Native,
             WgpuScaleState::Upscale {
                 method: WgpuUpscaleMethod::WgslFsr1EasuRcas,
-                origin: UpscaleDecisionOrigin::ProbeAuto,
                 substituted_below: Some(1.10),
             },
         );
@@ -730,17 +675,13 @@ mod tests {
     }
 
     #[test]
-    fn wgpu_enabled_saved_none_is_shown_as_auto() {
-        let settings = AppSettings {
-            renderer_mode: RendererMode::Wgpu,
-            wgpu_upscale_method: WgpuUpscaleMethod::None,
-            ..AppSettings::default()
-        };
-
-        assert_eq!(
-            wgpu_upscale_menu_current(&settings),
-            WgpuUpscaleMethod::Auto
-        );
+    fn the_menu_always_offers_to_turn_the_upscaler_off() {
+        use WgpuUpscaleMethod as M;
+        let configured = [M::Recommended, M::None, M::WgslBilinear];
+        let expected = [M::Recommended, M::WgslBilinear, M::None];
+        for current in expected {
+            assert_eq!(wgpu_upscale_candidates(&configured, current), expected);
+        }
     }
 
     #[test]
@@ -761,7 +702,6 @@ mod tests {
             PrepareScaleState::Native,
             WgpuScaleState::Upscale {
                 method: WgpuUpscaleMethod::WgslAnime4kV32CnnX2M,
-                origin: UpscaleDecisionOrigin::ProbeAuto,
                 substituted_below: None,
             },
         );
@@ -774,9 +714,9 @@ mod tests {
         );
         assert_eq!(active.kind, UpscaleBadgeKind::GpuUpscale);
         // Chip stays concise with no verbose prefix.
-        assert_eq!(active.chip_text, "Anime4K M·probe");
+        assert_eq!(active.chip_text, "Anime4K M");
         assert!(active.status_line.contains("GPU upscale active"));
-        assert!(active.status_line.contains("Anime4K M·probe"));
+        assert!(active.status_line.contains("Anime4K M"));
 
         let downscale_view = test_view_state(
             PrepareScaleState::Native,

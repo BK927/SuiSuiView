@@ -34,7 +34,7 @@ pub(in crate::app) use model::{
     double_spread_indices, ordered_spread_indices, page_visual_size,
     smart_spread_indices_for_metrics, spread_natural_size, worker_center_page_for_mode,
     CurrentViewState, PageMetrics, PageRenderInfo, PageVisual, PrepareScaleState, Transition,
-    UpscaleDecisionOrigin, ViewMode, WgpuScaleState,
+    ViewMode, WgpuScaleState,
 };
 pub(in crate::app) use paint_helpers::texture_options_for_sampling;
 pub(in crate::app) use strip::{StripAnchor, StripDimScanWorker};
@@ -565,7 +565,6 @@ impl SuiSuiViewApp {
                 pixels,
                 effects,
                 wgpu_upscale_method,
-                wgpu_upscale_origin,
                 wgpu_downscale_method,
                 render_info,
                 ..
@@ -596,7 +595,6 @@ impl SuiSuiViewApp {
                     effects,
                     target_size,
                     wgpu_upscale_method,
-                    wgpu_upscale_origin,
                     wgpu_downscale_method,
                     fixed_2x_sr_min_scale,
                     active_wgsl,
@@ -604,14 +602,7 @@ impl SuiSuiViewApp {
                     target_intent,
                     max_side,
                 );
-                let live_auto_upscale = active_wgsl
-                    && wgpu_upscale_origin == UpscaleDecisionOrigin::AutoDefault
-                    && matches!(gpu_view_state.wgpu_scale, WgpuScaleState::Upscale { .. })
-                    && !self.debug_compare.enabled;
                 self.record_current_view_state(gpu_view_state, settled);
-                if live_auto_upscale {
-                    self.maybe_enqueue_upscale_probe_for_live_paint(index, source_key.page);
-                }
                 let gpu_painted = self.paint_ready_gpu_visual(
                     ctx,
                     painter,

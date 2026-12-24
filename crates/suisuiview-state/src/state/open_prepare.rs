@@ -487,7 +487,6 @@ fn rekey_book_record_for_path_locked(
         record.known_paths.clear();
         record.path_positions.clear();
         record.page_bookmarks.clear();
-        record.upscale_probe = None;
         reset_global_reading_position(&mut record);
         record
     });

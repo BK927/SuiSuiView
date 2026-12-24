@@ -83,7 +83,7 @@ fn settings_defaults_match_viewer_policy() {
     assert_eq!(settings.cpu_upscale_filter, CpuScaleFilter::CatmullRom);
     assert_eq!(settings.gpu_effect_mode, GpuEffectMode::Auto);
     assert_eq!(settings.renderer_mode, RendererMode::Wgpu);
-    assert_eq!(settings.wgpu_upscale_method, WgpuUpscaleMethod::None);
+    assert_eq!(settings.wgpu_upscale_method, WgpuUpscaleMethod::Recommended);
     assert!(settings.prefetch_enabled);
     assert!(!settings.progressive_preview_enabled);
     assert!(!settings.transition_effect);
@@ -163,7 +163,7 @@ fn top_bar_scaler_candidates_round_trip() {
     let settings = AppSettings {
         top_bar_cpu_scale_filters: vec![CpuScaleFilter::Nearest, CpuScaleFilter::Lanczos3],
         top_bar_wgpu_upscale_methods: vec![
-            WgpuUpscaleMethod::Auto,
+            WgpuUpscaleMethod::Recommended,
             WgpuUpscaleMethod::WgslAnime4kV32CnnX2M,
         ],
         ..AppSettings::default()
@@ -446,7 +446,7 @@ fn wgpu_upscale_method_settings_normalize_only_unselectable_methods_to_auto() {
 
     settings.normalize_product_choices();
 
-    assert_eq!(settings.wgpu_upscale_method, WgpuUpscaleMethod::Auto);
+    assert_eq!(settings.wgpu_upscale_method, WgpuUpscaleMethod::Recommended);
 
     settings.wgpu_upscale_method = WgpuUpscaleMethod::WgslFsr1Style;
     settings.normalize_product_choices();
@@ -529,4 +529,31 @@ fn a_saved_cpu_only_effect_mode_is_normalized_to_auto() {
     settings.normalize_product_choices();
 
     assert_eq!(settings.gpu_effect_mode, GpuEffectMode::Auto);
+}
+
+/// "None" was the default nobody could choose; "Off" is what the user chooses
+/// now. Older versions read "Off" as an unknown name, which is their "None".
+#[test]
+fn the_old_default_becomes_the_recommended_upscaler_and_off_stays_off() {
+    let read = |name: &str| {
+        serde_json::from_str::<AppSettings>(&format!(r#"{{"wgpu_upscale_method":"{name}"}}"#))
+            .unwrap()
+            .wgpu_upscale_method
+    };
+    assert_eq!(read("None"), WgpuUpscaleMethod::Recommended);
+    assert_eq!(read("Auto"), WgpuUpscaleMethod::Recommended);
+    assert_eq!(read("Off"), WgpuUpscaleMethod::None);
+    assert_eq!(
+        AppSettings::default().wgpu_upscale_method,
+        WgpuUpscaleMethod::Recommended
+    );
+
+    let mut settings = AppSettings {
+        wgpu_upscale_method: WgpuUpscaleMethod::None,
+        ..AppSettings::default()
+    };
+    settings.normalize_product_choices();
+    let saved = serde_json::to_string(&settings).unwrap();
+    let loaded: AppSettings = serde_json::from_str(&saved).unwrap();
+    assert_eq!(loaded.wgpu_upscale_method, WgpuUpscaleMethod::None);
 }

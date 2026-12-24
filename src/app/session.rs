@@ -18,7 +18,6 @@
 use super::animation::BookAnimationState;
 use super::external_tool::ToolPages;
 use super::overview::OverviewSession;
-use super::upscale_probe::PageProbeResult;
 use super::{
     CurrentViewState, EdgePrompt, OpenOrigin, PageCacheKey, PageMetrics, PageTurnKind,
     PendingDeleteDialog, PendingPageTurn, QueuedPageTurns, RefreshTicket, StripAnchor,
@@ -26,7 +25,7 @@ use super::{
 };
 use crate::core::effects::ViewEffects;
 use crate::core::source::{PageId, SharedSource};
-use crate::core::state::{AppSettings, FitMode, WgpuUpscaleMethod};
+use crate::core::state::{AppSettings, FitMode};
 use crate::core::worker::{NavigationDirection, PageError, PendingWorkerEvent, PreparedPage};
 use egui::{TextureHandle, Vec2};
 use lru::LruCache;
@@ -124,14 +123,6 @@ pub(in crate::app) struct ReaderSession {
     /// PageId-keyed so folder refreshes stay safe.
     pub(in crate::app) strip_panel_gutters: HashMap<PageId, Arc<[(f32, f32)]>>,
 
-    // Upscale probe results for this book. The probe worker and its reply
-    // generation are app state; see `SuiSuiViewApp::replace_session`.
-    pub(in crate::app) probe_page_results: Vec<PageProbeResult>,
-    pub(in crate::app) probed_page_ids: HashSet<PageId>,
-    pub(in crate::app) upscale_probe_in_flight: usize,
-    pub(in crate::app) upscale_probe_failures: usize,
-    pub(in crate::app) book_upscale_decision: Option<WgpuUpscaleMethod>,
-
     // Page turns inside the book.
     pub(in crate::app) transition: Option<Transition>,
     pub(in crate::app) pending_page_turn: Option<PendingPageTurn>,
@@ -204,11 +195,6 @@ impl ReaderSession {
             strip_flick_pending_px: 0.0,
             paged_fit_mode_before_strip: None,
             strip_panel_gutters: HashMap::new(),
-            probe_page_results: Vec::new(),
-            probed_page_ids: HashSet::new(),
-            upscale_probe_in_flight: 0,
-            upscale_probe_failures: 0,
-            book_upscale_decision: None,
             transition: None,
             pending_page_turn: None,
             position_unknown: false,

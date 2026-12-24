@@ -301,8 +301,10 @@ fn a_connected_tool_gets_pages_the_cpu_has_not_enlarged() {
     let dir = TestDir::new("owner");
     let ctx = egui::Context::default();
     let mut app = app_with_enlarged_pages(&dir, &ctx);
+    app.settings.wgpu_upscale_method = WgpuUpscaleMethod::None;
     assert!(!app.decode_options().allow_display_upscale);
-    assert_eq!(app.active_wgpu_upscale_method(), WgpuUpscaleMethod::Auto);
+    let stand_in = app.active_wgpu_upscale_method();
+    assert_eq!(stand_in, WgpuUpscaleMethod::RECOMMENDED);
     app.settings.wgpu_upscale_method = WgpuUpscaleMethod::WgslBilinear;
     let chosen = app.active_wgpu_upscale_method();
     assert_eq!(chosen, WgpuUpscaleMethod::WgslBilinear);
@@ -450,9 +452,9 @@ fn frames_alone_start_the_tool_and_show_its_picture_at_once() {
     let dir = TestDir::new("frames");
     let ctx = egui::Context::default();
     let mut app = app_with_enlarged_pages(&dir, &ctx);
-    // The app opens and decodes real files with the settings of a new profile.
-    // Pages handed in at their own size hid that the CPU had enlarged them.
-    assert_eq!(app.settings.wgpu_upscale_method, WgpuUpscaleMethod::None);
+    // The app opens and decodes real files, and without a GPU upscaler. Pages
+    // handed in at their own size hid that the CPU had enlarged them.
+    app.settings.wgpu_upscale_method = WgpuUpscaleMethod::None;
     let folder = dir.0.join("pages");
     std::fs::create_dir(&folder).unwrap();
     for page in 0..4 {

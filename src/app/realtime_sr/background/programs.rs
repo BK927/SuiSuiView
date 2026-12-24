@@ -494,6 +494,6 @@ mod tests {
             graph_bytes(WgpuUpscaleMethod::CunnyVeryfastNvl, [100, 100]),
             Some(320_000)
         );
-        assert!(graph_bytes(WgpuUpscaleMethod::Auto, [100, 100]).is_none());
+        assert!(graph_bytes(WgpuUpscaleMethod::Recommended, [100, 100]).is_none());
     }
 }

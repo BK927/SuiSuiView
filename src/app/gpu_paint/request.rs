@@ -57,10 +57,10 @@ impl SuiSuiViewApp {
         }
         match wgpu_upscale_method_from_settings(self.settings.wgpu_upscale_method) {
             // Without a GPU upscaler the page is enlarged on the CPU while it is
-            // decoded, and a connected tool needs the page's own pixels. Auto
-            // draws the page until the tool's picture is ready.
+            // decoded, and a connected tool needs the page's own pixels. The
+            // recommended one draws the page until the tool's picture is ready.
             WgpuUpscaleMethod::None if chosen_upscaler(&self.settings).is_some() => {
-                WgpuUpscaleMethod::Auto
+                WgpuUpscaleMethod::RECOMMENDED
             }
             method => method,
         }
@@ -124,7 +124,6 @@ impl SuiSuiViewApp {
             size_in_motion: request.size_in_motion,
             linear_downscale: request.linear_downscale,
             background_refine: self.settings.background_refine
-                && self.settings.wgpu_upscale_method != WgpuUpscaleMethod::Auto
                 && crate::app::realtime_sr::background::BackgroundRefiner::supports(
                     request.wgpu_upscale_method,
                 ),
@@ -175,12 +174,13 @@ pub(in crate::app) fn fit_mode_allows_display_upscale(fit_mode: FitMode) -> bool
     !matches!(fit_mode, FitMode::Manual | FitMode::Original)
 }
 
+/// The method that runs for a saved choice; never `Recommended` itself.
 pub(super) fn wgpu_upscale_method_from_settings(
     upscaler: WgpuUpscaleMethod,
 ) -> WgpuUpscaleMethod {
     match upscaler {
         WgpuUpscaleMethod::None => WgpuUpscaleMethod::None,
-        upscaler if upscaler.user_selectable() => upscaler,
-        _ => WgpuUpscaleMethod::Auto,
+        upscaler if upscaler.user_selectable() => upscaler.resolved(),
+        _ => WgpuUpscaleMethod::RECOMMENDED,
     }
 }

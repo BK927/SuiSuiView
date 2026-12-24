@@ -19,7 +19,7 @@ Open image folders and read in single-page, two-page or continuous vertical view
 **한국어:** 화질부터 조작까지, 내 취향대로 보는 Windows 이미지·만화 뷰어.
 SuiSuiView는 폴더·ZIP·CBZ·7Z·CB7·RAR·CBR을 열어 한 페이지·두 페이지·세로 연속 보기로 읽고,
 Anime4K·CuNNy·ACNet 등의 확대 방식과 단축키·마우스 동작을 고를 수 있습니다.
-GPU 가속은 기본으로 켜져 있으며, GPU 업스케일링은 업스케일러를 고른 뒤
+GPU 가속과 추천 업스케일러(CuNNy 4x12)는 기본으로 켜져 있으며, GPU 업스케일링은
 화면 맞춤 모드에서 사용합니다. 앱 UI는 영어·한국어를 지원합니다.
 
 **Explore SuiSuiView:** [English](https://bk927.github.io/SuiSuiView/) ·
@@ -214,9 +214,10 @@ also restores the default types. Uninstalling removes every registration and
 runs no code of its own to do so.
 
 Press `F2` / `Ctrl+O` to open an image or archive, or `F` to open a folder.
-To try GPU upscaling, select an upscaler and a fit mode. GPU acceleration is on
-by default; if it is off (for example after a GPU startup failure), enable it
-in Settings (`F5`) > Rendering and restart the app.
+GPU upscaling is on in the fit modes; choose another upscaler, or none, in the
+scale menu. GPU acceleration is on by default; if it is off (for example after a
+GPU startup failure), enable it in Settings (`F5`) > Rendering and restart the
+app.
 
 ## Open And Read
 
@@ -358,10 +359,9 @@ position and page bookmarks are saved in one database file, `suisuiview.db`.
   decode, EXIF orientation, and embedded ICC conversion.
   Fixed 2x GPU SR upscalers skip tiny enlargements, can auto-stack once for
   large enlargement, and use the selected WGPU downscaler when their 2x/4x
-  output is larger than the final display size. Auto runs a per-book round-trip
-  probe only on books that actually upscale at native resolution, choosing
-  between CuNNy 4x12 SOFT and WGSL FSR1 EASU+RCAS. The defaults remain CPU
-  CatmullRom and GPU Pyramid Lanczos3. The adjustment window also offers CPU
+  output is larger than the final display size. Recommended, the default, is
+  CuNNy 4x12; None leaves enlargement to the CPU filter (CatmullRom by default).
+  Shrinking uses GPU Pyramid Lanczos3. The adjustment window also offers CPU
   Mitchell/Lanczos3 and GPU Pyramid Mitchell/Hamming, with linear-light scaling.
   GPU debanding offers Off/Weak/Medium/Strong and custom strength, radius, grain,
   and iteration controls. The scaler tooltip reports the active path and bypasses.
@@ -661,9 +661,7 @@ the job runs.
 - [x] CBR/RAR read-only archive support.
 - [x] Webtoon-style continuous vertical reading mode.
 - [x] Folder and page thumbnail overview for faster navigation.
-- [x] Smarter Auto upscaler selection for content-aware fit-mode enlargement
-  (per-book round-trip probe: each book's own pixels pick the winner once,
-  cached in the book record).
+- [x] A recommended GPU upscaler that suits most pages, on by default.
 - [x] JPEG XL and SVG support.
 - [x] HEIC/HEIF, JPEG XR and camera RAW through Windows codecs.
 - [x] Clip Studio Paint (`.clip`) flattened preview, reusing the same

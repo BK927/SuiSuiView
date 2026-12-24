@@ -282,17 +282,6 @@ impl PrepareScaleState {
     }
 }
 
-/// Why the shown upscale method was chosen, for the toolbar scaler provenance suffix.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::app) enum UpscaleDecisionOrigin {
-    /// The user picked a concrete (non-AUTO) method.
-    User,
-    /// AUTO routed to a method the book's round-trip probe decided.
-    ProbeAuto,
-    /// AUTO with no probe decision yet: the built-in default is in effect.
-    AutoDefault,
-}
-
 // `substituted_below` holds an f32 threshold, so this state cannot derive `Eq`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::app) enum WgpuScaleState {
@@ -301,7 +290,6 @@ pub(in crate::app) enum WgpuScaleState {
     Mixed,
     Upscale {
         method: WgpuUpscaleMethod,
-        origin: UpscaleDecisionOrigin,
         /// `Some(threshold)` when the fixed-2x model was swapped for FSR because the
         /// needed scale fell below `threshold`; the shown method is then FSR.
         substituted_below: Option<f32>,
@@ -330,12 +318,7 @@ impl WgpuScaleState {
         }
     }
 
-    fn from_plan(
-        active: bool,
-        plan: WgpuScalePlan,
-        origin: UpscaleDecisionOrigin,
-        fixed_2x_sr_min_scale: f32,
-    ) -> Self {
+    fn from_plan(active: bool, plan: WgpuScalePlan, fixed_2x_sr_min_scale: f32) -> Self {
         if !active {
             return Self::Inactive;
         }
@@ -346,7 +329,6 @@ impl WgpuScaleState {
                 } else {
                     Self::Upscale {
                         method: plan.effective_upscale_method,
-                        origin,
                         substituted_below: plan
                             .upscale_substituted
                             .then_some(fixed_2x_sr_min_scale),
@@ -424,7 +406,6 @@ impl CurrentViewState {
         effects: ViewEffects,
         target_size: [u32; 2],
         wgpu_upscale_method: WgpuUpscaleMethod,
-        wgpu_upscale_origin: UpscaleDecisionOrigin,
         wgpu_downscale_method: WgpuDownscaleMethod,
         fixed_2x_sr_min_scale: f32,
         active: bool,
@@ -440,12 +421,7 @@ impl CurrentViewState {
             wgpu_downscale_method,
             fixed_2x_sr_min_scale,
         );
-        let mut wgpu_scale = WgpuScaleState::from_plan(
-            active,
-            scale_plan,
-            wgpu_upscale_origin,
-            fixed_2x_sr_min_scale,
-        );
+        let mut wgpu_scale = WgpuScaleState::from_plan(active, scale_plan, fixed_2x_sr_min_scale);
         // Report what the paint path draws, not what the plan asked for: an SR
         // output over the texture limit is skipped (`resolve_draw_state`).
         if let WgpuScaleState::Upscale { method, .. } = wgpu_scale {
@@ -484,7 +460,6 @@ pub(in crate::app) enum PageVisual {
         size: Vec2,
         effects: ViewEffects,
         wgpu_upscale_method: WgpuUpscaleMethod,
-        wgpu_upscale_origin: UpscaleDecisionOrigin,
         wgpu_downscale_method: WgpuDownscaleMethod,
         render_info: PageRenderInfo,
     },
@@ -615,10 +590,7 @@ mod tests {
 
     #[test]
     fn view_state_reports_sr_skipped_above_the_texture_limit() {
-        use super::{
-            CurrentViewState, PageRenderInfo, PrepareScaleState, UpscaleDecisionOrigin,
-            WgpuScaleState,
-        };
+        use super::{CurrentViewState, PageRenderInfo, PrepareScaleState, WgpuScaleState};
         use crate::core::deband::ResolvedDeband;
         use crate::core::effects::ViewEffects;
         use crate::core::state::{WgpuDownscaleMethod, WgpuUpscaleMethod};
@@ -638,7 +610,6 @@ mod tests {
                 ViewEffects::default(),
                 [1600, 18000],
                 WgpuUpscaleMethod::Cunny4x12Soft,
-                UpscaleDecisionOrigin::User,
                 WgpuDownscaleMethod::PyramidLanczos3,
                 1.1,
                 true,

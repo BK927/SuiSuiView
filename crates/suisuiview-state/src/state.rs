@@ -30,8 +30,7 @@ mod store;
 mod tolerant;
 pub use bookmarks::{
     BookRecord, BookRecordAdoption, BookRecordInput, PageBookmark, PageBookmarkChange,
-    PageBookmarkEntry, PageBookmarkPathRebase, ReadingPosition, UpscaleProbeRecord,
-    UPSCALE_PROBE_VERSION,
+    PageBookmarkEntry, PageBookmarkPathRebase, ReadingPosition,
 };
 pub use decoders::{DecodeMode, DecoderPreference, DecoderPreferences};
 pub use display::{GpuEffectMode, WgpuUpscaleMethod};
@@ -56,7 +55,7 @@ pub const DEFAULT_TOP_BAR_CPU_SCALE_FILTERS: [CpuScaleFilter; 5] = [
     CpuScaleFilter::Lanczos3,
 ];
 pub const DEFAULT_TOP_BAR_WGPU_UPSCALE_METHODS: [WgpuUpscaleMethod; 4] = [
-    WgpuUpscaleMethod::Auto,
+    WgpuUpscaleMethod::Recommended,
     WgpuUpscaleMethod::WgslBilinear,
     WgpuUpscaleMethod::WgslFsr1EasuRcas,
     WgpuUpscaleMethod::WgslAnime4kV32CnnX2M,
@@ -506,7 +505,7 @@ impl AppSettings {
         self.view_adjustments.tone.normalize();
         self.custom_deband.normalize();
         if !self.wgpu_upscale_method.user_selectable() {
-            self.wgpu_upscale_method = WgpuUpscaleMethod::Auto;
+            self.wgpu_upscale_method = WgpuUpscaleMethod::Recommended;
         }
         // There is no setting for this any more; a saved CpuOnly would silently
         // turn off every GPU effect, upscaler and deband pass.
@@ -624,7 +623,7 @@ impl Default for AppSettings {
             cpu_upscale_filter: default_cpu_upscale_filter(),
             gpu_effect_mode: GpuEffectMode::Auto,
             renderer_mode: RendererMode::Wgpu,
-            wgpu_upscale_method: WgpuUpscaleMethod::None,
+            wgpu_upscale_method: WgpuUpscaleMethod::Recommended,
             deband: DebandStrength::Off,
             linear_light_downscale: false,
             fixed_2x_sr_min_scale_pct: default_fixed_2x_sr_min_scale_pct(),

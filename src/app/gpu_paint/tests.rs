@@ -148,7 +148,7 @@ fn settings_upscaler_rejects_benchmark_only_methods() {
     );
     assert_eq!(
         wgpu_upscale_method_from_settings(WgpuUpscaleMethod::NvidiaNis),
-        WgpuUpscaleMethod::Auto
+        WgpuUpscaleMethod::RECOMMENDED
     );
 }
 

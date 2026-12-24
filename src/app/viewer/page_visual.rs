@@ -129,8 +129,7 @@ impl SuiSuiViewApp {
             .cloned()
             .expect("best page key should exist in decoded cache");
         if use_wgsl_effects {
-            let (wgpu_upscale_method, wgpu_upscale_origin) =
-                self.book_aware_wgpu_upscale_method(self.active_wgpu_upscale_method());
+            let wgpu_upscale_method = self.active_wgpu_upscale_method();
             #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
             perf::record_open_to_first_visible_if_pending(
                 &mut self.open_to_first_visible_trace,
@@ -168,7 +167,6 @@ impl SuiSuiViewApp {
                 ),
                 effects: self.display_effects(),
                 wgpu_upscale_method,
-                wgpu_upscale_origin,
                 wgpu_downscale_method: self.settings.expert_downscale.gpu.method(),
                 render_info: PageRenderInfo::from_page(index, best_key, &page),
             };

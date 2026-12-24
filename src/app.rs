@@ -66,7 +66,6 @@ mod state_save;
 mod texture_prewarm;
 mod ui;
 mod update_loop;
-mod upscale_probe;
 mod viewer;
 #[cfg(target_os = "windows")]
 pub(crate) mod win32_host;
@@ -121,7 +120,7 @@ use viewer::{
 pub(in crate::app) use viewer::{
     texture_options_for_sampling, transition_screen_sign, worker_center_page_for_mode,
     CurrentViewState, PageMetrics, PageVisual, StripAnchor, StripDimScanWorker, Transition,
-    UpscaleDecisionOrigin, ViewMode, ViewTargetSettle,
+    ViewMode, ViewTargetSettle,
 };
 
 #[cfg(test)]
@@ -264,10 +263,8 @@ pub struct SuiSuiViewApp {
     last_viewer_size_points: Option<Vec2>,
     debug_compare: DebugCompareState,
     debug_compare_worker: Option<DebugCompareWorker>,
-    upscale_probe_worker: Option<upscale_probe::UpscaleProbeWorker>,
-    /// Reply generations of the probe and strip-prescan workers; they rise
-    /// across sessions (see `replace_session`).
-    upscale_probe_generation: u64,
+    /// Reply generation of the strip-prescan worker; it rises across sessions
+    /// (see `replace_session`).
     strip_dim_scan_generation: u64,
     strip_dim_scan: Option<StripDimScanWorker>,
     animation_generation: u64,
@@ -446,8 +443,6 @@ impl SuiSuiViewApp {
             last_viewer_size_points: None,
             debug_compare: DebugCompareState::default(),
             debug_compare_worker: None,
-            upscale_probe_worker: None,
-            upscale_probe_generation: 0,
             strip_dim_scan_generation: 0,
             strip_dim_scan: None,
             animation_generation: 0,
@@ -546,15 +541,6 @@ impl SuiSuiViewApp {
     fn ensure_debug_compare_worker(&mut self) -> &DebugCompareWorker {
         self.debug_compare_worker
             .get_or_insert_with(|| DebugCompareWorker::new(self.egui_ctx.clone()))
-    }
-
-    fn ensure_upscale_probe_worker(&mut self) -> &upscale_probe::UpscaleProbeWorker {
-        let generation = self.upscale_probe_generation;
-        let worker = self
-            .upscale_probe_worker
-            .get_or_insert_with(|| upscale_probe::UpscaleProbeWorker::new(self.egui_ctx.clone()));
-        worker.set_generation(generation);
-        worker
     }
 
     fn ensure_bookmark_thumbnails(&mut self) -> &mut BookmarkThumbnails {
@@ -811,14 +797,10 @@ impl SuiSuiViewApp {
     /// it. The outgoing session drops with everything it held for its book;
     /// `ReaderSession::successor` is where the little that crosses is handed on.
     fn replace_session(&mut self, next: Option<session::OpenedBook>) {
-        // Probe results and strip dimension hints come back tagged with the
-        // generation they were requested under. The counters stay on the app so
-        // they keep rising across sessions and replies for the outgoing book
-        // are rejected instead of landing in the new one.
-        self.upscale_probe_generation = self.upscale_probe_generation.wrapping_add(1);
-        if let Some(worker) = self.upscale_probe_worker.as_ref() {
-            worker.set_generation(self.upscale_probe_generation);
-        }
+        // Strip dimension hints come back tagged with the generation they were
+        // requested under. The counter stays on the app so it keeps rising
+        // across sessions and replies for the outgoing book are rejected
+        // instead of landing in the new one.
         self.strip_dim_scan_generation = self.strip_dim_scan_generation.wrapping_add(1);
         if let Some(worker) = self.strip_dim_scan.as_ref() {
             worker.set_generation(self.strip_dim_scan_generation);

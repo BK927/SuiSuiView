@@ -53,7 +53,6 @@ fn simple_record(index: usize, path: String) -> BookRecord {
         smart_spread_phase: 0,
         path_positions: BTreeMap::new(),
         page_bookmarks: Vec::new(),
-        upscale_probe: None,
         updated_at: index as u64 + 1,
     }
 }

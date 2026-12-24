@@ -1,36 +1,10 @@
 #[test]
-fn upscale_probe_round_trips_and_defaults_when_absent() {
-    use super::{BookRecord, UpscaleProbeRecord, UPSCALE_PROBE_VERSION};
-
-    let base = r#"{"book_id":"b","title":"T","last_page":0,"total_pages":10,"known_paths":["p"],"reading_direction":"RightToLeft","fit_mode":"FitPage","updated_at":1"#;
-
-    // Old records without the field still load, defaulting the probe to None.
-    let without: BookRecord = serde_json::from_str(&(base.to_owned() + "}")).unwrap();
-    assert!(without.upscale_probe.is_none());
-
-    // An incompatible probe payload is ignored without failing BookRecord load.
-    let incompatible = base.to_owned()
-        + r#","upscale_probe":{"winner":"old","unknown_score":0.91,"pages":3,"version":1}}"#;
-    let recovered: BookRecord = serde_json::from_str(&incompatible).unwrap();
-    assert!(recovered.upscale_probe.is_none());
-
-    // A current probe survives a serialize/deserialize round-trip.
-    let with_probe = format!(
-        r#"{base},"upscale_probe":{{"winner":"wgsl_fsr1_easu_rcas","neural_score":0.91,"fsr_score":0.93,"pages":3,"version":{UPSCALE_PROBE_VERSION}}}}}"#
-    );
-    let record: BookRecord = serde_json::from_str(&with_probe).unwrap();
-    let reloaded: BookRecord =
-        serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
-    assert_eq!(
-        reloaded.upscale_probe,
-        Some(UpscaleProbeRecord {
-            winner: "wgsl_fsr1_easu_rcas".to_owned(),
-            neural_score: 0.91,
-            fsr_score: 0.93,
-            pages: 3,
-            version: UPSCALE_PROBE_VERSION,
-        })
-    );
+fn a_record_with_the_old_upscaler_measurement_still_loads() {
+    let record: super::BookRecord = serde_json::from_str(
+        r#"{"book_id":"b","title":"T","last_page":4,"total_pages":10,"known_paths":["p"],"reading_direction":"RightToLeft","fit_mode":"FitPage","upscale_probe":{"winner":"cunny_4x12_soft","neural_score":0.91,"fsr_score":0.93,"pages":3,"version":2},"updated_at":1}"#,
+    )
+    .unwrap();
+    assert_eq!(record.last_page, 4);
 }
 
 #[test]

@@ -141,7 +141,7 @@ mod tests {
         assert!(!state.settings.top_bar_pinned);
         assert_eq!(
             state.settings.top_bar_wgpu_upscale_methods,
-            vec![WgpuUpscaleMethod::Auto]
+            vec![WgpuUpscaleMethod::Recommended]
         );
     }
 

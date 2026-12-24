@@ -11,8 +11,15 @@ pub enum GpuEffectMode {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WgpuUpscaleMethod {
-    Auto,
+    /// Whatever [`WgpuUpscaleMethod::RECOMMENDED`] names. Saved as "Auto", its
+    /// name when it measured every book to choose between two upscalers.
     #[default]
+    #[serde(rename = "Auto")]
+    Recommended,
+    /// The user turned GPU enlargement off. Saved as "Off": until 1.2.5 "None"
+    /// was the default nobody could choose, so that name reads as absent and
+    /// becomes the default.
+    #[serde(rename = "Off")]
     None,
     WgslBilinear,
     WgslFsr1Style,
@@ -96,14 +103,27 @@ macro_rules! upscaler_candidate {
 }
 
 impl WgpuUpscaleMethod {
+    /// Good on line art, anime art and photos alike, and light enough for every
+    /// page. A fixed choice on purpose: measuring each book to choose always
+    /// gave this answer, and changed the picture while the book was read.
+    pub const RECOMMENDED: Self = Self::Cunny4x12Soft;
+
+    /// The method that is run for this choice.
+    pub fn resolved(self) -> Self {
+        match self {
+            Self::Recommended => Self::RECOMMENDED,
+            method => method,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         self.candidate().exact_label
     }
 
     pub fn label_i18n(self, i18n: I18n) -> String {
         match self {
-            Self::Auto => i18n.text("state.auto"),
-            Self::None => i18n.text("state.none"),
+            Self::Recommended => i18n.text("label.upscaler.recommended"),
+            Self::None => i18n.text("label.upscaler.none"),
             _ => self.label().to_owned(),
         }
     }
@@ -123,9 +143,9 @@ impl WgpuUpscaleMethod {
 
     pub fn candidate(self) -> UpscalerCandidate {
         match self {
-            Self::Auto => upscaler_candidate!(
+            Self::Recommended => upscaler_candidate!(
                 "Control",
-                "Auto",
+                "Recommended",
                 "first-party",
                 "license-neutral",
                 "auto",
@@ -533,7 +553,7 @@ impl WgpuUpscaleMethod {
 
     pub fn token(self) -> &'static str {
         match self {
-            Self::Auto => "auto",
+            Self::Recommended => "auto",
             Self::None => "none",
             Self::WgslBilinear => "wgsl_bilinear",
             Self::WgslFsr1Style => "wgsl_fsr1_style",
@@ -627,7 +647,7 @@ impl WgpuUpscaleMethod {
 
     pub fn resolve_for_upscale(self) -> Option<Self> {
         match self {
-            Self::Auto => Some(Self::WgslFsr1EasuRcas),
+            Self::Recommended => Some(Self::RECOMMENDED),
             Self::None | Self::NvidiaNis => None,
             method => Some(method),
         }
@@ -635,7 +655,7 @@ impl WgpuUpscaleMethod {
 
     pub fn shader_method_id(self) -> u32 {
         match self {
-            Self::Auto | Self::None => 0,
+            Self::Recommended | Self::None => 0,
             Self::WgslBilinear => 1,
             Self::WgslFsr1Style => 2,
             Self::WgslNisStyle => 3,

@@ -3,7 +3,7 @@ use super::settings::{checkbox_with_help, grid_label_with_help, setting_group};
 use super::ui::theme;
 use crate::core::deband::DebandStrength;
 use crate::core::i18n::I18n;
-use crate::core::state::{AppSettings, CpuScaleFilter, RendererMode, WgpuUpscaleMethod};
+use crate::core::state::{AppSettings, CpuScaleFilter, RendererMode};
 use egui::{self, RichText};
 
 // established call surface; a params struct would be pure boilerplate
@@ -110,12 +110,7 @@ pub(in crate::app) fn show_rendering_settings(
                         &i18n.text("settings.rendering.gpu_upscaler"),
                         &i18n.text("settings.rendering.gpu_upscaler.help"),
                     );
-                    let mut selected_upscaler =
-                        if gpu_enabled && draft.wgpu_upscale_method == WgpuUpscaleMethod::None {
-                            WgpuUpscaleMethod::Auto
-                        } else {
-                            draft.wgpu_upscale_method
-                        };
+                    let mut selected_upscaler = draft.wgpu_upscale_method;
                     let mut selected_upscaler_changed = false;
                     let upscaler_response = ui
                         .add_enabled_ui(gpu_enabled, |ui| {

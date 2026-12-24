@@ -2,7 +2,7 @@ use super::WgpuUpscaleMethod;
 
 impl WgpuUpscaleMethod {
     pub const ALL: [Self; 35] = [
-        Self::Auto,
+        Self::Recommended,
         Self::None,
         Self::WgslBilinear,
         Self::WgslFsr1Style,
@@ -94,7 +94,7 @@ impl WgpuUpscaleMethod {
     ];
 
     pub const SETTINGS_CHOICES: [Self; 42] = [
-        Self::Auto,
+        Self::Recommended,
         Self::None,
         Self::WgslBilinear,
         Self::WgslFsr1Style,

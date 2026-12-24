@@ -239,7 +239,6 @@ fn manual_record_shell(book_id: &str, title: &str, total_pages: usize) -> BookRe
         smart_spread_phase: 0,
         path_positions: Default::default(),
         page_bookmarks: Vec::new(),
-        upscale_probe: None,
         updated_at: 0,
     }
 }
@@ -598,7 +597,6 @@ mod tests {
             smart_spread_phase: 0,
             path_positions: BTreeMap::from([("book.cbz".into(), position)]),
             page_bookmarks: Vec::new(),
-            upscale_probe: None,
             updated_at,
         }
     }

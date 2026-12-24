@@ -10,13 +10,13 @@ fn wgpu_scale_plan_activates_only_the_matching_direction() {
         WgpuScalePlan::resolve(
             [800, 1200],
             [1600, 2400],
-            WgpuUpscaleMethod::Auto,
+            WgpuUpscaleMethod::Recommended,
             WgpuDownscaleMethod::Hamming,
             DEFAULT_MIN_SCALE
         ),
         WgpuScalePlan {
             direction: WgpuScaleDirection::Upscale,
-            effective_upscale_method: WgpuUpscaleMethod::WgslFsr1EasuRcas,
+            effective_upscale_method: WgpuUpscaleMethod::Cunny4x12Soft,
             effective_downscale_method: WgpuDownscaleMethod::Bilinear,
             upscale_substituted: false,
         }
@@ -278,12 +278,12 @@ fn product_wgpu_upscale_methods_keep_experiments_separate() {
         "ArtCNN C4F16 (Experimental)"
     );
     assert_eq!(
-        WgpuUpscaleMethod::Auto.label_i18n(I18n::resolved(ResolvedLanguage::KoKr)),
-        "자동"
+        WgpuUpscaleMethod::Recommended.label_i18n(I18n::resolved(ResolvedLanguage::KoKr)),
+        "추천 (CuNNy 4x12)"
     );
     assert_eq!(
-        WgpuUpscaleMethod::Auto.label_i18n(I18n::resolved(ResolvedLanguage::EnUs)),
-        "Auto"
+        WgpuUpscaleMethod::Recommended.label_i18n(I18n::resolved(ResolvedLanguage::EnUs)),
+        "Recommended (CuNNy 4x12)"
     );
     assert_eq!(
         DecoderPreference::Default.label_i18n(I18n::resolved(ResolvedLanguage::KoKr)),

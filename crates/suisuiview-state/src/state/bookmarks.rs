@@ -34,36 +34,8 @@ pub struct BookRecord {
     pub path_positions: BTreeMap<String, ReadingPosition>,
     #[serde(default)]
     pub page_bookmarks: Vec<PageBookmark>,
-    #[serde(default, deserialize_with = "deserialize_optional_upscale_probe")]
-    pub upscale_probe: Option<UpscaleProbeRecord>,
     pub updated_at: u64,
 }
-
-/// Persisted outcome of the per-book AUTO upscaler round-trip probe. `winner` stores a
-/// [`WgpuUpscaleMethod::token`]; `version` guards against reusing a decision made by an
-/// older probe algorithm.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct UpscaleProbeRecord {
-    pub winner: String,
-    pub neural_score: f32,
-    pub fsr_score: f32,
-    pub pages: u8,
-    pub version: u32,
-}
-
-/// Probe metadata is a regenerable cache; an incompatible payload must never
-/// reject the surrounding `BookRecord` (bookmarks and reading position).
-fn deserialize_optional_upscale_probe<'de, D>(
-    deserializer: D,
-) -> Result<Option<UpscaleProbeRecord>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(value.and_then(|raw| serde_json::from_value::<UpscaleProbeRecord>(raw).ok()))
-}
-
-pub const UPSCALE_PROBE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReadingPosition {
@@ -575,25 +547,6 @@ impl StateStore {
                 record.updated_at = now_unix_nanos();
             }
             (changed, changed)
-        })?;
-        Ok(result.unwrap_or(false))
-    }
-
-    /// Attach the AUTO upscaler probe outcome to an existing book record. Mirrors the
-    /// bookmark read-modify-write path so a buffered pending record stays consistent; a
-    /// no-op if the record does not exist yet (callers persist it first) or is unchanged.
-    pub fn set_book_upscale_probe(
-        &mut self,
-        book_id: &str,
-        probe: UpscaleProbeRecord,
-    ) -> std::io::Result<bool> {
-        let result = self.mutate_book_record(book_id, move |record| {
-            if record.upscale_probe.as_ref() == Some(&probe) {
-                return (false, false);
-            }
-            record.upscale_probe = Some(probe);
-            record.updated_at = now_unix_nanos();
-            (true, true)
         })?;
         Ok(result.unwrap_or(false))
     }

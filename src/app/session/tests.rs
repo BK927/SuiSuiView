@@ -5,7 +5,7 @@ use crate::app::{
 };
 use crate::core::effects::ViewTransform;
 use crate::core::source::{BookSource, PageId, SharedSource, SourceError};
-use crate::core::state::{AppSettings, FitMode, WgpuUpscaleMethod};
+use crate::core::state::{AppSettings, FitMode};
 use crate::core::worker::{
     DecodeBackend, DecodeOptions, NavigationDirection, PageError, PagePixels, PreparedPage,
     DEFAULT_TARGET_LONG_EDGE,
@@ -128,10 +128,6 @@ fn read_for_a_while(session: &mut ReaderSession) {
     session
         .strip_panel_gutters
         .insert(PageId(2), Arc::from(vec![(0.1, 0.2)]));
-    session.probed_page_ids.insert(PageId(2));
-    session.upscale_probe_in_flight = 2;
-    session.upscale_probe_failures = 1;
-    session.book_upscale_decision = Some(WgpuUpscaleMethod::WgslFsr1EasuRcas);
     session.pending_page_turn = Some(PendingPageTurn {
         target: 3,
         direction: NavigationDirection::Forward,
@@ -174,13 +170,8 @@ fn assert_fresh(session: &ReaderSession) {
     assert_eq!(session.strip_flick_pending_px, 0.0);
     assert!(session.paged_fit_mode_before_strip.is_none());
     assert!(session.strip_panel_gutters.is_empty());
-    assert!(session.probe_page_results.is_empty());
-    assert!(session.probed_page_ids.is_empty());
-    assert_eq!(session.upscale_probe_in_flight, 0);
     assert_eq!(session.smart_page_reached_by, PageTurnKind::Jump);
     assert!(!session.position_unknown);
-    assert_eq!(session.upscale_probe_failures, 0);
-    assert!(session.book_upscale_decision.is_none());
     assert!(session.transition.is_none());
     assert!(session.pending_page_turn.is_none());
     assert!(session.queued_page_turns.is_none());

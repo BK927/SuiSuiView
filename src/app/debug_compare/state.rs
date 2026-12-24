@@ -14,7 +14,6 @@ pub(in crate::app) enum DebugCompareTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(in crate::app) struct CompareSnapshot {
     pub current: WgpuUpscaleMethod,
-    pub automatic: WgpuUpscaleMethod,
 }
 
 impl DebugCompareTarget {
@@ -25,9 +24,6 @@ impl DebugCompareTarget {
                 i18n.text("compare.current"),
                 snapshot.current.label_i18n(i18n)
             ),
-            Self::Model(WgpuUpscaleMethod::Auto) => {
-                format!("Auto · {}", snapshot.automatic.label_i18n(i18n))
-            }
             Self::Model(method) => method.label_i18n(i18n),
         }
     }
@@ -35,8 +31,7 @@ impl DebugCompareTarget {
     pub(super) fn resolved(self, snapshot: CompareSnapshot) -> WgpuUpscaleMethod {
         match self {
             Self::Current => snapshot.current,
-            Self::Model(WgpuUpscaleMethod::Auto) => snapshot.automatic,
-            Self::Model(method) => method,
+            Self::Model(method) => method.resolved(),
         }
     }
 }
@@ -128,15 +123,9 @@ impl SuiSuiViewApp {
         self.debug_compare.loupe_page = None;
         self.session.transition = None;
         if enabled {
-            let current = self
-                .book_aware_wgpu_upscale_method(self.active_wgpu_upscale_method())
-                .0;
-            let automatic = self
-                .book_aware_wgpu_upscale_method(WgpuUpscaleMethod::Auto)
-                .0;
+            let current = self.active_wgpu_upscale_method();
             self.debug_compare.snapshot = CompareSnapshot {
                 current: current.resolve_for_upscale().unwrap_or(current),
-                automatic: automatic.resolve_for_upscale().unwrap_or(automatic),
             };
             let side = CompareSide {
                 target: DebugCompareTarget::Current,
@@ -163,18 +152,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn comparison_auto_uses_the_captured_method() {
+    fn comparison_uses_the_captured_and_the_chosen_method() {
         let captured = CompareSnapshot {
             current: WgpuUpscaleMethod::Cunny4x24Ds,
-            automatic: WgpuUpscaleMethod::WgslAnime4kV32CnnX2M,
         };
         assert_eq!(
             DebugCompareTarget::Current.resolved(captured),
             captured.current
         );
         assert_eq!(
-            DebugCompareTarget::Model(WgpuUpscaleMethod::Auto).resolved(captured),
-            captured.automatic
+            DebugCompareTarget::Model(WgpuUpscaleMethod::Recommended).resolved(captured),
+            WgpuUpscaleMethod::RECOMMENDED
         );
         assert_eq!(
             DebugCompareTarget::Model(WgpuUpscaleMethod::Cunny4x24Ds).resolved(captured),

@@ -440,8 +440,7 @@ impl CallbackTrait for RefineFrameFinish {
 
 impl SuiSuiViewApp {
     pub(in crate::app) fn paint_refine_frame_finish(&self, painter: &egui::Painter, rect: Rect) {
-        let enabled = self.settings.background_refine
-            && self.settings.wgpu_upscale_method != WgpuUpscaleMethod::Auto;
+        let enabled = self.settings.background_refine;
         let was_active_key = egui::Id::new("background-refine-was-active");
         let was_active = painter
             .ctx()

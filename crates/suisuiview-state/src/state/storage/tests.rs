@@ -13,7 +13,7 @@ use crate::state::tolerant::parse_persisted_state;
 use crate::state::{
     AppSettings, BookRecord, FastStartFailureNotice, FitMode, Language, PageBookmark,
     PageBookmarkEntry, PersistedState, ReadingDirection, ReadingPosition, StateStore,
-    UpscaleProbeRecord, WindowPlacement,
+    WindowPlacement,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -152,13 +152,6 @@ fn varied_record(index: usize) -> BookRecord {
         smart_spread_phase: (index % 2) as u8,
         path_positions,
         page_bookmarks,
-        upscale_probe: index.is_multiple_of(11).then(|| UpscaleProbeRecord {
-            winner: "wgsl_fsr1".to_owned(),
-            neural_score: 0.123_456_7,
-            fsr_score: 1.0 / 3.0,
-            pages: 3,
-            version: 2,
-        }),
         updated_at,
     }
 }

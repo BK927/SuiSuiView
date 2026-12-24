@@ -4,7 +4,7 @@ use super::{
     settings_rendering, settings_tools, settings_view, SuiSuiViewApp,
 };
 use crate::core::i18n::I18n;
-use crate::core::state::{AppSettings, Language, RendererMode, WgpuUpscaleMethod};
+use crate::core::state::{AppSettings, Language, RendererMode};
 use egui::{self, RichText};
 
 /// egui temp-memory key for the settings draft held while a value is dragged.
@@ -401,9 +401,6 @@ impl SuiSuiViewApp {
             } else {
                 RendererMode::LowMemoryGlow
             };
-            if enable_gpu && draft.wgpu_upscale_method == WgpuUpscaleMethod::None {
-                draft.wgpu_upscale_method = WgpuUpscaleMethod::Auto;
-            }
             self.pending_gpu_acceleration = None;
             *changed = true;
         } else if cancel_clicked {

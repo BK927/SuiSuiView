@@ -234,10 +234,8 @@ impl SuiSuiViewApp {
                         });
                     });
                     let supported = self.gpu_effects_available
-                        && settings.wgpu_upscale_method
-                            != crate::core::state::WgpuUpscaleMethod::Auto
                         && super::realtime_sr::background::BackgroundRefiner::supports(
-                            settings.wgpu_upscale_method,
+                            settings.wgpu_upscale_method.resolved(),
                         );
                     ui.add_enabled(
                         supported || settings.background_refine,

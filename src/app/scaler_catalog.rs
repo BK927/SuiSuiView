@@ -1,5 +1,5 @@
-//! Settings-only browsing of the existing upscalers. Selection and Auto policy
-//! continue to belong to the existing display state and renderer.
+//! Settings-only browsing of the existing upscalers. Selection and the
+//! recommended choice continue to belong to the existing display state and renderer.
 use crate::core::i18n::I18n;
 use crate::core::state::WgpuUpscaleMethod;
 
@@ -38,7 +38,6 @@ pub(super) fn show(ui: &mut egui::Ui, selected: &mut WgpuUpscaleMethod, i18n: I1
     for family in ["Basic", "Anime4K", "ACNet", "CuNNy", "ArtCNN"] {
         let choices: Vec<_> = WgpuUpscaleMethod::SETTINGS_CHOICES
             .into_iter()
-            .filter(|method| *method != WgpuUpscaleMethod::None)
             .filter(|method| family_of(*method) == family)
             .filter(|method| match view {
                 CatalogView::Recommended => recommended(*method),
@@ -80,7 +79,8 @@ pub(super) fn show(ui: &mut egui::Ui, selected: &mut WgpuUpscaleMethod, i18n: I1
 fn recommended(method: WgpuUpscaleMethod) -> bool {
     matches!(
         method,
-        WgpuUpscaleMethod::Auto
+        WgpuUpscaleMethod::Recommended
+            | WgpuUpscaleMethod::None
             | WgpuUpscaleMethod::WgslFsr1EasuRcas
             | WgpuUpscaleMethod::Cunny4x12Soft
             | WgpuUpscaleMethod::WgslAnime4kV32CnnX2M

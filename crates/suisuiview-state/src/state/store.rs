@@ -328,7 +328,6 @@ impl StateStore {
             smart_spread_phase: 0,
             path_positions: BTreeMap::new(),
             page_bookmarks: Vec::new(),
-            upscale_probe: None,
             updated_at: now,
         });
 

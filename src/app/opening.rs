@@ -651,7 +651,6 @@ impl SuiSuiViewApp {
         self.sibling_book_visual_pending = true;
         self.sibling_book_wgpu_present_wait = None;
         self.sibling_book_visual_hold_until = None;
-        self.seed_upscale_decision_from_record(&book_id);
         // Only when the book opens in the strip; otherwise on entering it.
         self.kick_strip_dim_scan();
         self.insert_seeded_page_if_current(seeded_page);

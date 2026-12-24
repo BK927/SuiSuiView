@@ -238,8 +238,6 @@ fn prepare_book_for_open_does_not_turn_a_manual_bookmark_into_resume() {
 
 #[test]
 fn ui_finalize_keeps_new_ui_resume_and_fresh_manual_metadata() {
-    use super::super::{UpscaleProbeRecord, UPSCALE_PROBE_VERSION};
-
     let base = unique_base("accept-prepared-open");
     let path = Path::new("C:/synthetic/shared.cbz");
     let mut ui = store_at(&base);
@@ -284,16 +282,6 @@ fn ui_finalize_keeps_new_ui_resume_and_fresh_manual_metadata() {
             Some("003.jpg".into()),
         )
         .unwrap();
-    let probe = UpscaleProbeRecord {
-        winner: "wgsl_fsr1_easu_rcas".into(),
-        neural_score: 0.9,
-        fsr_score: 0.95,
-        pages: 2,
-        version: UPSCALE_PROBE_VERSION,
-    };
-    other
-        .set_book_upscale_probe("zip:prepared", probe.clone())
-        .unwrap();
     let hint = background
         .discover_book_record_adoption("zip:prepared", path)
         .unwrap();
@@ -320,7 +308,6 @@ fn ui_finalize_keeps_new_ui_resume_and_fresh_manual_metadata() {
     assert_eq!(accepted.last_page_name.as_deref(), Some("010.jpg"));
     assert_eq!(accepted.page_bookmarks.len(), 1);
     assert_eq!(accepted.page_bookmarks[0].title, "Fresh manual mark");
-    assert_eq!(accepted.upscale_probe, Some(probe));
 }
 
 #[test]

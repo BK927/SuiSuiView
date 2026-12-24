@@ -326,7 +326,7 @@ mod tests {
     }
     #[test]
     fn auto_and_artcnn_are_not_background_manual_methods() {
-        assert!(!BackgroundRefiner::supports(WgpuUpscaleMethod::Auto));
+        assert!(!BackgroundRefiner::supports(WgpuUpscaleMethod::Recommended));
         assert!(!BackgroundRefiner::supports(
             WgpuUpscaleMethod::WgslArtcnnC4F16
         ));
