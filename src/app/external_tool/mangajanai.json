@@ -1,0 +1,10 @@
+{
+  "connection": 1,
+  "id": "mangajanai",
+  "name": "MangaJaNai",
+  "kind": "upscale",
+  "homepage": "https://github.com/the-database/MangaJaNaiCLI",
+  "program": "mangajanai.exe",
+  "run": ["{in}", "-o", "{out}", "--no-config", "--preset", "manga", "--format", "png"],
+  "network": false
+}

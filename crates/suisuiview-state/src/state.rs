@@ -493,6 +493,12 @@ pub struct AppSettings {
     /// the file's Windows default app.
     #[serde(default)]
     pub external_editor_path: String,
+    /// Programs chosen for connected image tools, by connection id.
+    #[serde(default)]
+    pub tool_programs: BTreeMap<String, String>,
+    /// Connection id of the image tool that redraws enlarged pages. Empty: off.
+    #[serde(default)]
+    pub upscale_tool: String,
 }
 
 impl AppSettings {
@@ -650,6 +656,8 @@ impl Default for AppSettings {
             default_app_hint_shown: false,
             slideshow_interval_secs: default_slideshow_interval_secs(),
             external_editor_path: String::new(),
+            tool_programs: BTreeMap::new(),
+            upscale_tool: String::new(),
         }
     }
 }

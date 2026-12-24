@@ -16,6 +16,7 @@
 //! the next open plans its first-page seed for.
 
 use super::animation::BookAnimationState;
+use super::external_tool::ToolPages;
 use super::overview::OverviewSession;
 use super::upscale_probe::PageProbeResult;
 use super::{
@@ -143,6 +144,8 @@ pub(in crate::app) struct ReaderSession {
     /// The corrected texture each page on screen was last painted from. It
     /// stands in while another decode of the same page is being corrected.
     pub(in crate::app) adjusted_on_screen: HashMap<PageId, (TextureCacheKey, TextureHandle)>,
+    /// Pictures a connected image tool made of this book's pages.
+    pub(in crate::app) tool_pages: ToolPages,
     /// Zoom of the last settled paged paint (see `shown_zoom`).
     pub(in crate::app) painted_zoom: Option<f32>,
     pub(in crate::app) queued_page_turns: Option<QueuedPageTurns>,
@@ -211,6 +214,7 @@ impl ReaderSession {
             position_unknown: false,
             smart_page_reached_by: PageTurnKind::Jump,
             adjusted_on_screen: HashMap::new(),
+            tool_pages: ToolPages::default(),
             painted_zoom: None,
             queued_page_turns: None,
             page_turn_paint_hold: false,

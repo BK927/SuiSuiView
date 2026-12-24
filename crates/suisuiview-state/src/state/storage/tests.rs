@@ -825,8 +825,8 @@ fn an_unreadable_app_state_document_is_kept_aside_and_replaced() {
 }
 
 /// Settings added after a document was written (the default-app hint, the
-/// slideshow interval and the external editor) load with their defaults, and
-/// the settings the document holds are kept.
+/// slideshow interval, the external editor and image tools) load with their
+/// defaults, and the settings the document holds are kept.
 #[test]
 fn an_app_state_document_without_newer_settings_loads_their_defaults() {
     let base = unique_base("older-document");
@@ -840,6 +840,8 @@ fn an_app_state_document_without_newer_settings_loads_their_defaults() {
             "default_app_hint_shown",
             "slideshow_interval_secs",
             "external_editor_path",
+            "tool_programs",
+            "upscale_tool",
         ] {
             assert!(settings.remove(key).is_some(), "{key}");
         }
@@ -856,6 +858,8 @@ fn an_app_state_document_without_newer_settings_loads_their_defaults() {
     assert!(!settings.default_app_hint_shown);
     assert_eq!(settings.slideshow_interval_secs, 5);
     assert!(settings.external_editor_path.is_empty());
+    assert!(settings.tool_programs.is_empty());
+    assert!(settings.upscale_tool.is_empty());
     drop(store);
     remove_base(&base);
 }

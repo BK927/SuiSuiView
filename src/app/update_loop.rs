@@ -62,6 +62,7 @@ impl SuiSuiViewApp {
         }
         self.drain_overview_events(ctx);
         self.poll_external_open();
+        self.collect_tool_run();
         self.poll_print_job();
         crate::core::plugin::runtime::maybe_stop_idle_hosts(Duration::from_secs(300));
         if self.loader_pending {
@@ -145,6 +146,7 @@ impl SuiSuiViewApp {
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("post_viewer");
         self.request_upcoming_cpu_adjustments();
+        self.drive_external_tool(ctx);
         self.prewarm_neighbor_textures(ctx);
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         perf::record_app_update_phase(phase_started, "prewarm_neighbor_textures");

@@ -1,3 +1,4 @@
+use super::super::external_tool::{self, ToolStatus};
 use super::super::viewer::{
     CurrentViewState, PrepareScaleState, UpscaleDecisionOrigin, WgpuScaleState,
 };
@@ -242,6 +243,9 @@ impl SuiSuiViewApp {
                     })
                     .response
                     .on_disabled_hover_text(i18n.text("topbar.scale.wgpu_disabled"));
+                    if gpu_enabled {
+                        self.show_tool_row(ctx, ui, i18n);
+                    }
                 })
                 .response
             })
@@ -291,6 +295,39 @@ impl SuiSuiViewApp {
                 }
             }
         });
+    }
+
+    /// Connected upscalers, once the user chose their program in settings.
+    fn show_tool_row(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, i18n: I18n) {
+        for connection in external_tool::connection::built_in() {
+            if external_tool::tool_program(&self.settings, &connection.id).is_none() {
+                continue;
+            }
+            ui.separator();
+            let mut on = self.settings.upscale_tool == connection.id;
+            let label = i18n.with_vars("topbar.scale.tool", &[("tool", connection.name.clone())]);
+            if ui.checkbox(&mut on, label).changed() {
+                let mut settings = self.settings.clone();
+                settings.upscale_tool = if on {
+                    connection.id.clone()
+                } else {
+                    String::new()
+                };
+                self.apply_settings(ctx, settings);
+            }
+            if on {
+                let status = match self.tool_status() {
+                    ToolStatus::Idle => i18n.text("topbar.scale.tool.idle"),
+                    ToolStatus::Working => i18n.text("topbar.scale.tool.working"),
+                    ToolStatus::Shown => i18n.text("topbar.scale.tool.shown"),
+                    ToolStatus::Paused(error) => i18n.with_vars(
+                        "topbar.scale.tool.paused",
+                        &[("reason", external_tool::tool_error_text(&error, i18n))],
+                    ),
+                };
+                ui.label(RichText::new(status).size(12.0).color(theme::TEXT_MUTED));
+            }
+        }
     }
 
     fn show_wgpu_upscale_row(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, i18n: I18n) {

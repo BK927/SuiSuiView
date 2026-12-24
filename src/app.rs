@@ -30,6 +30,7 @@ mod delete_dialog;
 mod deletion;
 mod edge_prompt;
 mod external_open;
+mod external_tool;
 pub(crate) mod fast_start;
 #[cfg(target_os = "windows")]
 mod file_associations;
@@ -57,6 +58,7 @@ mod settings_performance;
 mod settings_plugins;
 mod settings_reading;
 mod settings_rendering;
+mod settings_tools;
 mod settings_view;
 mod sibling_books;
 mod slideshow;
@@ -283,6 +285,8 @@ pub struct SuiSuiViewApp {
     turn_input: edge_prompt::TurnInput,
     /// The result of an "Open in external editor" still in progress.
     external_open: background_job::BackgroundJob<Result<(), String>>,
+    /// The connected image tool and its run in progress.
+    external_tool: external_tool::ExternalTool,
     /// The print dialog and job, while open; the slideshow waits for it.
     print_job: print::PrintJob,
     /// A delete of the current file still running; input waits for it.
@@ -452,6 +456,7 @@ impl SuiSuiViewApp {
             slideshow: None,
             turn_input: edge_prompt::TurnInput::Press,
             external_open: Default::default(),
+            external_tool: Default::default(),
             print_job: Default::default(),
             delete_job: None,
             // Both stages start on Glow; the WGPU stage patches these in

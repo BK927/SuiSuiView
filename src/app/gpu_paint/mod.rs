@@ -33,8 +33,9 @@ pub(super) use inspection::GpuInspection;
 pub(in crate::app) mod display_status;
 pub(in crate::app) mod refine;
 
+pub(in crate::app) use request::fit_mode_allows_display_upscale;
 #[cfg(test)]
-use request::{fit_mode_allows_display_upscale, wgpu_upscale_method_from_settings};
+use request::wgpu_upscale_method_from_settings;
 
 // Re-exported into the coordination module solely so the `tests` submodule can reach the
 // pool/pass helpers through its `use super::*` glob after the split.

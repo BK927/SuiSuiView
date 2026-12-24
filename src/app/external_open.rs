@@ -256,6 +256,7 @@ pub(in crate::app) fn spawn_startup_cleanup() {
             if let Ok(dir) = temp_dir() {
                 prune_old_copies(&dir, SystemTime::now(), TEMP_MAX_AGE);
             }
+            super::external_tool::remove_leftovers();
         });
 }
 

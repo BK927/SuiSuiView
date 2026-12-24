@@ -1,9 +1,9 @@
 //! App-side quality policy and assembly of immutable GPU paint callbacks.
 use super::{
     draw_id, GpuEffectCallback, GpuOriginalInspectionCleanupCallback, GpuPaintRequest,
-    GpuPoolBudgets,
+    GpuPaintSourceKey, GpuPoolBudgets,
 };
-use crate::app::SuiSuiViewApp;
+use crate::app::{PageCacheKey, SuiSuiViewApp};
 use crate::core::deband::ResolvedDeband;
 use crate::core::state::{FitMode, GpuEffectMode, RendererMode, WgpuUpscaleMethod};
 use egui::Rect;
@@ -15,6 +15,16 @@ impl SuiSuiViewApp {
         self.session.book_id.hash(&mut hasher);
         self.session.opened_path.hash(&mut hasher);
         hasher.finish()
+    }
+
+    /// The source key of a picture an external tool made for `page`. The GPU
+    /// caches know a source only by this key, so the tool's pixels and the
+    /// page's own must never share one.
+    pub(in crate::app) fn tool_paint_source_key(&self, page: PageCacheKey) -> GpuPaintSourceKey {
+        GpuPaintSourceKey {
+            book: self.gpu_paint_book_key() ^ 0x746f_6f6c_7069_6373,
+            page,
+        }
     }
 
     pub(in crate::app) fn active_wgpu_upscale_method(&self) -> WgpuUpscaleMethod {
@@ -152,7 +162,7 @@ impl SuiSuiViewApp {
     }
 }
 
-pub(super) fn fit_mode_allows_display_upscale(fit_mode: FitMode) -> bool {
+pub(in crate::app) fn fit_mode_allows_display_upscale(fit_mode: FitMode) -> bool {
     !matches!(fit_mode, FitMode::Manual | FitMode::Original)
 }
 

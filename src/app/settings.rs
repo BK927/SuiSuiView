@@ -1,7 +1,7 @@
 use super::ui::{dialog, icons, theme};
 use super::{
     gpu_paint, platform, settings_input, settings_performance, settings_plugins,
-    settings_rendering, settings_view, SuiSuiViewApp,
+    settings_rendering, settings_tools, settings_view, SuiSuiViewApp,
 };
 use crate::core::i18n::I18n;
 use crate::core::state::{AppSettings, Language, RendererMode, WgpuUpscaleMethod};
@@ -249,6 +249,13 @@ impl SuiSuiViewApp {
                                         );
                                     }
                                     SettingsSection::Plugins => {
+                                        settings_tools::show_tool_settings(
+                                            ui,
+                                            &mut draft,
+                                            &mut changed,
+                                            i18n,
+                                        );
+                                        ui.add_space(8.0);
                                         settings_plugins::show_plugin_settings(
                                             ui,
                                             &mut draft,

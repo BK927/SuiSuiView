@@ -386,7 +386,8 @@ position and page bookmarks are saved in one database file, `suisuiview.db`.
   and camera RAW are listed, and selected by default, only when the Windows
   codec for them is installed; the MSI does not register them by default and
   the Store edition does not declare them.
-- Plugins: lists the plugins installed in the profile's `plugins` folder, what
+- Plugins: connects image tools you installed (see Image tools below) and lists
+  the plugins installed in the profile's `plugins` folder, what
   each one opens and the permissions it declares, and turns them on or off.
   Installed plugins stay off until you enable them. A plugin's own settings
   (for example image quality) are edited here too; a change restarts that
@@ -434,6 +435,26 @@ next start shows a small hint in the corner of the window that points to this
 section. It never blocks reading, and it is shown only once. The MSI's finish
 page also has a Launch SuiSuiView checkbox, on by default, and an Open
 Windows Default Apps checkbox, off by default.
+
+## Image tools
+
+SuiSuiView can hand pages that are shown larger than their source to an upscaler
+you installed yourself. The page appears at once, and the tool's picture takes
+its place when it is ready; the next two page turns are prepared in advance.
+
+[MangaJaNaiCLI](https://github.com/the-database/MangaJaNaiCLI) is the first
+supported tool. Set it up from its homepage, then choose `mangajanai.exe` in
+Settings > Plugins, use Try it, and turn it on there or in the scale menu.
+
+- It needs GPU acceleration (WGPU) and works in fit-page, fit-width and
+  fit-height views. Manual zoom and original size show the page's own pixels.
+- Pages are written to a temporary folder in the app's cache only while the tool
+  runs and are deleted right after. Results stay in memory and are gone when the
+  book closes. Your files are never changed.
+- A tool runs with your user permissions, and Settings shows the exact command.
+  SuiSuiView does not download, update or bundle tools or models. Tools and
+  models have their own licenses; the MangaJaNai models are for non-commercial
+  use only.
 
 ## Plugins
 

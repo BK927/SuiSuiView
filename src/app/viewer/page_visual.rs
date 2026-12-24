@@ -2,7 +2,7 @@
 use super::*;
 
 impl SuiSuiViewApp {
-    pub(super) fn page_visual(
+    pub(in crate::app) fn page_visual(
         &mut self,
         ctx: &egui::Context,
         index: usize,
@@ -139,13 +139,28 @@ impl SuiSuiViewApp {
                 best_key.target_long_edge,
                 true,
             );
+            // Only the pixels change hands: size, effects and scaling treat
+            // the tool's picture as this page with more detail.
+            let picture = self.tool_picture(best_key, &page, max_side);
+            let (source_key, image_size, pixels) = match picture {
+                Some(picture) => (
+                    self.tool_paint_source_key(best_key),
+                    picture.size,
+                    picture.pixels,
+                ),
+                None => (
+                    GpuPaintSourceKey {
+                        book: self.gpu_paint_book_key(),
+                        page: best_key,
+                    },
+                    page.image_size(),
+                    page.pixels.clone(),
+                ),
+            };
             return PageVisual::ReadyGpu {
-                source_key: GpuPaintSourceKey {
-                    book: self.gpu_paint_book_key(),
-                    page: best_key,
-                },
-                image_size: page.image_size(),
-                pixels: page.pixels.clone(),
+                source_key,
+                image_size,
+                pixels,
                 size: transformed_page_size(
                     page.original_width as f32,
                     page.original_height as f32,
