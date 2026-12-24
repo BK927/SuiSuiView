@@ -14,6 +14,7 @@ pub(in crate::app) mod theme;
 mod top_bar;
 mod top_bar_groups;
 mod top_bar_overflow;
+mod top_bar_plugins;
 mod top_bar_scalers;
 
 pub(in crate::app) use bookmark_missing::{

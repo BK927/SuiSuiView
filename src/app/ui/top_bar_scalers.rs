@@ -300,7 +300,11 @@ impl SuiSuiViewApp {
                     .response
                     .on_disabled_hover_text(i18n.text("topbar.scale.wgpu_disabled"));
                     if gpu_enabled {
-                        self.show_tool_row(ctx, ui, i18n);
+                        for (key, name) in self.tools_set_up(i18n) {
+                            ui.separator();
+                            let label = i18n.with_vars("topbar.scale.tool", &[("tool", name)]);
+                            self.show_tool_toggle(ctx, ui, key, label);
+                        }
                     }
                 })
                 .response
@@ -353,42 +357,49 @@ impl SuiSuiViewApp {
         });
     }
 
-    /// Upscalers of plugins that were turned on, and the way to add one.
-    fn show_tool_row(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, i18n: I18n) {
-        let tools: Vec<(String, String)> = self
-            .page_tools
+    /// Key and name of each upscaler a plugin adds and whose program is known.
+    pub(in crate::app::ui) fn tools_set_up(&self, i18n: I18n) -> Vec<(String, String)> {
+        self.page_tools
             .iter()
             .filter(|tool| external_tool::tool_program(&self.settings, tool).is_some())
             .map(|tool| (tool.key(), external_tool::tool_name(&tool.name, i18n)))
-            .collect();
-        for (id, name) in tools {
-            ui.separator();
-            let mut on = self.settings.upscale_tool == id;
-            let label = i18n.with_vars("topbar.scale.tool", &[("tool", name)]);
-            if ui.checkbox(&mut on, label).changed() {
-                let mut settings = self.settings.clone();
-                settings.upscale_tool = if on { id } else { String::new() };
-                self.apply_settings(ctx, settings);
-            }
-            if on {
-                let status = match self.tool_status() {
-                    ToolStatus::Idle => i18n.text("topbar.scale.tool.idle"),
-                    ToolStatus::Working => i18n.text("topbar.scale.tool.working"),
-                    ToolStatus::Shown => i18n.text("topbar.scale.tool.shown"),
-                    ToolStatus::Paused(error) => i18n.with_vars(
-                        "topbar.scale.tool.paused",
-                        &[("reason", external_tool::tool_error_text(&error, i18n))],
-                    ),
-                };
-                ui.label(RichText::new(status).size(12.0).color(theme::TEXT_MUTED));
-            }
+            .collect()
+    }
+
+    /// The box that turns an upscaler on, and what it is doing. The scale menu
+    /// and the plugin menu both have it.
+    pub(in crate::app::ui) fn show_tool_toggle(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        key: String,
+        label: String,
+    ) {
+        let i18n = self.i18n();
+        let mut on = self.settings.upscale_tool == key;
+        let label = RichText::new(label).color(theme::TEXT_PRIMARY);
+        if ui.checkbox(&mut on, label).changed() {
+            let mut settings = self.settings.clone();
+            settings.upscale_tool = if on { key } else { String::new() };
+            self.apply_settings(ctx, settings);
         }
-        ui.separator();
-        if ui.button(i18n.text("topbar.scale.tool.add")).clicked() {
-            ui.close();
-            if let Some(path) = crate::app::add_plugin::pick_plugin(i18n) {
-                crate::app::add_plugin::request(ctx, path);
-            }
+        if on {
+            let status = match self.tool_status() {
+                ToolStatus::Idle => i18n.text("topbar.scale.tool.idle"),
+                ToolStatus::Working => i18n.text("topbar.scale.tool.working"),
+                ToolStatus::Shown => i18n.text("topbar.scale.tool.shown"),
+                ToolStatus::Paused(error) => i18n.with_vars(
+                    "topbar.scale.tool.paused",
+                    &[("reason", external_tool::tool_error_text(&error, i18n))],
+                ),
+            };
+            ui.horizontal(|ui| {
+                // Under the name, not under the box.
+                let spacing = ui.spacing();
+                let beside = spacing.icon_width + spacing.icon_spacing - spacing.item_spacing.x;
+                ui.add_space(beside.max(0.0));
+                ui.label(RichText::new(status).size(12.0).color(theme::TEXT_MUTED));
+            });
         }
     }
 

@@ -167,6 +167,8 @@ pub struct TopBarItems {
     #[serde(default)]
     pub compare: bool,
     #[serde(default = "default_true")]
+    pub plugins: bool,
+    #[serde(default = "default_true")]
     pub bookmarks: bool,
 }
 
@@ -178,6 +180,7 @@ impl Default for TopBarItems {
             view: true,
             adjust: true,
             compare: false,
+            plugins: true,
             bookmarks: true,
         }
     }

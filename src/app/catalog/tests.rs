@@ -1,7 +1,7 @@
 //! Drives the catalog view and thumbnail cache against a fake plugin served
 //! through the process-wide runtime. One test owns the global runtime.
 
-use super::browse::{paint_thumbnail, Fit, Keys, Look, Outcome};
+use super::browse::{picture_of, Keys, Look, Outcome};
 use super::thumbnails::{Thumbnail, ThumbnailCache, ThumbnailKey};
 use super::{CatalogPanel, CatalogView, Progress};
 use crate::app::overview::grid::GridStep;
@@ -114,7 +114,7 @@ fn endless_empty_catalog(io: FakeIo) {
     })
 }
 
-fn install_runtime() -> (std::path::PathBuf, FakeStats) {
+pub(in crate::app) fn install_runtime() -> (std::path::PathBuf, FakeStats) {
     install_runtime_with(catalog_plugin(png_bytes()))
 }
 
@@ -178,7 +178,6 @@ fn frame(ctx: &egui::Context, panel: &mut CatalogPanel, keys: Keys) -> (Option<O
     let look = Look {
         i18n: I18n::from_language(Language::EnUs),
         decode: DecodeOptions::default(),
-        has_book: true,
         as_list: false,
     };
     let mut outcome = None;
@@ -280,23 +279,16 @@ fn the_catalog_view_loads_pages_filters_and_thumbnails_through_the_runtime() {
     let mut thumbnails = ThumbnailCache::default();
     let i18n = I18n::from_language(Language::EnUs);
     let item = view.items[0].clone();
-    let _ = ctx.run(egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(76.0, 100.0));
-            paint_thumbnail(
-                ui,
-                ctx,
-                rect,
-                Fit::Cover,
-                "synth",
-                &item,
-                &mut thumbnails,
-                false,
-                DecodeOptions::default(),
-                i18n,
-            );
-        });
-    });
+    let hidden = picture_of(
+        &ctx,
+        "synth",
+        &item,
+        &mut thumbnails,
+        false,
+        DecodeOptions::default(),
+        i18n,
+    );
+    assert!(hidden.is_err());
     std::thread::sleep(Duration::from_millis(50));
     assert!(stats
         .received_method(method::CATALOG_READ_THUMBNAIL)
@@ -398,7 +390,7 @@ fn a_book_is_picked_with_the_keys_and_the_list_is_kept_for_the_way_back() {
     .into();
     panel.open(&ctx, runtime::current().unwrap().catalogs());
     let (_, texts) = frame(&ctx, &mut panel, Keys::default());
-    for shown in ["red", "green", "12 / 36", "Reading", "Back to the book"] {
+    for shown in ["red", "green", "12 / 36", "Reading"] {
         assert!(texts.contains(shown), "{shown} is missing in {texts}");
     }
     assert_eq!(lists(), before, "coming back asks the plugin for nothing");

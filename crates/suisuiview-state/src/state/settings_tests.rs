@@ -120,6 +120,7 @@ fn top_bar_items_partial_json_defaults_missing_groups_to_visible() {
     assert!(state.settings.top_bar_items.view);
     assert!(state.settings.top_bar_items.adjust);
     assert!(!state.settings.top_bar_items.compare);
+    assert!(state.settings.top_bar_items.plugins);
     assert!(state.settings.top_bar_items.bookmarks);
 }
 
@@ -132,6 +133,7 @@ fn top_bar_items_round_trip() {
             view: false,
             adjust: true,
             compare: false,
+            plugins: false,
             bookmarks: true,
         },
         ..AppSettings::default()

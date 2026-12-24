@@ -7,6 +7,7 @@ const VIEW_GROUP_WIDTH: f32 = 300.0;
 const ADJUST_GROUP_WIDTH: f32 = 120.0;
 // Only the on/off toggle: the comparison controls live in their own panel.
 const COMPARE_GROUP_WIDTH: f32 = 120.0;
+const PLUGINS_GROUP_WIDTH: f32 = 44.0;
 const BOOKMARKS_GROUP_WIDTH: f32 = 78.0;
 // Two arrows, the page number and the overview button.
 const PAGE_BASE_WIDTH: f32 = 192.0;
@@ -19,16 +20,18 @@ pub(in crate::app::ui) enum TopBarGroup {
     View,
     Adjust,
     Compare,
+    Plugins,
     Bookmarks,
 }
 
 impl TopBarGroup {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Open,
         Self::Page,
         Self::View,
         Self::Adjust,
         Self::Compare,
+        Self::Plugins,
         Self::Bookmarks,
     ];
 
@@ -39,6 +42,7 @@ impl TopBarGroup {
             Self::View => items.view,
             Self::Adjust => items.adjust,
             Self::Compare => items.compare,
+            Self::Plugins => items.plugins,
             Self::Bookmarks => items.bookmarks,
         }
     }
@@ -77,6 +81,8 @@ pub(in crate::app::ui) fn responsive_top_bar_layout(
         TopBarGroup::Compare,
         TopBarGroup::Adjust,
         TopBarGroup::View,
+        // As narrow as the More button, so taking it out first would gain nothing.
+        TopBarGroup::Plugins,
         TopBarGroup::Open,
         TopBarGroup::Bookmarks,
         TopBarGroup::Page,
@@ -131,6 +137,7 @@ fn group_width(group: TopBarGroup, page_count: usize) -> f32 {
         TopBarGroup::View => VIEW_GROUP_WIDTH,
         TopBarGroup::Adjust => ADJUST_GROUP_WIDTH,
         TopBarGroup::Compare => COMPARE_GROUP_WIDTH,
+        TopBarGroup::Plugins => PLUGINS_GROUP_WIDTH,
         TopBarGroup::Bookmarks => BOOKMARKS_GROUP_WIDTH,
     }
 }
@@ -152,6 +159,7 @@ mod tests {
             view: true,
             adjust: true,
             compare: true,
+            plugins: true,
             bookmarks: true,
         }
     }
@@ -164,6 +172,7 @@ mod tests {
             view: false,
             adjust: true,
             compare: false,
+            plugins: false,
             bookmarks: true,
         };
 
@@ -187,6 +196,7 @@ mod tests {
             view: false,
             adjust: false,
             compare: false,
+            plugins: false,
             bookmarks: false,
         })
         .collect();
@@ -206,6 +216,7 @@ mod tests {
                 TopBarGroup::View,
                 TopBarGroup::Adjust,
                 TopBarGroup::Compare,
+                TopBarGroup::Plugins,
                 TopBarGroup::Bookmarks,
             ]
         );
@@ -218,7 +229,12 @@ mod tests {
 
         assert_eq!(
             layout.inline_groups,
-            vec![TopBarGroup::Open, TopBarGroup::Page, TopBarGroup::Bookmarks]
+            vec![
+                TopBarGroup::Open,
+                TopBarGroup::Page,
+                TopBarGroup::Plugins,
+                TopBarGroup::Bookmarks
+            ]
         );
         assert_eq!(
             layout.overflow_groups,
@@ -239,6 +255,7 @@ mod tests {
                 TopBarGroup::View,
                 TopBarGroup::Adjust,
                 TopBarGroup::Compare,
+                TopBarGroup::Plugins,
                 TopBarGroup::Bookmarks,
             ]
         );
@@ -253,6 +270,7 @@ mod tests {
                 view: false,
                 adjust: true,
                 compare: false,
+                plugins: false,
                 bookmarks: true,
             },
             60.0,
@@ -280,13 +298,18 @@ mod tests {
         );
         assert_eq!(
             layout.overflow_groups,
-            vec![TopBarGroup::View, TopBarGroup::Adjust, TopBarGroup::Compare]
+            vec![
+                TopBarGroup::View,
+                TopBarGroup::Adjust,
+                TopBarGroup::Compare,
+                TopBarGroup::Plugins
+            ]
         );
     }
 
     #[test]
     fn responsive_top_bar_layout_overflows_compare_first() {
-        let layout = responsive_top_bar_layout(all_items(), 980.0, 120);
+        let layout = responsive_top_bar_layout(all_items(), 1040.0, 120);
 
         assert_eq!(
             layout.inline_groups,
@@ -295,6 +318,7 @@ mod tests {
                 TopBarGroup::Page,
                 TopBarGroup::View,
                 TopBarGroup::Adjust,
+                TopBarGroup::Plugins,
                 TopBarGroup::Bookmarks,
             ]
         );

@@ -190,15 +190,6 @@ impl SuiSuiViewApp {
                     self.open_folder_dialog();
                     ui.close();
                 }
-                for entry in self.plugin_catalogs() {
-                    let label = crate::app::catalog::entry_label(&entry, i18n);
-                    let label = icons::icon_text(icons::PUZZLE_PIECE, &label);
-                    if ui.button(label).clicked() {
-                        let ctx = ui.ctx().clone();
-                        self.open_catalog_entry(&ctx, Some(entry));
-                        ui.close();
-                    }
-                }
 
                 ui.separator();
                 ui.label(RichText::new(i18n.text("topbar.recent")).color(theme::TEXT_MUTED));
@@ -231,7 +222,7 @@ impl SuiSuiViewApp {
         if let Some(entry) = self.catalog_of_current_book() {
             let name = crate::app::catalog::entry_label(&entry, i18n);
             let tooltip = i18n.with_vars("catalog.open_named", &[("name", name)]);
-            let button = icon_button(icons::PUZZLE_PIECE, icons::IconStyle::Regular, 18.0);
+            let button = icon_button(icons::LIBRARY, icons::IconStyle::Regular, 18.0);
             if ui.add(button).on_hover_text(tooltip).clicked() {
                 let ctx = ui.ctx().clone();
                 self.open_catalog_entry(&ctx, Some(entry));

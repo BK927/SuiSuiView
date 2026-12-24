@@ -387,8 +387,8 @@ position and page bookmarks are saved in one database file, `suisuiview.db`.
   codec for them is installed; the MSI does not register them by default and
   the Store edition does not declare them.
 - Plugins: adds plugins (see Plugins below), lists what each one does, and turns
-  them on or off. Details shows the program, the command and the permissions it
-  declares. A plugin's own settings
+  them on or off. Details shows whether it is running, the program, the command
+  and the permissions it declares. A plugin's own settings
   (for example image quality) are edited here too; a change restarts that
   plugin, and books already open keep reading. Buttons a plugin declares (for
   example Log in) appear under it once it is enabled, with the plugin's reply.
@@ -444,8 +444,12 @@ or a source of books from a remote place or a file type SuiSuiView cannot read.
 | --- | --- |
 | [MangaJaNai](https://github.com/BK927/suisuiview-mangajanai) | Restores the screentones and lines of manga. Its models are for non-commercial use only. |
 
-To add one, drop its `plugin.json` or its folder on the window, or use Settings >
-Plugins > Add plugin. One window shows what it is and which program it starts;
+The puzzle piece in the toolbar holds everything plugins offer: their book lists,
+the switches of their upscalers, Add plugin and the plugin settings. It can be
+hidden under View > Toolbar.
+
+To add one, drop its `plugin.json` or its folder on the window, or use Add plugin
+in that menu. One window shows what it is and which program it starts;
 **Test and turn on** does the rest. Writing one takes no more than a
 `plugin.json` if a command-line tool already does the work:
 [PLUGINS.md](PLUGINS.md) is the guide for authors.
@@ -487,7 +491,7 @@ Plugins > Add plugin. One window shows what it is and which program it starts;
   7Z/CB7, RAR/CBR or JPEG; those extensions are ignored and shown under the
   plugin in Settings.
 - A plugin can offer book lists (for example a board or a library). They appear
-  by name in the toolbar's Open menu and in the right-click menu, and fill the
+  by name in the toolbar's plugin menu and in the right-click menu, and fill the
   window with covers, or with rows if you prefer. Books you started show how far
   you read. Click one to open it, or use the arrow keys and Enter; Escape goes
   back to the book you were reading.

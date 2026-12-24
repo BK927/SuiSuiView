@@ -36,6 +36,8 @@ pub(in crate::app) struct CatalogPanel {
     revealed: HashSet<String>,
     thumbnails: ThumbnailCache,
     progress: HashMap<String, Progress>,
+    /// The book behind the list, marked in it.
+    open_book: Option<PathBuf>,
     /// The pass that opened the list.
     opened_pass: Option<u64>,
 }
@@ -257,6 +259,11 @@ impl SuiSuiViewApp {
         }
         self.session.edge_prompt = None;
         self.catalog.progress = self.catalog_progress();
+        self.catalog.open_book = self
+            .session
+            .source
+            .as_ref()
+            .map(|source| source.source_path().to_path_buf());
         self.catalog.open(ctx, self.plugin_catalogs());
         self.catalog.opened_pass = Some(ctx.cumulative_pass_nr());
         let shown = self.catalog.view.as_ref().map(|view| &view.entry);
@@ -316,7 +323,6 @@ impl SuiSuiViewApp {
         let look = Look {
             i18n: self.i18n(),
             decode: self.decode_options(),
-            has_book: self.session.source.is_some(),
             as_list: self.settings.catalog_as_list,
         };
         // The keys of the pass that opened it were meant for the viewer.

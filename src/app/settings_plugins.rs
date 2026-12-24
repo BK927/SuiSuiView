@@ -17,6 +17,7 @@ use crate::core::plugin::registry::{default_plugins_dir, InstalledPlugin, Proble
 use crate::core::plugin::runtime::{self, PluginRuntime};
 use crate::core::plugin::settings::SettingsProblem;
 use crate::core::state::{AppSettings, RendererMode};
+use egui::collapsing_header::CollapsingState;
 use egui::RichText;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -26,6 +27,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 static SCAN_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 /// Lists plugins and links the guide for authors.
 const PLUGINS_URL: &str = "https://github.com/BK927/SuiSuiView#plugins";
+/// Tall enough for the Details button, so the name is level with it.
+const NAME_ROW_HEIGHT: f32 = 30.0;
 
 pub(in crate::app) fn show_plugin_settings(
     ui: &mut egui::Ui,
@@ -111,19 +114,11 @@ pub(in crate::app) fn show_plugin_settings(
 }
 
 fn show_folder_row(ui: &mut egui::Ui, i18n: I18n) {
-    let folder = default_plugins_dir();
-    ui.horizontal_wrapped(|ui| {
-        let shown = folder
-            .as_ref()
-            .map_or_else(|| "-".to_owned(), |folder| folder.display().to_string());
-        ui.label(muted(
-            i18n.with_vars("settings.plugins.folder", &[("path", shown)]),
-        ));
-    });
     ui.horizontal(|ui| {
-        if let Some(folder) = folder {
+        if let Some(folder) = default_plugins_dir() {
             if ui
                 .button(i18n.text("settings.plugins.open_folder"))
+                .on_hover_text(folder.display().to_string())
                 .clicked()
             {
                 // Creating the folder is file I/O, so it runs off the UI thread.
@@ -171,13 +166,27 @@ fn show_plugin(
         && upscaler
             .as_ref()
             .is_none_or(|tool| draft.upscale_tool == tool.key());
-    if ui
-        .checkbox(
-            &mut on,
-            RichText::new(manifest.name.resolve(locale)).strong(),
-        )
-        .changed()
-    {
+    let mut details = CollapsingState::load_with_default_open(
+        ui.ctx(),
+        ui.make_persistent_id(("plugin_details", id)),
+        false,
+    );
+    let row = egui::vec2(ui.available_width(), NAME_ROW_HEIGHT);
+    let level = egui::Layout::left_to_right(egui::Align::Center);
+    let switched = ui
+        .allocate_ui_with_layout(row, level, |ui| {
+            let name = RichText::new(manifest.name.resolve(locale)).strong();
+            let switched = ui.checkbox(&mut on, name).changed();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let button = egui::Button::new(i18n.text("settings.plugins.details"));
+                if ui.add(button.selected(details.is_open())).clicked() {
+                    details.toggle(ui);
+                }
+            });
+            switched
+        })
+        .inner;
+    if switched {
         match &upscaler {
             Some(tool) if on && !(known && tool_program(draft, tool).is_some()) => {
                 // Not agreed to yet, or its program is missing.
@@ -197,8 +206,18 @@ fn show_plugin(
             }
         }
     }
+    ui.visuals_mut().indent_has_left_vline = false;
     ui.indent(("plugin", id), |ui| {
-        ui.label(muted(contributions_text(manifest, locale, i18n)));
+        let summary = manifest.description.as_ref().map_or_else(
+            || contributions_text(manifest, locale, i18n),
+            |description| description.resolve(locale).to_owned(),
+        );
+        let summary = egui::Label::new(muted(summary));
+        ui.add(if details.is_open() {
+            summary.wrap()
+        } else {
+            summary.truncate()
+        });
         if upscaler.is_some() && !matches!(draft.renderer_mode, RendererMode::Wgpu) {
             ui.label(muted(i18n.text("settings.plugins.needs_wgpu")));
         }
@@ -215,23 +234,24 @@ fn show_plugin(
             ui.label(muted(settings_problem_text(problem, i18n)));
         }
         let existing_host = runtime.existing_host(id);
-        if let Some(status) = existing_host
-            .as_ref()
-            .map(|host| host.status())
-            .and_then(|status| status_text(status, i18n))
-        {
-            ui.label(RichText::new(status).color(theme::TEXT_PRIMARY));
+        let status = existing_host.as_ref().map(|host| host.status());
+        // Running is the normal state of a plugin in use; trouble is news.
+        if let Some(status) = status.filter(|status| *status != PluginStatus::Running) {
+            if let Some(status) = status_text(status, i18n) {
+                ui.label(RichText::new(status).color(theme::TEXT_PRIMARY));
+            }
         }
         show_plugin_options(ui, plugin, locale, i18n);
         show_plugin_actions(ui, runtime.is_enabled(id), plugin, locale, i18n);
-        egui::CollapsingHeader::new(muted(i18n.text("settings.plugins.details")))
-            .id_salt(("plugin_details", id))
-            .show(ui, |ui| {
-                show_plugin_details(ui, plugin, draft, changed, i18n);
-                if let Some(host) = existing_host.as_ref().filter(|host| host.has_stderr()) {
-                    show_plugin_log(ui, id, host, i18n);
-                }
-            });
+        details.show_body_unindented(ui, |ui| {
+            if status == Some(PluginStatus::Running) {
+                ui.label(muted(i18n.text("settings.plugins.status.running")));
+            }
+            show_plugin_details(ui, plugin, draft, changed, i18n);
+            if let Some(host) = existing_host.as_ref().filter(|host| host.has_stderr()) {
+                show_plugin_log(ui, id, host, i18n);
+            }
+        });
     });
 }
 
@@ -244,8 +264,10 @@ fn show_plugin_details(
 ) {
     let manifest = &plugin.manifest;
     let id = plugin.id();
-    if let Some(description) = &manifest.description {
-        ui.label(muted(description.resolve(plugin_locale(i18n)).to_owned()));
+    // Without a description this is the summary above.
+    if manifest.description.is_some() {
+        let locale = plugin_locale(i18n);
+        ui.label(muted(contributions_text(manifest, locale, i18n)));
     }
     ui.label(muted(format!("{id} {}", manifest.version)));
     ui.label(muted(permissions_text(manifest, i18n)));
@@ -636,11 +658,8 @@ pub(in crate::app) fn contributions_text(
 ) -> String {
     let mut parts = Vec::new();
     for source in &manifest.contributes.sources {
-        if let Some(scheme) = &source.scheme {
-            parts.push(i18n.with_vars(
-                "settings.plugins.remote_source",
-                &[("scheme", scheme.clone())],
-            ));
+        if source.scheme.is_some() {
+            parts.push(i18n.text("settings.plugins.remote_source"));
         } else {
             let extensions = source
                 .extensions

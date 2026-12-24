@@ -6,6 +6,7 @@ pub(in crate::app) const FILLED_FONT: &str = "suisuiview-fluent-icons-filled";
 
 // Some Fluent regular/filled glyphs share codepoints, but not all of them do.
 // Use the matching filled constant when a glyph has separate regular/filled codes.
+pub(in crate::app) const ADD: char = '\u{F10A}';
 pub(in crate::app) const BOOKMARK: char = '\u{F1F6}';
 pub(in crate::app) const BOOKMARK_FILLED: char = BOOKMARK;
 pub(in crate::app) const CHEVRON_LEFT: char = '\u{F2AB}';
@@ -24,6 +25,7 @@ pub(in crate::app) const IMAGE_SPLIT: char = '\u{F0531}';
 pub(in crate::app) const IMAGE_SPLIT_FILLED: char = '\u{F05AA}';
 pub(in crate::app) const INFO: char = '\u{F4A4}';
 pub(in crate::app) const KEYBOARD: char = '\u{F4B9}';
+pub(in crate::app) const LIBRARY: char = '\u{F4D3}';
 pub(in crate::app) const MORE_HORIZONTAL: char = '\u{E824}';
 pub(in crate::app) const PIN: char = '\u{F602}';
 pub(in crate::app) const PIN_FILLED: char = '\u{F60C}';

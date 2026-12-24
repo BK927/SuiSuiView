@@ -61,6 +61,13 @@ pub(in crate::app) fn show_view_settings(
             );
             *changed |= top_bar_item_checkbox(
                 ui,
+                &mut draft.top_bar_items.plugins,
+                "settings.view.top_bar_items.plugins",
+                "settings.view.top_bar_items.plugins.help",
+                i18n,
+            );
+            *changed |= top_bar_item_checkbox(
+                ui,
                 &mut draft.top_bar_items.bookmarks,
                 "settings.view.top_bar_items.bookmarks",
                 "settings.view.top_bar_items.bookmarks.help",

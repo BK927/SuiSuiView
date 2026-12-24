@@ -1,14 +1,16 @@
-//! A plugin's book list over the whole window: covers in a grid or rows in a
-//! list, with the filters the plugin offers. The app draws everything; the
-//! plugin only supplies the content, so every list works the same way.
+//! A plugin's book list over the whole window, on the same cards as the
+//! thumbnail overview: covers in a grid or rows in two columns, with the filters
+//! the plugin offers. The app draws everything; the plugin only supplies the
+//! content, so every list works and looks the same.
 //!
-//! Like the thumbnail overview it replaces the viewer while it is open, and
-//! only what the viewport shows is laid out or requested.
+//! Like the overview it replaces the viewer while it is open, and only what the
+//! viewport shows is laid out or requested.
 
 use super::thumbnails::{Thumbnail, ThumbnailCache, ThumbnailKey};
 use super::{
     entry_label, muted, select_catalog, CatalogPanel, CatalogView, Progress, MAX_EMPTY_AUTO_PAGES,
 };
+use crate::app::overview::card::{self, CardLook};
 use crate::app::overview::grid::{GridLayout, GridStep};
 use crate::app::ui::{icons, theme};
 use crate::core::i18n::I18n;
@@ -16,33 +18,38 @@ use crate::core::plugin::catalog::{CatalogItem, FilterGroup};
 use crate::core::worker::DecodeOptions;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
-    pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind,
-    TextFormat, Vec2,
+    pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Rect, Response, RichText, Sense,
+    TextFormat, TextureHandle, Vec2,
 };
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const MARGIN: f32 = 20.0;
-const CELL_SIZE: Vec2 = vec2(156.0, 278.0);
-const COVER_HEIGHT: f32 = 214.0;
-const CELL_GAP: f32 = 16.0;
-const ROW_HEIGHT: f32 = 108.0;
-const ROW_GAP: f32 = 6.0;
-const ROW_THUMBNAIL: Vec2 = vec2(76.0, 100.0);
+const HEADER_HEIGHT: f32 = 48.0;
+const TAB_HEIGHT: f32 = 30.0;
+const FILTER_HEIGHT: f32 = 26.0;
+/// More lists than this go into a drop-down instead of tabs.
+const MAX_TABS: usize = 4;
+/// More options than this go into a drop-down instead of a row of pills.
+const MAX_FILTER_PILLS: usize = 8;
+const GAP: f32 = 14.0;
+/// The overview's card with room for a two-line title and a detail line.
+const CELL_SIZE: Vec2 = vec2(150.0, 266.0);
+const CELL_LABEL_HEIGHT: f32 = 52.0;
+const ROW_HEIGHT: f32 = 96.0;
+const ROW_PICTURE: Vec2 = vec2(60.0, 80.0);
+/// From this width on rows stand in two columns.
+const TWO_COLUMNS_FROM: f32 = 900.0;
 const FOOTER_HEIGHT: f32 = 48.0;
 /// Room for the scroll bar beside the items.
-const SCROLL_BAR: f32 = 14.0;
+const SCROLL_BAR: f32 = 12.0;
 /// Rows laid out beyond the viewport, so short scrolls find them ready.
 const OVERSCAN_ROWS: usize = 1;
-/// More options than this go into a drop-down instead of a row of chips.
-const MAX_FILTER_CHIPS: usize = 8;
 
 #[derive(Clone, Copy)]
 pub(super) struct Look {
     pub(super) i18n: I18n,
     pub(super) decode: DecodeOptions,
-    /// A book is open behind the list, so closing goes back to it.
-    pub(super) has_book: bool,
     pub(super) as_list: bool,
 }
 
@@ -103,10 +110,19 @@ impl CatalogPanel {
         }
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, theme::VIEWER_BG);
-        let mut ui =
-            ui.new_child(egui::UiBuilder::new().max_rect(full.shrink2(vec2(MARGIN, 10.0))));
+        let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER_HEIGHT));
+        let mut header_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(header.shrink2(vec2(MARGIN, 0.0)))
+                .layout(egui::Layout::left_to_right(Align::Center)),
+        );
+        let outcome = show_header(&mut header_ui, ctx, self, look);
+        let body = Rect::from_min_max(
+            pos2(full.left() + MARGIN, header.bottom()),
+            pos2(full.right() - MARGIN, full.bottom()),
+        );
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-        let outcome = show_header(&mut ui, ctx, self, look);
         if self.entries.is_empty() {
             ui.label(muted(look.i18n.text("catalog.none")));
             return outcome;
@@ -124,12 +140,14 @@ impl CatalogPanel {
                 || self.revealed.contains(&view.entry.plugin_id),
             thumbnails: &mut self.thumbnails,
             progress: &self.progress,
+            open_book: self.open_book.as_deref(),
         };
         let chosen = show_items(&mut ui, view, &mut painter, keys);
         outcome.or_else(|| chosen.map(Outcome::Open))
     }
 }
 
+/// The lists as tabs, and on the right what changes how they are shown.
 fn show_header(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
@@ -139,76 +157,70 @@ fn show_header(
     let i18n = look.i18n;
     let mut outcome = None;
     let mut selected = None;
-    ui.horizontal(|ui| {
-        let back = if look.has_book {
-            "catalog.back"
-        } else {
-            "common.close"
-        };
-        if ui
-            .button(icons::icon_text(icons::CHEVRON_LEFT, &i18n.text(back)))
-            .clicked()
-        {
+    ui.spacing_mut().item_spacing.x = 8.0;
+    let current = panel.view.as_ref().map(|view| &view.entry);
+    if panel.entries.len() <= MAX_TABS {
+        for entry in &panel.entries {
+            let active = current == Some(entry);
+            let tab = card::pill(ui, &entry_label(entry, i18n), TAB_HEIGHT, active);
+            if tab.clicked() && !active {
+                selected = Some(entry.clone());
+            }
+        }
+    } else {
+        egui::ComboBox::from_id_salt("catalog_select")
+            .selected_text(current.map_or_else(String::new, |entry| entry_label(entry, i18n)))
+            .show_ui(ui, |ui| {
+                for entry in &panel.entries {
+                    let active = current == Some(entry);
+                    let label = entry_label(entry, i18n);
+                    if ui.selectable_label(active, label).clicked() && !active {
+                        selected = Some(entry.clone());
+                    }
+                }
+            });
+    }
+    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let close = close_button(ui).on_hover_text(i18n.text("common.close"));
+        if close.clicked() {
             outcome = Some(Outcome::Close);
         }
-        let current = panel.view.as_ref().map(|view| &view.entry);
-        let current_label = current.map_or_else(String::new, |entry| entry_label(entry, i18n));
-        if panel.entries.len() > 1 {
-            egui::ComboBox::from_id_salt("catalog_select")
-                .selected_text(current_label)
-                .show_ui(ui, |ui| {
-                    for entry in &panel.entries {
-                        let is_current = current == Some(entry);
-                        let label = entry_label(entry, i18n);
-                        if ui.selectable_label(is_current, label).clicked() && !is_current {
-                            selected = Some(entry.clone());
-                        }
-                    }
-                });
-        } else {
-            ui.label(
-                RichText::new(current_label)
-                    .size(16.0)
-                    .strong()
-                    .color(theme::TEXT_PRIMARY),
-            );
+        ui.add_space(4.0);
+        for (as_list, key) in [
+            (true, "catalog.layout.list"),
+            (false, "catalog.layout.grid"),
+        ] {
+            let active = look.as_list == as_list;
+            if card::pill(ui, &i18n.text(key), FILTER_HEIGHT, active).clicked() && !active {
+                outcome = Some(Outcome::ShowAsList(as_list));
+            }
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            for (as_list, key) in [
-                (true, "catalog.layout.list"),
-                (false, "catalog.layout.grid"),
-            ] {
-                let label = ui.selectable_label(look.as_list == as_list, i18n.text(key));
-                if label.clicked() && look.as_list != as_list {
-                    outcome = Some(Outcome::ShowAsList(as_list));
-                }
-            }
-            let Some(view) = panel.view.as_mut() else {
-                return;
-            };
-            ui.separator();
-            let refresh = egui::Button::new(i18n.text("catalog.refresh"));
-            if ui.add_enabled(!view.loading(), refresh).clicked() {
-                panel.thumbnails.invalidate_pending();
-                panel.thumbnails.forget_failures();
-                view.start_describe(ctx);
-            }
-            if view.entry.content_warning {
-                let plugin_id = view.entry.plugin_id.clone();
-                let mut shown = panel.revealed.contains(&plugin_id);
-                if ui
-                    .checkbox(&mut shown, i18n.text("catalog.show_thumbnails"))
-                    .changed()
-                {
-                    if shown {
-                        panel.revealed.insert(plugin_id);
-                    } else {
-                        panel.revealed.remove(&plugin_id);
-                        panel.thumbnails.invalidate_pending();
-                    }
-                }
-            }
+        let Some(view) = panel.view.as_mut() else {
+            return;
+        };
+        ui.add_space(12.0);
+        let refresh = ui.add_enabled_ui(!view.loading(), |ui| {
+            card::pill(ui, &i18n.text("catalog.refresh"), FILTER_HEIGHT, false)
         });
+        if refresh.inner.clicked() {
+            panel.thumbnails.invalidate_pending();
+            panel.thumbnails.forget_failures();
+            view.start_describe(ctx);
+        }
+        if view.entry.content_warning {
+            let plugin_id = view.entry.plugin_id.clone();
+            let shown = panel.revealed.contains(&plugin_id);
+            let label = i18n.text("catalog.show_thumbnails");
+            if card::pill(ui, &label, FILTER_HEIGHT, shown).clicked() {
+                if shown {
+                    panel.revealed.remove(&plugin_id);
+                    panel.thumbnails.invalidate_pending();
+                } else {
+                    panel.revealed.insert(plugin_id);
+                }
+            }
+        }
     });
     if let Some(entry) = selected {
         select_catalog(panel, ctx, entry);
@@ -216,22 +228,47 @@ fn show_header(
     outcome
 }
 
+/// The overview's close button.
+fn close_button(ui: &mut egui::Ui) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::CLICK);
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), theme::CONTROL_FILL_HOVER);
+    }
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        icons::DISMISS,
+        icons::icon_font(icons::IconStyle::Regular, 18.0),
+        theme::TEXT_PRIMARY,
+    );
+    response
+}
+
+/// All groups in one line, as long as they fit.
 fn show_filters(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
     view: &mut CatalogView,
     thumbnails: &mut ThumbnailCache,
 ) {
-    let Some(description) = view.description.as_ref() else {
-        return;
+    let groups = match view.description.as_ref() {
+        Some(description) if !description.filters.is_empty() => &description.filters,
+        _ => return,
     };
     let mut chosen: Option<(String, String)> = None;
-    for group in &description.filters {
-        let current = view.filters.get(&group.id).cloned().unwrap_or_default();
-        if let Some(option) = show_filter_group(ui, group, &current) {
-            chosen = Some((group.id.clone(), option));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for (index, group) in groups.iter().enumerate() {
+            if index > 0 {
+                ui.add_space(18.0);
+            }
+            let current = view.filters.get(&group.id).cloned().unwrap_or_default();
+            if let Some(option) = show_filter_group(ui, group, &current) {
+                chosen = Some((group.id.clone(), option));
+            }
         }
-    }
+    });
     if let Some((group, option)) = chosen {
         view.filters.insert(group, option);
         thumbnails.invalidate_pending();
@@ -242,29 +279,36 @@ fn show_filters(
 /// Returns the option that was picked instead of the current one.
 fn show_filter_group(ui: &mut egui::Ui, group: &FilterGroup, current: &str) -> Option<String> {
     let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.label(muted(group.label.clone()));
-        if group.options.len() <= MAX_FILTER_CHIPS {
+    // As tall as the pills, so the name stands on their line.
+    let name = ui.painter().layout_no_wrap(
+        group.label.clone(),
+        FontId::proportional(13.0),
+        theme::TEXT_MUTED,
+    );
+    let size = vec2(name.size().x + 4.0, FILTER_HEIGHT);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let at = pos2(rect.left(), rect.center().y - name.size().y * 0.5);
+    ui.painter().galley(at, name, theme::TEXT_MUTED);
+    if group.options.len() <= MAX_FILTER_PILLS {
+        for option in &group.options {
+            let active = option.id == current;
+            if card::pill(ui, &option.label, FILTER_HEIGHT, active).clicked() && !active {
+                picked = Some(option.id.clone());
+            }
+        }
+        return picked;
+    }
+    let selected = group.options.iter().find(|option| option.id == current);
+    egui::ComboBox::from_id_salt(("catalog_filter", &group.id))
+        .selected_text(selected.map_or("", |option| option.label.as_str()))
+        .show_ui(ui, |ui| {
             for option in &group.options {
                 let label = ui.selectable_label(option.id == current, &option.label);
                 if label.clicked() && option.id != current {
                     picked = Some(option.id.clone());
                 }
             }
-            return;
-        }
-        let selected = group.options.iter().find(|option| option.id == current);
-        egui::ComboBox::from_id_salt(("catalog_filter", &group.id))
-            .selected_text(selected.map_or("", |option| option.label.as_str()))
-            .show_ui(ui, |ui| {
-                for option in &group.options {
-                    let label = ui.selectable_label(option.id == current, &option.label);
-                    if label.clicked() && option.id != current {
-                        picked = Some(option.id.clone());
-                    }
-                }
-            });
-    });
+        });
     picked
 }
 
@@ -309,9 +353,12 @@ fn show_items(
     let body = ui.available_size();
     let width = (body.x - SCROLL_BAR).max(CELL_SIZE.x);
     let layout = if as_list {
-        GridLayout::new(width, vec2(width, ROW_HEIGHT), ROW_GAP, false)
+        let columns = if width >= TWO_COLUMNS_FROM { 2.0 } else { 1.0 };
+        let cell = (width - (columns - 1.0) * GAP) / columns;
+        // A little less, so rounding cannot drop the second column.
+        GridLayout::new(width, vec2(cell - 0.5, ROW_HEIGHT), GAP, false)
     } else {
-        GridLayout::new(width, CELL_SIZE, CELL_GAP, false)
+        GridLayout::new(width, CELL_SIZE, GAP, false)
     };
     let count = view.items.len();
     if count > 0 {
@@ -359,8 +406,11 @@ fn show_items(
                 let response = ui.interact(rect, ui.id().with(("item", index)), Sense::CLICK);
                 let path = view.book_path(item);
                 let state = ItemState {
-                    hovered: response.hovered(),
-                    selected: selection == Some(index),
+                    card: CardLook {
+                        current: painter.open_book == Some(path.as_path()),
+                        selected: selection == Some(index),
+                        hovered: response.hovered(),
+                    },
                     progress: painter
                         .progress
                         .get(path.to_string_lossy().as_ref())
@@ -376,7 +426,7 @@ fn show_items(
                 }
                 response.on_hover_ui(|ui| {
                     ui.label(&item.title);
-                    let details = item_details(item, painter.look.i18n);
+                    let details = item_details(item, true, painter.look.i18n).join(" · ");
                     for line in [Some(details), item.subtitle.clone()].into_iter().flatten() {
                         if !line.is_empty() {
                             ui.label(muted(line));
@@ -420,18 +470,8 @@ fn show_footer(ui: &mut egui::Ui, view: &CatalogView, i18n: I18n) -> bool {
 
 #[derive(Clone, Copy)]
 struct ItemState {
-    hovered: bool,
-    selected: bool,
+    card: CardLook,
     progress: Option<Progress>,
-}
-
-/// How a picture fills its box.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Fit {
-    /// All of it, with space around.
-    Inside,
-    /// Edge to edge; tall pictures show their top.
-    Cover,
 }
 
 struct ItemPainter<'a> {
@@ -441,123 +481,112 @@ struct ItemPainter<'a> {
     show_thumbnails: bool,
     thumbnails: &'a mut ThumbnailCache,
     progress: &'a HashMap<String, Progress>,
+    open_book: Option<&'a Path>,
 }
 
 impl ItemPainter<'_> {
-    fn thumbnail(&mut self, ui: &egui::Ui, rect: Rect, item: &CatalogItem, fit: Fit) {
-        paint_thumbnail(
-            ui,
+    fn picture(&mut self, item: &CatalogItem) -> Result<TextureHandle, String> {
+        picture_of(
             self.ctx,
-            rect,
-            fit,
             &self.plugin_id,
             item,
             self.thumbnails,
             self.show_thumbnails,
             self.look.decode,
             self.look.i18n,
-        );
+        )
     }
 
     fn cell(&mut self, ui: &egui::Ui, rect: Rect, item: &CatalogItem, state: ItemState) {
         let i18n = self.look.i18n;
-        paint_background(ui, rect, state);
-        let cover = Rect::from_min_size(rect.min, vec2(rect.width(), COVER_HEIGHT));
-        self.thumbnail(ui, cover, item, Fit::Cover);
-        let pages = match state.progress {
-            Some(progress) if !progress.finished() => {
-                Some(format!("{} / {}", progress.page, progress.total))
-            }
-            _ => item
-                .page_count_hint
-                .map(|count| i18n.with_vars("catalog.pages", &[("count", count.to_string())])),
-        };
-        if let Some(pages) = pages {
-            paint_badge(ui, cover, &pages);
-        }
+        let picture = self.picture(item);
+        let texture = picture.as_ref().ok();
+        let (area, label) = card::paint_card(ui, rect, CELL_LABEL_HEIGHT, texture, state.card);
+        paint_note(ui, area, &picture);
         if let Some(progress) = state.progress {
-            let done = cover.width() * progress.fraction();
-            let bar =
-                Rect::from_min_size(pos2(cover.left(), cover.bottom() - 3.0), vec2(done, 3.0));
-            ui.painter().rect_filled(bar, 0.0, theme::SELECT_STROKE);
+            paint_progress(ui, area, progress);
         }
-        let text = Rect::from_min_max(
-            pos2(rect.left() + 4.0, cover.bottom() + 5.0),
-            rect.max - vec2(4.0, 2.0),
-        );
-        let title = paint_text(ui, text, &item.title, 13.0, theme::TEXT_PRIMARY, 2);
-        let detail = state.progress.map_or_else(
-            || {
+        let below = paint_text(ui, label, &item.title, 13.0, theme::TEXT_PRIMARY, 2, true);
+        let detail = match state.progress {
+            Some(progress) => progress_text(progress, i18n),
+            None => {
+                let pages = item
+                    .page_count_hint
+                    .map(|count| i18n.with_vars("catalog.pages", &[("count", count.to_string())]));
                 let time = item.time.clone().filter(|text| !text.is_empty());
-                time.or_else(|| item.author.clone()).unwrap_or_default()
-            },
-            |progress| i18n.text(progress.text_key()),
-        );
-        let below = Rect::from_min_max(pos2(text.left(), title + 2.0), text.max);
-        paint_text(ui, below, &detail, 12.0, theme::TEXT_MUTED, 1);
+                let parts: Vec<String> = [pages, time].into_iter().flatten().collect();
+                parts.join(" · ")
+            }
+        };
+        let rest = Rect::from_min_max(pos2(label.left(), below + 1.0), label.max);
+        paint_text(ui, rest, &detail, 11.5, theme::TEXT_MUTED, 1, true);
     }
 
     fn row(&mut self, ui: &egui::Ui, rect: Rect, item: &CatalogItem, state: ItemState) {
         let i18n = self.look.i18n;
-        paint_background(ui, rect, state);
-        let thumbnail = Rect::from_min_size(
-            rect.min + vec2(6.0, (rect.height() - ROW_THUMBNAIL.y) / 2.0),
-            ROW_THUMBNAIL,
-        );
-        self.thumbnail(ui, thumbnail, item, Fit::Inside);
-        let text = Rect::from_min_max(
-            pos2(thumbnail.right() + 12.0, rect.top() + 9.0),
-            rect.max - vec2(10.0, 8.0),
-        );
-        let next = paint_text(ui, text, &item.title, 14.0, theme::TEXT_PRIMARY, 1);
-        let mut details = item_details(item, i18n);
+        card::paint_frame(ui, rect, state.card);
+        let area = Rect::from_min_size(rect.min + Vec2::splat(8.0), ROW_PICTURE);
+        let picture = self.picture(item);
+        card::paint_picture(ui, area, picture.as_ref().ok());
+        paint_note(ui, area, &picture);
         if let Some(progress) = state.progress {
-            let read = format!(
-                "{} {} / {}",
-                i18n.text(progress.text_key()),
-                progress.page,
-                progress.total
-            );
-            details = if details.is_empty() {
-                read
-            } else {
-                format!("{read} · {details}")
-            };
+            paint_progress(ui, area, progress);
         }
-        let below = Rect::from_min_max(pos2(text.left(), next + 3.0), text.max);
-        let next = paint_text(ui, below, &details, 12.5, theme::TEXT_MUTED, 1);
-        let below = Rect::from_min_max(pos2(text.left(), next + 3.0), text.max);
-        let subtitle = item.subtitle.as_deref().unwrap_or_default();
-        paint_text(ui, below, subtitle, 12.5, theme::TEXT_MUTED, 2);
+        let mut details = item_details(item, state.progress.is_none(), i18n);
+        if let Some(progress) = state.progress {
+            details.insert(0, progress_text(progress, i18n));
+        }
+        let mut text = Rect::from_min_max(
+            pos2(area.right() + 12.0, rect.top() + 14.0),
+            rect.max - vec2(12.0, 6.0),
+        );
+        let lines = [
+            (item.title.as_str(), 14.0, theme::TEXT_PRIMARY),
+            (&details.join(" · "), 12.5, theme::TEXT_MUTED),
+            (
+                item.subtitle.as_deref().unwrap_or_default(),
+                12.5,
+                theme::TEXT_MUTED,
+            ),
+        ];
+        for (line, size, color) in lines {
+            text.min.y = paint_text(ui, text, line, size, color, 1, false) + 4.0;
+        }
     }
 }
 
-fn paint_background(ui: &egui::Ui, rect: Rect, state: ItemState) {
-    if state.hovered || state.selected {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), theme::ROW_FILL);
-    }
-    if state.selected {
-        ui.painter().rect_stroke(
-            rect.expand(3.0),
-            CornerRadius::same(8),
-            Stroke::new(2.0_f32, theme::SELECT_STROKE),
-            StrokeKind::Inside,
+/// Why there is no picture, where it would be.
+fn paint_note(ui: &egui::Ui, area: Rect, picture: &Result<TextureHandle, String>) {
+    if let Err(note) = picture {
+        ui.painter().text(
+            area.center(),
+            Align2::CENTER_CENTER,
+            note,
+            FontId::proportional(12.0),
+            theme::TEXT_MUTED,
         );
     }
 }
 
-fn paint_badge(ui: &egui::Ui, cover: Rect, text: &str) {
-    let painter = ui.painter();
-    let galley = painter.layout_no_wrap(
-        text.to_owned(),
-        FontId::proportional(11.5),
-        theme::TEXT_PRIMARY,
+/// How far the book was read, just below its picture.
+fn paint_progress(ui: &egui::Ui, picture: Rect, progress: Progress) {
+    let track = Rect::from_min_size(
+        pos2(picture.left(), picture.bottom() + 3.0),
+        vec2(picture.width(), 3.0),
     );
-    let size = galley.size() + vec2(12.0, 4.0);
-    let rect = Rect::from_min_size(cover.max - size - vec2(6.0, 8.0), size);
-    painter.rect_filled(rect, CornerRadius::same(4), Color32::from_black_alpha(190));
-    painter.galley(rect.min + vec2(6.0, 2.0), galley, theme::TEXT_PRIMARY);
+    let done = Rect::from_min_size(track.min, vec2(track.width() * progress.fraction(), 3.0));
+    let round = CornerRadius::same(1);
+    ui.painter().rect_filled(track, round, theme::INPUT_FILL);
+    ui.painter().rect_filled(done, round, theme::SELECT_STROKE);
+}
+
+fn progress_text(progress: Progress, i18n: I18n) -> String {
+    let word = i18n.text(progress.text_key());
+    if progress.finished() {
+        word
+    } else {
+        format!("{} / {} {word}", progress.page, progress.total)
+    }
 }
 
 /// Text cut off with an ellipsis after `rows`. Returns where it ends.
@@ -568,6 +597,7 @@ fn paint_text(
     size: f32,
     color: Color32,
     rows: usize,
+    centered: bool,
 ) -> f32 {
     if text.is_empty() || rect.width() <= 0.0 {
         return rect.top();
@@ -581,107 +611,56 @@ fn paint_text(
         max_rows: rows,
         ..Default::default()
     };
+    let x = if centered {
+        job.halign = Align::Center;
+        rect.center().x
+    } else {
+        rect.left()
+    };
     let galley = ui.painter().layout_job(job);
     let bottom = rect.top() + galley.size().y;
     ui.painter()
         .with_clip_rect(rect.intersect(ui.clip_rect()))
-        .galley(rect.min, galley, color);
+        .galley(pos2(x, rect.top()), galley, color);
     bottom
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint_thumbnail(
-    ui: &egui::Ui,
+/// The item's picture, or what to say in its place. Asks the plugin for it if
+/// it may be shown.
+pub(super) fn picture_of(
     ctx: &egui::Context,
-    rect: Rect,
-    fit: Fit,
     plugin_id: &str,
     item: &CatalogItem,
     thumbnails: &mut ThumbnailCache,
     show_thumbnails: bool,
     decode: DecodeOptions,
     i18n: I18n,
-) {
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(5), theme::INPUT_FILL);
-    let placeholder = |text: String| {
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            text,
-            FontId::proportional(12.0),
-            theme::TEXT_MUTED,
-        );
-    };
+) -> Result<TextureHandle, String> {
     let Some(reference) = item.thumbnail.as_deref() else {
-        return;
+        return Err(String::new());
     };
     if !show_thumbnails {
-        placeholder(i18n.text("catalog.thumbnail_hidden"));
-        return;
+        return Err(i18n.text("catalog.thumbnail_hidden"));
     }
     let key = ThumbnailKey {
         plugin_id: plugin_id.to_owned(),
         thumbnail: reference.to_owned(),
     };
     match thumbnails.get(ctx, &key, decode) {
-        Thumbnail::Ready(texture) => {
-            let (target, uv) = placed(texture.size_vec2(), rect, fit);
-            egui::Image::new((texture.id(), texture.size_vec2()))
-                .uv(uv)
-                .corner_radius(CornerRadius::same(5))
-                .paint_at(ui, target);
-        }
-        Thumbnail::Loading => placeholder("…".to_owned()),
-        Thumbnail::Failed => placeholder("×".to_owned()),
+        Thumbnail::Ready(texture) => Ok(texture.clone()),
+        Thumbnail::Loading => Err(String::new()),
+        Thumbnail::Failed => Err("!".to_owned()),
     }
 }
 
-/// Where a picture of `size` goes and which part of it is shown.
-fn placed(size: Vec2, rect: Rect, fit: Fit) -> (Rect, Rect) {
-    let (x, y) = (rect.width() / size.x, rect.height() / size.y);
-    match fit {
-        Fit::Inside => (
-            Rect::from_center_size(rect.center(), size * x.min(y)),
-            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-        ),
-        Fit::Cover => {
-            let shown = rect.size() / (size * x.max(y));
-            let left = (1.0 - shown.x) / 2.0;
-            let uv = Rect::from_min_size(pos2(left, 0.0), shown);
-            (rect, uv)
-        }
-    }
-}
-
-fn item_details(item: &CatalogItem, i18n: I18n) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(author) = item.author.as_deref().filter(|text| !text.is_empty()) {
-        parts.push(author.to_owned());
-    }
-    if let Some(time) = item.time.as_deref().filter(|text| !text.is_empty()) {
-        parts.push(time.to_owned());
-    }
-    if let Some(count) = item.page_count_hint {
-        parts.push(i18n.with_vars("catalog.pages", &[("count", count.to_string())]));
-    }
-    parts.join(" · ")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_cover_fills_its_box_and_keeps_the_top_of_tall_pictures() {
-        let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 140.0));
-        let (target, uv) = placed(vec2(100.0, 1000.0), rect, Fit::Cover);
-        assert_eq!(target, rect);
-        assert_eq!((uv.min, uv.max), (pos2(0.0, 0.0), pos2(1.0, 0.14)));
-        let (target, uv) = placed(vec2(400.0, 140.0), rect, Fit::Cover);
-        assert_eq!(target, rect);
-        assert_eq!((uv.min, uv.max), (pos2(0.375, 0.0), pos2(0.625, 1.0)));
-        let (target, _) = placed(vec2(400.0, 140.0), rect, Fit::Inside);
-        assert_eq!(target.size(), vec2(100.0, 35.0));
-    }
+fn item_details(item: &CatalogItem, with_pages: bool, i18n: I18n) -> Vec<String> {
+    let text = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
+    let pages = item
+        .page_count_hint
+        .filter(|_| with_pages)
+        .map(|count| i18n.with_vars("catalog.pages", &[("count", count.to_string())]));
+    [text(&item.author), text(&item.time), pages]
+        .into_iter()
+        .flatten()
+        .collect()
 }

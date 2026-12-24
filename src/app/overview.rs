@@ -11,6 +11,7 @@
 //! replaces the viewer, which is not painted.
 
 mod cache;
+pub(in crate::app) mod card;
 pub(in crate::app) mod grid;
 mod worker;
 
@@ -22,9 +23,9 @@ use crate::core::source::PageId;
 use crate::core::state::ReadingDirection;
 use crate::core::worker::NavigationDirection;
 use cache::ByteBudgetCache;
+use card::CardLook;
 use egui::{
-    vec2, Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, TextureHandle,
-    TextureOptions, Vec2,
+    vec2, Align2, CornerRadius, FontId, Rect, Sense, TextureHandle, TextureOptions, Vec2,
 };
 use grid::{GridLayout, GridStep};
 use std::collections::HashSet;
@@ -143,14 +144,6 @@ struct OverviewKeys {
     activate: bool,
     switch_tab: bool,
     close: bool,
-}
-
-#[derive(Clone, Copy)]
-struct CellLook {
-    current: bool,
-    selected: bool,
-    hovered: bool,
-    failed: bool,
 }
 
 impl SuiSuiViewApp {
@@ -441,13 +434,12 @@ impl SuiSuiViewApp {
                     if texture.is_none() && !failed {
                         want.push((key.clone(), index));
                     }
-                    let look = CellLook {
+                    let look = CardLook {
                         current: current.contains(&index),
                         selected: index == selection,
                         hovered: response.hovered(),
-                        failed,
                     };
-                    paint_cell(ui, rect, texture.as_ref(), look, &label);
+                    paint_cell(ui, rect, texture.as_ref(), look, failed, &label);
                     if let Some(tooltip) = tooltip {
                         response.on_hover_text(tooltip);
                     }
@@ -688,46 +680,21 @@ fn paint_cell(
     ui: &egui::Ui,
     rect: Rect,
     texture: Option<&TextureHandle>,
-    look: CellLook,
+    look: CardLook,
+    failed: bool,
     label: &str,
 ) {
+    let (picture, label_rect) = card::paint_card(ui, rect, LABEL_HEIGHT, texture, look);
     let painter = ui.painter();
-    let fill = if look.hovered {
-        theme::CONTROL_FILL_HOVER
-    } else {
-        theme::ROW_FILL
-    };
-    painter.rect_filled(rect, CornerRadius::same(8), fill);
-    let image_area = Rect::from_min_max(rect.min, rect.max - vec2(0.0, LABEL_HEIGHT)).shrink(8.0);
-    match texture {
-        Some(texture) => {
-            let size = texture.size_vec2();
-            let scale = (image_area.width() / size.x).min(image_area.height() / size.y);
-            let image_rect = Rect::from_center_size(image_area.center(), size * scale);
-            painter.image(
-                texture.id(),
-                image_rect,
-                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
-        None => {
-            painter.rect_filled(image_area, CornerRadius::same(4), theme::INPUT_FILL);
-            if look.failed {
-                painter.text(
-                    image_area.center(),
-                    Align2::CENTER_CENTER,
-                    "!",
-                    FontId::proportional(22.0),
-                    theme::TEXT_MUTED,
-                );
-            }
-        }
+    if failed && texture.is_none() {
+        painter.text(
+            picture.center(),
+            Align2::CENTER_CENTER,
+            "!",
+            FontId::proportional(22.0),
+            theme::TEXT_MUTED,
+        );
     }
-    let label_rect = Rect::from_min_max(
-        egui::pos2(rect.left() + 6.0, rect.bottom() - LABEL_HEIGHT),
-        egui::pos2(rect.right() - 6.0, rect.bottom() - 2.0),
-    );
     let color = if look.current {
         theme::TEXT_PRIMARY
     } else {
@@ -746,22 +713,6 @@ fn paint_cell(
     painter
         .with_clip_rect(label_rect)
         .galley(text_pos, galley, color);
-    if look.current {
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(8),
-            Stroke::new(2.0_f32, theme::ACCENT),
-            StrokeKind::Inside,
-        );
-    }
-    if look.selected {
-        painter.rect_stroke(
-            rect.expand(3.0),
-            CornerRadius::same(10),
-            Stroke::new(2.0_f32, theme::SELECT_STROKE),
-            StrokeKind::Inside,
-        );
-    }
 }
 
 #[cfg(test)]
