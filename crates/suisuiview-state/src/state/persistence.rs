@@ -415,6 +415,38 @@ mod tests {
         assert_eq!(store_at(&base).settings().pixel_grid_min_zoom_pct, 900);
     }
 
+    /// Both windows add a tool; keys of a map are settings of their own.
+    #[test]
+    fn tools_added_and_removed_in_two_windows_are_merged() {
+        use super::super::ToolConnection;
+        let tool = |id: &str| {
+            let text = format!(
+                r#"{{"connection":1,"id":"{id}","name":"{id}","kind":"upscale","network":false,
+                "homepage":"https://example.com","program":"x.exe","run":["{{in}}","{{out}}"]}}"#
+            );
+            ToolConnection::parse(text.as_bytes()).unwrap()
+        };
+        let ids = |settings: &AppSettings| -> Vec<String> {
+            settings.tool_connections.keys().cloned().collect()
+        };
+        let base = unique_base("state-tools-merge");
+        let mut first = store_at(&base);
+        let mut settings = first.settings().clone();
+        settings.add_tool_connection(tool("old"));
+        first.update_settings(settings).unwrap();
+        let mut second = store_at(&base);
+
+        let mut settings = first.settings().clone();
+        settings.add_tool_connection(tool("one"));
+        settings.remove_tool_connection("old");
+        first.update_settings(settings).unwrap();
+        let mut settings = second.settings().clone();
+        settings.add_tool_connection(tool("two"));
+        let merged = second.update_settings(settings).unwrap();
+        assert_eq!(ids(&merged), ["one", "two"]);
+        assert_eq!(ids(store_at(&base).settings()), ["one", "two"]);
+    }
+
     #[test]
     fn stale_notice_dismiss_does_not_hide_a_new_failure() {
         let base = unique_base("state-notice-identity");

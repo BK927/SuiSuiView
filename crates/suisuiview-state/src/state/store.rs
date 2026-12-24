@@ -455,18 +455,29 @@ fn merge_setting_values(
     ) = (base, proposed, latest)
     {
         let mut merged = serde_json::Map::new();
-        for (key, base_value) in base {
-            let proposed_value = proposed.get(key).unwrap_or(base_value);
-            let latest_value = latest.get(key).unwrap_or(base_value);
-            merged.insert(
-                key.clone(),
-                merge_setting_values(
-                    base_value,
-                    proposed_value,
-                    latest_value,
-                    &format!("{path}.{key}"),
-                )?,
-            );
+        // Maps such as `tool_connections` gain and lose keys, so a key may be
+        // missing on any side. JSON null stands for a missing one.
+        let keys: std::collections::BTreeSet<_> = base
+            .keys()
+            .chain(proposed.keys())
+            .chain(latest.keys())
+            .collect();
+        for key in keys {
+            let side = |object: &serde_json::Map<String, serde_json::Value>| {
+                object.get(key).cloned().unwrap_or_default()
+            };
+            let value = merge_setting_values(
+                &side(base),
+                &side(proposed),
+                &side(latest),
+                &format!("{path}.{key}"),
+            )?;
+            let on_every_side = [base, proposed, latest]
+                .iter()
+                .all(|object| object.contains_key(key));
+            if on_every_side || !value.is_null() {
+                merged.insert(key.clone(), value);
+            }
         }
         return Ok(serde_json::Value::Object(merged));
     }
