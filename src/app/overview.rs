@@ -11,7 +11,7 @@
 //! replaces the viewer, which is not painted.
 
 mod cache;
-mod grid;
+pub(in crate::app) mod grid;
 mod worker;
 
 use super::commands::{collect_keyboard_actions, AppCommand, KeyboardAction};

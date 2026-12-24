@@ -15,6 +15,8 @@ pub(in crate::app) enum KeyboardLayer {
     EdgePrompt,
     BookmarkPopover,
     AuxiliaryWindow,
+    /// A plugin's book list handles its own keys; Escape closes it.
+    Catalog,
     /// The thumbnail overview handles its own keys; Escape closes it.
     Overview,
     Viewer,
@@ -32,7 +34,7 @@ pub(super) enum KeyboardRoute {
 impl SuiSuiViewApp {
     pub(in crate::app) fn handle_keyboard(&mut self, ctx: &egui::Context) {
         let layer = self.keyboard_layer();
-        if layer == KeyboardLayer::Overview {
+        if matches!(layer, KeyboardLayer::Overview | KeyboardLayer::Catalog) {
             // Enter activates the grid's selection, so no focused button
             // (Tab moves focus into the top bar) may take it as a click too.
             if let Some(focused) = ctx.memory(|memory| memory.focused()) {
@@ -85,6 +87,7 @@ impl SuiSuiViewApp {
                         self.shortcut_conflict = None;
                     }
                 }
+                KeyboardLayer::Catalog => self.close_catalog(),
                 KeyboardLayer::Overview => self.close_overview(),
                 KeyboardLayer::FileDeleteConfirmation | KeyboardLayer::Viewer => unreachable!(),
             },
@@ -136,6 +139,8 @@ impl SuiSuiViewApp {
             KeyboardLayer::AddPlugin
         } else if layer == KeyboardLayer::Viewer && (self.settings_open || self.about_open) {
             KeyboardLayer::AuxiliaryWindow
+        } else if layer == KeyboardLayer::Viewer && self.catalog_open() {
+            KeyboardLayer::Catalog
         } else if layer == KeyboardLayer::Viewer && self.session.overview.is_open() {
             KeyboardLayer::Overview
         } else {
@@ -350,7 +355,7 @@ pub(super) fn keyboard_layer_for(
 fn escape_closes_a_widget(layer: KeyboardLayer, menu_open: bool, was_typing: bool) -> bool {
     match layer {
         KeyboardLayer::Viewer => menu_open || was_typing,
-        KeyboardLayer::AuxiliaryWindow => menu_open,
+        KeyboardLayer::AuxiliaryWindow | KeyboardLayer::Catalog => menu_open,
         _ => false,
     }
 }
@@ -417,7 +422,7 @@ pub(super) fn keyboard_route_for(
         }
         // Arrows, Enter and Tab move in the grid, so no viewer shortcut may
         // turn pages behind it; the overview reads its keys itself.
-        KeyboardLayer::Overview => {
+        KeyboardLayer::Overview | KeyboardLayer::Catalog => {
             if escape_pressed {
                 KeyboardRoute::DismissOverlay
             } else {

@@ -500,6 +500,9 @@ pub struct AppSettings {
     /// Empty: off.
     #[serde(default)]
     pub upscale_tool: String,
+    /// Book lists of plugins show rows instead of covers.
+    #[serde(default)]
+    pub catalog_as_list: bool,
 }
 
 impl AppSettings {
@@ -659,6 +662,7 @@ impl Default for AppSettings {
             external_editor_path: String::new(),
             tool_programs: BTreeMap::new(),
             upscale_tool: String::new(),
+            catalog_as_list: false,
         }
     }
 }

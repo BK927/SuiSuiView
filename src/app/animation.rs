@@ -1329,6 +1329,7 @@ impl SuiSuiViewApp {
     fn animations_can_tick(&self, ctx: &egui::Context) -> bool {
         self.session.animations.playing
             && !self.session.overview.is_open()
+            && !self.catalog_open()
             && !self.delete_in_progress()
             && self.session.pending_delete_dialog.is_none()
             && !self.settings_open

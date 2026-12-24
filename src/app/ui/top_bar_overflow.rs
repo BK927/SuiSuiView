@@ -4,6 +4,7 @@ use super::top_bar::{icon_button, toolbar_separator};
 use super::top_bar_groups::{responsive_top_bar_layout, TopBarGroup};
 
 const TOP_BAR_ACTION_BUTTON_COUNT: f32 = 3.0;
+const BACK_TO_LIST_WIDTH: f32 = 44.0;
 
 impl SuiSuiViewApp {
     pub(in crate::app::ui) fn show_top_bar_contents(
@@ -20,8 +21,17 @@ impl SuiSuiViewApp {
                 .source
                 .as_ref()
                 .map_or(0, |source| source.page_count());
-            let layout =
-                responsive_top_bar_layout(self.settings.top_bar_items, left_width, total_pages);
+            // The button back to a book list is not part of the group widths.
+            let back_to_list = if self.catalog_of_current_book().is_some() {
+                BACK_TO_LIST_WIDTH
+            } else {
+                0.0
+            };
+            let layout = responsive_top_bar_layout(
+                self.settings.top_bar_items,
+                left_width - back_to_list,
+                total_pages,
+            );
 
             ui.allocate_ui_with_layout(
                 egui::vec2(left_width, ui.available_height()),

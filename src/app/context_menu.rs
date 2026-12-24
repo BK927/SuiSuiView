@@ -35,15 +35,16 @@ impl SuiSuiViewApp {
             true,
         );
         // Shown only when an enabled plugin provides a catalog.
-        if self.has_plugin_catalogs() {
-            self.context_action(
-                ui,
-                ctx,
-                &text("context.open_catalog"),
-                "",
-                A::OpenCatalog,
-                true,
-            );
+        let catalogs = self.plugin_catalogs();
+        if !catalogs.is_empty() {
+            let label = match catalogs.as_slice() {
+                [only] => i18n.with_vars(
+                    "catalog.open_named",
+                    &[("name", super::catalog::entry_label(only, i18n))],
+                ),
+                _ => text("context.open_catalog"),
+            };
+            self.context_action(ui, ctx, &label, "", A::OpenCatalog, true);
         }
 
         ui.separator();

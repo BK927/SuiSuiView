@@ -835,6 +835,7 @@ fn an_app_state_document_without_newer_settings_loads_their_defaults() {
             "external_editor_path",
             "tool_programs",
             "upscale_tool",
+            "catalog_as_list",
         ] {
             assert!(settings.remove(key).is_some(), "{key}");
         }

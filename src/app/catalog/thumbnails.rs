@@ -16,9 +16,12 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-/// Decode size; about twice the drawn box, for high-DPI displays.
-const THUMBNAIL_LONG_EDGE: u32 = 192;
-const TEXTURE_CACHE_LIMIT: usize = 200;
+/// Decode size; about twice the drawn cover, for high-DPI displays.
+const THUMBNAIL_LONG_EDGE: u32 = 420;
+/// About 60 MB of covers.
+const TEXTURE_CACHE_LIMIT: usize = 120;
+/// What stays while the list is closed: about one screen.
+const CLOSED_TEXTURE_LIMIT: usize = 30;
 /// Requests outstanding at once, so a fast scroll does not queue hundreds.
 const MAX_IN_FLIGHT: usize = 16;
 /// Concurrent thumbnail workers so one slow or stalled image does not block the
@@ -129,6 +132,13 @@ impl ThumbnailCache {
     pub(super) fn invalidate_pending(&mut self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.in_flight.clear();
+    }
+
+    /// Keeps only the pictures shown last.
+    pub(super) fn trim(&mut self) {
+        while self.entries.len() > CLOSED_TEXTURE_LIMIT {
+            self.entries.pop_lru();
+        }
     }
 
     /// Forget failures so a retry fetches again; cached images stay.

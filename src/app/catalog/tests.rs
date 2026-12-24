@@ -1,11 +1,12 @@
 //! Drives the catalog view and thumbnail cache against a fake plugin served
 //! through the process-wide runtime. One test owns the global runtime.
 
+use super::browse::{paint_thumbnail, Fit, Keys, Look, Outcome};
 use super::thumbnails::{Thumbnail, ThumbnailCache, ThumbnailKey};
-use super::{paint_thumbnail, show_row, CatalogPanel, CatalogView, ROW_HEIGHT};
+use super::{CatalogPanel, CatalogView, Progress};
+use crate::app::overview::grid::GridStep;
 use crate::app::test_plugin_fake::fake;
 use crate::core::i18n::{I18n, Language};
-use crate::core::plugin::catalog::CatalogItem;
 use crate::core::plugin::host::{HostConfig, PluginHost};
 use crate::core::plugin::locator::RemoteBookLocation;
 use crate::core::plugin::protocol::{method, InitializeParams};
@@ -158,28 +159,53 @@ fn settle(ctx: &egui::Context, view: &mut CatalogView) {
     }
 }
 
-/// Run window frames for up to `limit`, stopping once `done` holds.
+/// The list draws icons, so it needs the app's fonts.
+fn context_with_fonts() -> egui::Context {
+    let ctx = egui::Context::default();
+    crate::app::platform::install_app_fonts(&ctx);
+    ctx
+}
+
+/// One frame of the list. Returns what it asked for and every text it drew.
+fn frame(ctx: &egui::Context, panel: &mut CatalogPanel, keys: Keys) -> (Option<Outcome>, String) {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1000.0, 800.0),
+        )),
+        ..Default::default()
+    };
+    let look = Look {
+        i18n: I18n::from_language(Language::EnUs),
+        decode: DecodeOptions::default(),
+        has_book: true,
+        as_list: false,
+    };
+    let mut outcome = None;
+    let output = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| outcome = panel.show(ui, ctx, look, keys));
+    });
+    let mut texts = String::new();
+    for clipped in &output.shapes {
+        if let egui::Shape::Text(text) = &clipped.shape {
+            texts.push_str(text.galley.text());
+            texts.push('\n');
+        }
+    }
+    (outcome, texts)
+}
+
+/// Run frames for up to `limit`, stopping once `done` holds.
 fn run_frames(
     ctx: &egui::Context,
     panel: &mut CatalogPanel,
     limit: Duration,
     mut done: impl FnMut(&CatalogPanel) -> bool,
 ) -> bool {
-    let i18n = I18n::from_language(Language::EnUs);
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1000.0, 800.0),
-            )),
-            ..Default::default()
-        };
-        let mut chosen = None;
-        let _ = ctx.run(input, |ctx| {
-            chosen = panel.show(ctx, DecodeOptions::default(), i18n);
-        });
-        assert_eq!(chosen, None, "no row was clicked");
+        let (outcome, _) = frame(ctx, panel, Keys::default());
+        assert_eq!(outcome, None, "nothing was clicked");
         if done(panel) {
             return true;
         }
@@ -196,7 +222,7 @@ fn titles(view: &CatalogView) -> Vec<&str> {
 fn empty_pages_stop_automatic_loading() {
     let _runtime = runtime_lock();
     let (root, stats) = install_runtime_with(endless_empty_catalog);
-    let ctx = egui::Context::default();
+    let ctx = context_with_fonts();
     let mut panel = CatalogPanel::default();
     panel.open(&ctx, runtime::current().unwrap().catalogs());
     let stopped = run_frames(&ctx, &mut panel, Duration::from_secs(5), |panel| {
@@ -219,7 +245,7 @@ fn empty_pages_stop_automatic_loading() {
 fn the_catalog_view_loads_pages_filters_and_thumbnails_through_the_runtime() {
     let _runtime = runtime_lock();
     let (root, stats) = install_runtime();
-    let ctx = egui::Context::default();
+    let ctx = context_with_fonts();
     let entry = runtime::current().unwrap().catalogs().remove(0);
     assert!(entry.content_warning);
     let mut view = CatalogView::new(entry);
@@ -261,6 +287,7 @@ fn the_catalog_view_loads_pages_filters_and_thumbnails_through_the_runtime() {
                 ui,
                 ctx,
                 rect,
+                Fit::Cover,
                 "synth",
                 &item,
                 &mut thumbnails,
@@ -327,55 +354,69 @@ fn the_catalog_view_loads_pages_filters_and_thumbnails_through_the_runtime() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A row's text is laid out in its own child UI. It used to be a scope,
-/// which moved the list's cursor back up to just below the text, so the next
-/// row started inside this one: hover highlights and click targets spilled
-/// into the neighbour, thumbnails were painted over, and the scroll area
-/// (which assumes the declared row height) left the bottom of the list blank.
 #[test]
-fn each_row_takes_exactly_its_declared_height() {
-    let ctx = egui::Context::default();
-    let item: CatalogItem = serde_json::from_value(json!({
-        "locator": "a",
-        "title": "A title",
-        "author": "someone",
-        "time": "2026-11-28 10:00",
-        "subtitle": "#1 · category · 2 comments · text 2/6",
-        "thumbnail": "thumb:a",
-    }))
-    .unwrap();
-    let mut thumbnails = ThumbnailCache::default();
-    let i18n = I18n::from_language(Language::EnUs);
-    let mut tops = Vec::new();
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(800.0, 1000.0),
-        )),
-        ..Default::default()
-    };
-    let _ = ctx.run(input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            for _ in 0..3 {
-                tops.push(ui.cursor().top());
-                show_row(
-                    ui,
-                    ctx,
-                    "synth",
-                    &item,
-                    &mut thumbnails,
-                    false,
-                    DecodeOptions::default(),
-                    i18n,
-                );
-            }
-            tops.push(ui.cursor().top());
-        });
+fn a_book_is_picked_with_the_keys_and_the_list_is_kept_for_the_way_back() {
+    let _runtime = runtime_lock();
+    let (root, stats) = install_runtime();
+    let ctx = context_with_fonts();
+    let mut panel = CatalogPanel::default();
+    panel.open(&ctx, runtime::current().unwrap().catalogs());
+    let loaded = run_frames(&ctx, &mut panel, Duration::from_secs(5), |panel| {
+        panel.view.as_ref().is_some_and(|view| {
+            !view.loading() && view.items.len() == NAMES.len() && view.next_cursor.is_none()
+        })
     });
-    let spacing = ctx.style().spacing.item_spacing.y;
-    for pair in tops.windows(2) {
-        assert_eq!(pair[1] - pair[0], ROW_HEIGHT + spacing, "rows at {tops:?}");
+    assert!(loaded);
+    let activate = Keys {
+        activate: true,
+        ..Keys::default()
+    };
+    let right = Keys {
+        step: Some(GridStep::Right),
+        ..Keys::default()
+    };
+    // Enter does nothing until the keys showed which book it means.
+    assert_eq!(frame(&ctx, &mut panel, activate).0, None);
+    frame(&ctx, &mut panel, right);
+    frame(&ctx, &mut panel, right);
+    let green = RemoteBookLocation {
+        plugin_id: "synth".into(),
+        source_id: "web".into(),
+        locator: "green".into(),
     }
+    .to_path();
+    let picked = frame(&ctx, &mut panel, activate).0;
+    assert_eq!(picked, Some(Outcome::Open(green.clone())));
+    panel.close();
+
+    let lists = || stats.received_method(method::CATALOG_LIST).len();
+    let before = lists();
+    panel.progress = [(
+        green.to_string_lossy().into_owned(),
+        Progress::new(11, 36).unwrap(),
+    )]
+    .into();
+    panel.open(&ctx, runtime::current().unwrap().catalogs());
+    let (_, texts) = frame(&ctx, &mut panel, Keys::default());
+    for shown in ["red", "green", "12 / 36", "Reading", "Back to the book"] {
+        assert!(texts.contains(shown), "{shown} is missing in {texts}");
+    }
+    assert_eq!(lists(), before, "coming back asks the plugin for nothing");
+    assert_eq!(panel.view.as_ref().unwrap().selection, 1);
+
+    runtime::replace(None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_book_counts_as_read_from_its_last_spread() {
+    let at = |last_page, total| Progress::new(last_page, total).unwrap();
+    assert!(Progress::new(0, 0).is_none());
+    assert!(!at(0, 2).finished());
+    assert!(at(1, 2).finished());
+    assert!(at(34, 36).finished());
+    assert!(!at(33, 36).finished());
+    assert_eq!(at(17, 36).fraction(), 0.5);
 }
 
 /// Each describe offers different categories, as a login would.

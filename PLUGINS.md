@@ -15,7 +15,7 @@ complete example to copy.
 | --- | --- | --- |
 | `pageTools` | Changing pages, for example an upscaler | Started for a few pages, then ends |
 | `sources` | Opening books: file types SuiSuiView cannot read, or a remote place | Stays while it is used |
-| `catalogs` | Lists of books from a source to pick from | Stays while it is used |
+| `catalogs` | Book lists of a source to pick from. The app draws them; you supply titles, covers and filters | Stays while it is used |
 | `actions` | Buttons in the settings, for example "Log in" | Stays while it is used |
 | `settings` | Options the user can change | Stays while it is used |
 

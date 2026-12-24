@@ -6,19 +6,19 @@ use egui::{Pos2, Rect, Vec2};
 use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct GridLayout {
-    pub(super) columns: usize,
-    pub(super) cell: Vec2,
-    pub(super) gap: f32,
+pub(in crate::app) struct GridLayout {
+    pub(in crate::app) columns: usize,
+    pub(in crate::app) cell: Vec2,
+    pub(in crate::app) gap: f32,
     /// Left inset that centres the used width.
-    pub(super) inset_x: f32,
+    pub(in crate::app) inset_x: f32,
     /// Right-to-left books fill each row from the right, like their spreads.
-    pub(super) mirrored: bool,
+    pub(in crate::app) mirrored: bool,
 }
 
 /// A keyboard move inside the grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum GridStep {
+pub(in crate::app) enum GridStep {
     Left,
     Right,
     Up,
@@ -30,7 +30,7 @@ pub(super) enum GridStep {
 }
 
 impl GridLayout {
-    pub(super) fn new(available_width: f32, cell: Vec2, gap: f32, mirrored: bool) -> Self {
+    pub(in crate::app) fn new(available_width: f32, cell: Vec2, gap: f32, mirrored: bool) -> Self {
         let available_width = available_width.max(cell.x);
         let columns = (((available_width + gap) / (cell.x + gap)).floor() as usize).max(1);
         let used = columns as f32 * cell.x + (columns - 1) as f32 * gap;
@@ -43,15 +43,15 @@ impl GridLayout {
         }
     }
 
-    pub(super) fn rows(&self, count: usize) -> usize {
+    pub(in crate::app) fn rows(&self, count: usize) -> usize {
         count.div_ceil(self.columns)
     }
 
-    pub(super) fn row_pitch(&self) -> f32 {
+    pub(in crate::app) fn row_pitch(&self) -> f32 {
         self.cell.y + self.gap
     }
 
-    pub(super) fn content_height(&self, count: usize) -> f32 {
+    pub(in crate::app) fn content_height(&self, count: usize) -> f32 {
         let rows = self.rows(count);
         if rows == 0 {
             0.0
@@ -61,7 +61,7 @@ impl GridLayout {
     }
 
     /// The cell of `index`, relative to the content's top-left corner.
-    pub(super) fn cell_rect(&self, index: usize) -> Rect {
+    pub(in crate::app) fn cell_rect(&self, index: usize) -> Rect {
         let row = index / self.columns;
         let mut column = index % self.columns;
         if self.mirrored {
@@ -76,7 +76,7 @@ impl GridLayout {
 
     /// Items whose rows meet the vertical span `[top, bottom)` of the content,
     /// widened by `overscan` rows on each side.
-    pub(super) fn visible_items(
+    pub(in crate::app) fn visible_items(
         &self,
         count: usize,
         top: f32,
@@ -95,13 +95,13 @@ impl GridLayout {
     }
 
     /// Rows a page-up or page-down moves for a viewport of `viewport_height`.
-    pub(super) fn rows_per_page(&self, viewport_height: f32) -> usize {
+    pub(in crate::app) fn rows_per_page(&self, viewport_height: f32) -> usize {
         ((viewport_height / self.row_pitch()).floor() as usize).max(1)
     }
 
     /// Where `step` moves the selection from `index`. Left and right follow
     /// the screen, so they swap meaning in a mirrored grid.
-    pub(super) fn step(
+    pub(in crate::app) fn step(
         &self,
         index: usize,
         count: usize,

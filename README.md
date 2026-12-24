@@ -486,13 +486,17 @@ Plugins > Add plugin. One window shows what it is and which program it starts;
   cannot claim image formats or formats SuiSuiView opens itself, such as ZIP/CBZ,
   7Z/CB7, RAR/CBR or JPEG; those extensions are ignored and shown under the
   plugin in Settings.
-- A plugin can offer catalogs (for example a board or a library). When an
-  enabled plugin has one, the right-click menu shows Plugin catalog: pick a
-  catalog and its filters, scroll to load more, and click an item to open it.
-  After three pages in a row with nothing to show, loading waits for Load
-  more. Refresh also reloads the catalog's filters (for example categories
-  that appear after logging in) and keeps the current choices that remain.
-  Next/previous book then moves to the neighbouring item when the plugin
+- A plugin can offer book lists (for example a board or a library). They appear
+  by name in the toolbar's Open menu and in the right-click menu, and fill the
+  window with covers, or with rows if you prefer. Books you started show how far
+  you read. Click one to open it, or use the arrow keys and Enter; Escape goes
+  back to the book you were reading.
+- While a book from a list is open, a button beside Open returns to the list,
+  which is still where you left it.
+- More is loaded as you scroll. After three pages in a row with nothing to show,
+  loading waits for Load more. Refresh also reloads the filters (for example
+  categories that appear after logging in) and keeps the current choices that
+  remain. Next/previous book then moves to the neighbouring item when the plugin
   supports it. For plugins marked as showing sensitive content, thumbnails stay
   hidden (and are not even downloaded) until you tick Show thumbnails, for the
   current session.

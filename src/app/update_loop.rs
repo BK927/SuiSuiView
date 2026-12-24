@@ -122,9 +122,11 @@ impl SuiSuiViewApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
-                // The overview replaces the viewer, which is not painted
-                // while it is open.
-                if self.session.overview.is_open() {
+                // A book list or the overview replaces the viewer, which is
+                // not painted while one is open.
+                if self.catalog_open() {
+                    self.show_catalog(ui, ctx);
+                } else if self.session.overview.is_open() {
                     self.show_overview(ui, ctx);
                 } else {
                     self.show_viewer(ui, ctx);
@@ -136,7 +138,6 @@ impl SuiSuiViewApp {
 
         self.prune_cpu_adjustments();
         self.show_bookmark_popover(ctx);
-        self.show_catalog_window(ctx);
         self.show_edge_prompt(ctx);
         self.show_delete_confirmation_dialog(ctx);
         self.block_pointer_while_deleting(ctx);
