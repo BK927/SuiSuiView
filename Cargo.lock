@@ -3885,7 +3885,7 @@ dependencies = [
 
 [[package]]
 name = "suisuiview"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "arboard",
  "blake3",
