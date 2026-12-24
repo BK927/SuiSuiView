@@ -4,6 +4,7 @@
 
 use super::external_tool::connection::{built_in, Connection};
 use super::external_tool::{start_trial, tool_error_text, tool_program, trial_state, TrialState};
+use super::platform;
 use super::settings::setting_group;
 use super::ui::theme;
 use crate::core::i18n::I18n;
@@ -76,7 +77,7 @@ fn show_tool(
                 .open_url(egui::OpenUrl::new_tab(&connection.homepage));
         }
         if ui.button(i18n.text("settings.tools.choose")).clicked() {
-            let dialog = rfd::FileDialog::new();
+            let dialog = platform::file_dialog();
             #[cfg(target_os = "windows")]
             let dialog = dialog.add_filter(i18n.text("settings.tools.programs"), &["exe"]);
             if let Some(path) = dialog.pick_file() {

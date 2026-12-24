@@ -166,6 +166,7 @@ impl SuiSuiViewApp {
         if let Some(remaining) = self.sibling_book_hold_repaint_delay() {
             ctx.request_repaint_after(remaining);
         }
+        self.was_typing = ctx.wants_keyboard_input();
         self.reveal_startup_window_after_first_frame(ctx);
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         perf::record_ui_update(

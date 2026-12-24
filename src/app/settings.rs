@@ -645,7 +645,7 @@ fn show_external_editor_setting(
                     .button(i18n.text("settings.general.external_editor.choose"))
                     .clicked()
                 {
-                    let dialog = rfd::FileDialog::new();
+                    let dialog = platform::file_dialog();
                     #[cfg(target_os = "windows")]
                     let dialog = dialog.add_filter(
                         i18n.text("settings.general.external_editor.programs"),

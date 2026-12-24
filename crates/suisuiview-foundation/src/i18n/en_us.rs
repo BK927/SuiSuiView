@@ -709,7 +709,7 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("context.previous_book", "Previous folder/archive"),
     ("context.view_mode", "View Mode"),
     ("context.original_size", "Original size (100%)"),
-    ("context.fit_page", "Fit to page"),
+    ("context.fit_page", "Fit page"),
     ("context.fit_width", "Fit width"),
     ("context.double_ltr", "Two pages (left to right)"),
     ("context.double_rtl", "Two pages (right to left)"),

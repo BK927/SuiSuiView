@@ -390,8 +390,9 @@ impl SuiSuiViewApp {
             .map(|binding| binding.shortcut.label())
             .collect::<Vec<_>>();
         if bound.is_empty() {
-            // Deliberately unbound: say so rather than advertise the factory key.
-            return String::from("-");
+            // Unbound: neither the factory key nor a dash, which would read as
+            // the zoom-out key.
+            return String::new();
         }
         bound.join(" / ")
     }

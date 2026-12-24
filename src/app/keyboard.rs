@@ -1,9 +1,8 @@
 use super::commands::{collect_keyboard_actions, AppCommand, KeyboardAction, NavigationRelease};
 use super::edge_prompt::TurnInput;
-use super::{SuiSuiViewApp, ViewMode};
+use super::{platform, SuiSuiViewApp, ViewMode};
 use crate::core::formats::OPENABLE_FILE_EXTENSIONS;
 use crate::core::worker::NavigationDirection;
-use rfd::FileDialog;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum KeyboardLayer {
@@ -43,6 +42,10 @@ impl SuiSuiViewApp {
             return;
         }
         let escape_pressed = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        let menu_open = egui::Popup::is_any_open(ctx);
+        if escape_pressed && escape_closes_a_widget(layer, menu_open, self.was_typing) {
+            return;
+        }
         let enter_pressed = ctx.input(|input| input.key_pressed(egui::Key::Enter));
         let route = keyboard_route_for(
             layer,
@@ -289,7 +292,7 @@ impl SuiSuiViewApp {
                 }
             }
         }
-        if let Some(path) = FileDialog::new()
+        if let Some(path) = platform::file_dialog()
             .add_filter(i18n.text("dialog.images_and_comics"), &extensions)
             .add_filter(i18n.text("dialog.all_files"), &["*"])
             .pick_file()
@@ -299,7 +302,7 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn open_folder_dialog(&mut self) {
-        if let Some(path) = FileDialog::new().pick_folder() {
+        if let Some(path) = platform::file_dialog().pick_folder() {
             self.open_path(path);
         }
     }
@@ -327,6 +330,17 @@ pub(super) fn keyboard_layer_for(
         KeyboardLayer::BookmarkPopover
     } else {
         KeyboardLayer::Viewer
+    }
+}
+
+/// Escape belongs to what it closes: an open menu, or the text field it takes
+/// the keyboard from. egui does both itself; quitting on top of that would end
+/// the app for someone who only wanted out of a menu.
+fn escape_closes_a_widget(layer: KeyboardLayer, menu_open: bool, was_typing: bool) -> bool {
+    match layer {
+        KeyboardLayer::Viewer => menu_open || was_typing,
+        KeyboardLayer::AuxiliaryWindow => menu_open,
+        _ => false,
     }
 }
 

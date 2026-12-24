@@ -124,6 +124,38 @@ pub(in crate::app) fn copy_color_image_to_clipboard(image: &ColorImage) -> Resul
         .map_err(|error| error.to_string())
 }
 
+/// A file dialog owned by the main window. Without an owner it can open behind
+/// a window kept on top, and the app then looks frozen while it waits.
+pub(in crate::app) fn file_dialog() -> rfd::FileDialog {
+    let dialog = rfd::FileDialog::new();
+    #[cfg(windows)]
+    if let Some(window) = super::window::main_window_handle().and_then(std::num::NonZeroIsize::new)
+    {
+        return dialog.set_parent(&DialogOwner(window));
+    }
+    dialog
+}
+
+#[cfg(windows)]
+struct DialogOwner(std::num::NonZeroIsize);
+
+#[cfg(windows)]
+impl wgpu::rwh::HasWindowHandle for DialogOwner {
+    fn window_handle(&self) -> Result<wgpu::rwh::WindowHandle<'_>, wgpu::rwh::HandleError> {
+        let handle = wgpu::rwh::Win32WindowHandle::new(self.0);
+        // SAFETY: the main window outlives the dialog, which blocks the thread
+        // that owns the window.
+        Ok(unsafe { wgpu::rwh::WindowHandle::borrow_raw(handle.into()) })
+    }
+}
+
+#[cfg(windows)]
+impl wgpu::rwh::HasDisplayHandle for DialogOwner {
+    fn display_handle(&self) -> Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
+        Ok(wgpu::rwh::DisplayHandle::windows())
+    }
+}
+
 pub(in crate::app) fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {

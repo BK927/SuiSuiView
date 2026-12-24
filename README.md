@@ -688,7 +688,7 @@ the job runs.
 - `F2` or `Ctrl+O`: open a file.
 - `F`: open a folder.
 - `F4`: close the current book.
-- `Esc`: close an open settings or information window first, then leave
+- `Esc`: close an open menu, settings or information window first, then leave
   fullscreen; otherwise exit when enabled in settings. While recording a shortcut, cancel recording first.
 - `X` or `Ctrl+W`: exit.
 - `F11`, `Alt+Enter`, or `N`: fullscreen.

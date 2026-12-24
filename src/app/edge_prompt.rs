@@ -121,13 +121,13 @@ impl SuiSuiViewApp {
                                 .color(ui::theme::TEXT_MUTED),
                             );
                             ui.add_space(14.0);
-                            ui.horizontal_centered(|ui| {
+                            ui.columns(2, |columns| {
                                 let previous_file = i18n.text("navigation.edge.previous_file");
                                 let previous_label = self.edge_action_button_text(
                                     &previous_file,
                                     CommandId::PreviousBook,
                                 );
-                                if edge_prompt_button(ui, &previous_label).clicked() {
+                                if edge_prompt_button(&mut columns[0], &previous_label).clicked() {
                                     self.session.edge_prompt = None;
                                     self.open_sibling_book(-1);
                                 }
@@ -135,7 +135,7 @@ impl SuiSuiViewApp {
                                 let next_file = i18n.text("navigation.edge.next_file");
                                 let next_label =
                                     self.edge_action_button_text(&next_file, CommandId::NextBook);
-                                if edge_prompt_button(ui, &next_label).clicked() {
+                                if edge_prompt_button(&mut columns[1], &next_label).clicked() {
                                     self.session.edge_prompt = None;
                                     self.open_sibling_book(1);
                                 }
@@ -190,14 +190,16 @@ fn edge_prompt_should_auto_dismiss(prompt: EdgePrompt, hovered: bool, now: Insta
 }
 
 fn edge_prompt_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    ui.add(
+    let size = Vec2::new(ui.available_width(), 34.0);
+    // `add_sized` centres the label; a column would push it to the left.
+    ui.add_sized(
+        size,
         egui::Button::new(
             RichText::new(label)
                 .size(16.0)
                 .color(ui::theme::TEXT_PRIMARY)
                 .strong(),
         )
-        .min_size(Vec2::new(220.0, 34.0))
         .fill(Color32::from_rgb(5, 6, 8))
         .stroke(Stroke::new(1.0_f32, Color32::from_rgb(52, 55, 60))),
     )

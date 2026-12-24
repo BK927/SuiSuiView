@@ -281,6 +281,8 @@ pub struct SuiSuiViewApp {
     overview_worker: Option<overview::OverviewWorker>,
     /// A running slideshow. App state: it carries on into the next book.
     slideshow: Option<slideshow::SlideshowClock>,
+    /// A text field had the keyboard when the last frame ended.
+    was_typing: bool,
     /// What the page turn being applied came from.
     turn_input: edge_prompt::TurnInput,
     /// The result of an "Open in external editor" still in progress.
@@ -454,6 +456,7 @@ impl SuiSuiViewApp {
             bookmark_thumbnails: None,
             overview_worker: None,
             slideshow: None,
+            was_typing: false,
             turn_input: edge_prompt::TurnInput::Press,
             external_open: Default::default(),
             external_tool: Default::default(),
