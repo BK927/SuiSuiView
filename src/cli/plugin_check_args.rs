@@ -11,7 +11,10 @@ use crate::core::decoder_backend::detect_format;
 use crate::core::plugin::catalog;
 use crate::core::plugin::host::{HostConfig, PluginHost};
 use crate::core::plugin::locator::RemoteBookLocation;
-use crate::core::plugin::manifest::{PluginManifest, SourceKind};
+use crate::core::plugin::manifest::{
+    unknown_fields, PluginManifest, SourceKind, MANIFEST_FILE_NAME,
+};
+use crate::core::plugin::page_tool::command_text;
 use crate::core::plugin::protocol::InitializeParams;
 use crate::core::plugin::registry::{load_plugin_dir, InstalledPlugin};
 use crate::core::plugin::runtime;
@@ -72,13 +75,24 @@ pub(super) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<CliComma
 pub(super) fn run(dir: &std::path::Path, options: PluginCheckOptions) -> Result<(), String> {
     let plugin = load_plugin_dir(dir).map_err(|reason| format!("plugin did not load: {reason}"))?;
     print_manifest(&plugin.manifest);
+    let bytes = std::fs::read(dir.join(MANIFEST_FILE_NAME)).unwrap_or_default();
+    for field in unknown_fields(&bytes) {
+        println!("warning: plugin.json field {field:?} is unknown and ignored");
+    }
+    let launcher = plugin
+        .launcher()
+        .filter(|_| plugin.manifest.has_conversation());
+    let Some(launcher) = launcher else {
+        println!("nothing to talk to: add the plugin in SuiSuiView to test its page tools");
+        return Ok(());
+    };
     let params = InitializeParams::new(
         "en-US",
         runtime::image_media_types(),
         plugin.settings.clone(),
     );
     let host = Arc::new(PluginHost::new(
-        Box::new(plugin.launcher()),
+        Box::new(launcher),
         params,
         HostConfig::default(),
     ));
@@ -295,6 +309,15 @@ fn print_manifest(manifest: &PluginManifest) {
         println!(
             "  catalog {:?} opens with source {:?}",
             catalog.id, catalog.source
+        );
+    }
+    let program = manifest.program.as_ref().or(manifest.command.as_ref());
+    for tool in &manifest.contributes.page_tools {
+        println!(
+            "  page tool {:?}: scales {:?}, {}",
+            tool.id,
+            tool.scales,
+            command_text(program.map_or("", String::as_str), &tool.run)
         );
     }
     let permissions = &manifest.permissions;

@@ -455,7 +455,7 @@ fn merge_setting_values(
     ) = (base, proposed, latest)
     {
         let mut merged = serde_json::Map::new();
-        // Maps such as `tool_connections` gain and lose keys, so a key may be
+        // Maps such as `tool_programs` gain and lose keys, so a key may be
         // missing on any side. JSON null stands for a missing one.
         let keys: std::collections::BTreeSet<_> = base
             .keys()

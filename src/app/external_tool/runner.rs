@@ -4,8 +4,8 @@
 //! The pages exist as files only while the program runs. The folder is removed
 //! when the run ends, and folders a crash left behind go with a later run.
 
+use crate::core::plugin::page_tool::PageToolContribution;
 use crate::core::plugin::transport::{launch_contained, ProcessLimits};
-use crate::core::state::ToolConnection;
 use crate::core::worker::PagePixels;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder};
@@ -27,8 +27,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(3);
 /// How much of the program's output is kept for an error message.
 const OUTPUT_TAIL_BYTES: usize = 4096;
-/// Largest enlargement accepted from an upscaler.
-const MAX_SCALE: f64 = 8.0;
+/// Tools round a side their own way, by a pixel or two.
+pub(super) const SIZE_SLACK: usize = 2;
 
 #[derive(Clone)]
 pub(in crate::app) struct ToolImage {
@@ -50,8 +50,10 @@ pub(in crate::app) enum ToolError {
 }
 
 pub(in crate::app) struct ToolRun<'a> {
-    pub(in crate::app) connection: &'a ToolConnection,
+    pub(in crate::app) tool: &'a PageToolContribution,
     pub(in crate::app) program: &'a Path,
+    /// One of the tool's scales, for all pages of the run.
+    pub(in crate::app) scale: u32,
     /// Folder the run's own folder is made in.
     pub(in crate::app) work_root: &'a Path,
     pub(in crate::app) timeout: Duration,
@@ -84,7 +86,7 @@ impl ToolRun<'_> {
         let results: Vec<_> = pages
             .iter()
             .enumerate()
-            .map(|(index, page)| read_page(&output, &page_stem(index), page))
+            .map(|(index, page)| read_page(&output, &page_stem(index), page, self.scale))
             .collect();
         if results.iter().all(Result::is_err) {
             let reason = last_line
@@ -105,7 +107,7 @@ impl ToolRun<'_> {
     ) -> Result<Option<String>, ToolError> {
         let mut command = Command::new(self.program);
         command
-            .args(self.connection.arguments(input, output))
+            .args(self.tool.arguments(input, output, self.scale))
             .current_dir(folder)
             .stderr(Stdio::piped());
         let launched = launch_contained(&mut command, ProcessLimits::default())
@@ -243,7 +245,7 @@ fn write_page(path: &Path, page: &ToolImage) -> Result<(), String> {
 }
 
 /// The program's picture for `stem`, in whatever image format it chose.
-fn read_page(folder: &Path, stem: &str, page: &ToolImage) -> Result<ToolImage, String> {
+fn read_page(folder: &Path, stem: &str, page: &ToolImage, scale: u32) -> Result<ToolImage, String> {
     let path = fs::read_dir(folder)
         .map_err(|error| error.to_string())?
         .flatten()
@@ -260,12 +262,14 @@ fn read_page(folder: &Path, stem: &str, page: &ToolImage) -> Result<ToolImage, S
     reader.limits(limits);
     let picture = reader.decode().map_err(|error| error.to_string())?;
     let size = [picture.width() as usize, picture.height() as usize];
-    check_size(page.size, size)?;
+    check_size(page.size, size, scale as usize)?;
     let color = picture.color();
     if has_transparency(page) && !color.has_alpha() {
         return Err("the picture lost its transparency".to_owned());
     }
-    let gray = !color.has_alpha() && !color.has_color();
+    // Many tools write RGB for every page. A gray page stays gray, which also
+    // keeps its picture as small as the page cache expects.
+    let gray = page.pixels.is_luma() || (!color.has_alpha() && !color.has_color());
     let bytes_per_pixel = if gray { 1 } else { 4 };
     if size[0]
         .checked_mul(size[1])
@@ -282,20 +286,18 @@ fn read_page(folder: &Path, stem: &str, page: &ToolImage) -> Result<ToolImage, S
     Ok(ToolImage { pixels, size })
 }
 
-/// The picture replaces the page in place, so it must be the page enlarged by
-/// one factor. Tools round the short side their own way, by a pixel or two.
-fn check_size(page: [usize; 2], picture: [usize; 2]) -> Result<(), String> {
-    let long = usize::from(page[1] > page[0]);
-    let scale = picture[long] as f64 / page[long].max(1) as f64;
-    let short = page[1 - long] as f64 * scale;
-    let same_shape = (picture[1 - long] as f64 - short).abs() <= 2.0 + short * 0.002;
-    if !same_shape || !(1.0..=MAX_SCALE).contains(&scale) {
-        return Err(format!(
-            "the picture has an unexpected size: {}x{} for a {}x{} page",
-            picture[0], picture[1], page[0], page[1]
-        ));
+/// The picture replaces the page in place, so it must be the page times the
+/// scale the tool was asked for.
+fn check_size(page: [usize; 2], picture: [usize; 2], scale: usize) -> Result<(), String> {
+    let asked = page.map(|side| side.saturating_mul(scale));
+    let fits = |axis: usize| picture[axis].abs_diff(asked[axis]) <= SIZE_SLACK;
+    if fits(0) && fits(1) {
+        return Ok(());
     }
-    Ok(())
+    Err(format!(
+        "asked for {scale}x of a {}x{} page, which is {}x{}, but the picture is {}x{}",
+        page[0], page[1], asked[0], asked[1], picture[0], picture[1]
+    ))
 }
 
 /// Reads `pipe` to its end on its own thread and sends the last bytes. The

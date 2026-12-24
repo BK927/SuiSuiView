@@ -3,17 +3,20 @@
 //! load. Scanning runs in the background; this code only reads the installed
 //! runtime and never touches the filesystem on the UI thread.
 
+use super::add_plugin;
+use super::external_tool::tool_program;
 use super::platform;
 use super::settings::setting_group;
 use super::ui::theme;
 use crate::core::i18n::{I18n, ResolvedLanguage};
 use crate::core::plugin::host::{PluginHost, PluginStatus};
 use crate::core::plugin::manifest::{FilesystemAccess, ManifestError, PluginManifest, SettingKind};
+use crate::core::plugin::page_tool::{command_text, PageTool, PageToolKind};
 use crate::core::plugin::protocol::method;
 use crate::core::plugin::registry::{default_plugins_dir, InstalledPlugin, ProblemReason};
 use crate::core::plugin::runtime::{self, PluginRuntime};
 use crate::core::plugin::settings::SettingsProblem;
-use crate::core::state::AppSettings;
+use crate::core::state::{AppSettings, RendererMode};
 use egui::RichText;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -21,6 +24,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 static SCAN_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+/// Lists plugins and links the guide for authors.
+const PLUGINS_URL: &str = "https://github.com/BK927/SuiSuiView#plugins";
 
 pub(in crate::app) fn show_plugin_settings(
     ui: &mut egui::Ui,
@@ -39,7 +44,20 @@ pub(in crate::app) fn show_plugin_settings(
         &i18n.text("settings.plugins.installed.title"),
         &i18n.text("settings.plugins.installed.desc"),
         |ui| {
-            show_folder_row(ui, i18n);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(i18n.text("settings.plugins.add")).clicked() {
+                    if let Some(path) = add_plugin::pick_plugin(i18n) {
+                        add_plugin::request(ui.ctx(), path);
+                    }
+                }
+                if ui
+                    .button(i18n.text("settings.plugins.find"))
+                    .on_hover_text(PLUGINS_URL)
+                    .clicked()
+                {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(PLUGINS_URL));
+                }
+            });
             ui.add_space(4.0);
             match runtime.as_deref().filter(|runtime| runtime.is_scanned()) {
                 None => {
@@ -63,6 +81,8 @@ pub(in crate::app) fn show_plugin_settings(
                     }
                 }
             }
+            ui.separator();
+            show_folder_row(ui, i18n);
         },
     );
 
@@ -138,21 +158,50 @@ fn show_plugin(
     i18n: I18n,
 ) {
     let manifest = &plugin.manifest;
-    let locale = locale(i18n);
+    let locale = plugin_locale(i18n);
     let id = plugin.id();
-    let mut enabled = draft.enabled_plugins.iter().any(|enabled| enabled == id);
-    let label = format!("{} {}", manifest.name.resolve(locale), manifest.version);
-    if ui.checkbox(&mut enabled, label).changed() {
-        draft.enabled_plugins.retain(|enabled| enabled != id);
-        if enabled {
-            draft.enabled_plugins.push(id.to_owned());
-            draft.enabled_plugins.sort();
+    let known = draft.enabled_plugins.iter().any(|enabled| enabled == id);
+    // One upscaler works at a time, so the box of a plugin that is nothing else
+    // says whether it is the one, like its box in the scale menu.
+    let upscaler = plugin
+        .page_tools()
+        .find(|tool| tool.tool.kind == PageToolKind::Upscale)
+        .filter(|_| !manifest.has_conversation());
+    let mut on = known
+        && upscaler
+            .as_ref()
+            .is_none_or(|tool| draft.upscale_tool == tool.key());
+    if ui
+        .checkbox(
+            &mut on,
+            RichText::new(manifest.name.resolve(locale)).strong(),
+        )
+        .changed()
+    {
+        match &upscaler {
+            Some(tool) if on && !(known && tool_program(draft, tool).is_some()) => {
+                // Not agreed to yet, or its program is missing.
+                add_plugin::request(ui.ctx(), plugin.dir.clone());
+            }
+            Some(tool) => {
+                draft.upscale_tool = if on { tool.key() } else { String::new() };
+                *changed = true;
+            }
+            None => {
+                draft.enabled_plugins.retain(|enabled| enabled != id);
+                if on {
+                    draft.enabled_plugins.push(id.to_owned());
+                    draft.enabled_plugins.sort();
+                }
+                *changed = true;
+            }
         }
-        *changed = true;
     }
     ui.indent(("plugin", id), |ui| {
-        ui.label(muted(id.to_owned()));
-        ui.label(contributions_text(manifest, locale, i18n));
+        ui.label(muted(contributions_text(manifest, locale, i18n)));
+        if upscaler.is_some() && !matches!(draft.renderer_mode, RendererMode::Wgpu) {
+            ui.label(muted(i18n.text("settings.plugins.needs_wgpu")));
+        }
         if !manifest.ignored_extensions.is_empty() {
             ui.label(muted(i18n.with_vars(
                 "settings.plugins.ignored_extensions",
@@ -165,10 +214,6 @@ fn show_plugin(
         if let Some(problem) = plugin.settings_problem {
             ui.label(muted(settings_problem_text(problem, i18n)));
         }
-        ui.label(muted(permissions_text(manifest, i18n)));
-        if manifest.content_warning {
-            ui.label(muted(i18n.text("settings.plugins.content_warning")));
-        }
         let existing_host = runtime.existing_host(id);
         if let Some(status) = existing_host
             .as_ref()
@@ -179,10 +224,109 @@ fn show_plugin(
         }
         show_plugin_options(ui, plugin, locale, i18n);
         show_plugin_actions(ui, runtime.is_enabled(id), plugin, locale, i18n);
-        if let Some(host) = existing_host.as_ref().filter(|host| host.has_stderr()) {
-            show_plugin_log(ui, id, host, i18n);
+        egui::CollapsingHeader::new(muted(i18n.text("settings.plugins.details")))
+            .id_salt(("plugin_details", id))
+            .show(ui, |ui| {
+                show_plugin_details(ui, plugin, draft, changed, i18n);
+                if let Some(host) = existing_host.as_ref().filter(|host| host.has_stderr()) {
+                    show_plugin_log(ui, id, host, i18n);
+                }
+            });
+    });
+}
+
+fn show_plugin_details(
+    ui: &mut egui::Ui,
+    plugin: &InstalledPlugin,
+    draft: &mut AppSettings,
+    changed: &mut bool,
+    i18n: I18n,
+) {
+    let manifest = &plugin.manifest;
+    let id = plugin.id();
+    if let Some(description) = &manifest.description {
+        ui.label(muted(description.resolve(plugin_locale(i18n)).to_owned()));
+    }
+    ui.label(muted(format!("{id} {}", manifest.version)));
+    ui.label(muted(permissions_text(manifest, i18n)));
+    if manifest.content_warning {
+        ui.label(muted(i18n.text("settings.plugins.content_warning")));
+    }
+    for tool in plugin.page_tools() {
+        show_page_tool_details(ui, manifest, &tool, draft, i18n);
+    }
+    ui.horizontal_wrapped(|ui| {
+        if let Some(homepage) = &manifest.homepage {
+            if ui
+                .button(i18n.text("settings.plugins.homepage"))
+                .on_hover_text(homepage)
+                .clicked()
+            {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(homepage));
+            }
+        }
+        if !manifest.contributes.page_tools.is_empty()
+            && ui
+                .button(i18n.text("settings.plugins.set_up_again"))
+                .clicked()
+        {
+            add_plugin::request(ui.ctx(), plugin.dir.clone());
+        }
+        if ui
+            .button(i18n.text("settings.plugins.remove"))
+            .on_hover_text(i18n.text("settings.plugins.remove.hint"))
+            .clicked()
+        {
+            draft.enabled_plugins.retain(|enabled| enabled != id);
+            draft.tool_programs.remove(id);
+            if plugin
+                .page_tools()
+                .any(|tool| tool.key() == draft.upscale_tool)
+            {
+                draft.upscale_tool.clear();
+            }
+            *changed = true;
+            remove_in_background(ui.ctx(), plugin);
         }
     });
+}
+
+fn show_page_tool_details(
+    ui: &mut egui::Ui,
+    manifest: &PluginManifest,
+    tool: &PageTool,
+    draft: &AppSettings,
+    i18n: I18n,
+) {
+    let program = tool_program(draft, tool).map_or_else(
+        || i18n.text("settings.plugins.program.missing"),
+        |program| program.display().to_string(),
+    );
+    ui.label(muted(
+        i18n.with_vars("settings.plugins.program", &[("path", program)]),
+    ));
+    let name = manifest.program.as_ref().or(manifest.command.as_ref());
+    let command = command_text(name.map_or("", String::as_str), &tool.tool.run);
+    ui.label(muted(
+        i18n.with_vars("settings.plugins.command", &[("command", command)]),
+    ));
+}
+
+/// The folder goes to the recycle bin: it may hold the user's own settings.
+fn remove_in_background(ctx: &egui::Context, plugin: &InstalledPlugin) {
+    let (ctx, id, dir) = (ctx.clone(), plugin.id().to_owned(), plugin.dir.clone());
+    let _ = std::thread::Builder::new()
+        .name("suisuiview-plugin-remove".to_owned())
+        .spawn(move || {
+            // Windows keeps a folder whose program is running.
+            let host = runtime::current().and_then(|runtime| runtime.existing_host(&id));
+            if let Some(host) = host {
+                host.shutdown();
+            }
+            let _ = trash::delete(&dir);
+            runtime::rescan();
+            ctx.request_repaint();
+        });
 }
 
 #[derive(Default, Clone)]
@@ -485,7 +629,11 @@ fn format_ignored_extensions(extensions: &[String]) -> String {
         .join(", ")
 }
 
-fn contributions_text(manifest: &PluginManifest, locale: &str, i18n: I18n) -> String {
+pub(in crate::app) fn contributions_text(
+    manifest: &PluginManifest,
+    locale: &str,
+    i18n: I18n,
+) -> String {
     let mut parts = Vec::new();
     for source in &manifest.contributes.sources {
         if let Some(scheme) = &source.scheme {
@@ -512,6 +660,17 @@ fn contributions_text(manifest: &PluginManifest, locale: &str, i18n: I18n) -> St
             &[("title", catalog.title.resolve(locale).to_owned())],
         ));
     }
+    for tool in &manifest.contributes.page_tools {
+        let scales: Vec<String> = tool
+            .scales
+            .iter()
+            .map(|scale| format!("{scale}x"))
+            .collect();
+        parts.push(i18n.with_vars(
+            "settings.plugins.page_tool",
+            &[("scales", scales.join(", "))],
+        ));
+    }
     if parts.is_empty() {
         i18n.text("settings.plugins.no_contributions")
     } else {
@@ -519,7 +678,7 @@ fn contributions_text(manifest: &PluginManifest, locale: &str, i18n: I18n) -> St
     }
 }
 
-fn permissions_text(manifest: &PluginManifest, i18n: I18n) -> String {
+pub(in crate::app) fn permissions_text(manifest: &PluginManifest, i18n: I18n) -> String {
     let permissions = &manifest.permissions;
     let network = if permissions.network.is_empty() {
         i18n.text("settings.plugins.permission.none")
@@ -567,7 +726,7 @@ fn settings_problem_text(problem: SettingsProblem, i18n: I18n) -> String {
     )
 }
 
-fn problem_text(reason: &ProblemReason, i18n: I18n) -> String {
+pub(in crate::app) fn problem_text(reason: &ProblemReason, i18n: I18n) -> String {
     match reason {
         ProblemReason::Unreadable(detail) => i18n.with_vars(
             "settings.plugins.problem.unreadable",
@@ -604,7 +763,7 @@ fn request_scan(ctx: &egui::Context) {
     });
 }
 
-fn locale(i18n: I18n) -> &'static str {
+pub(in crate::app) fn plugin_locale(i18n: I18n) -> &'static str {
     match i18n.language() {
         ResolvedLanguage::KoKr => "ko-KR",
         ResolvedLanguage::EnUs => "en-US",
@@ -651,7 +810,7 @@ mod tests {
             manifest,
             settings,
             settings_problem: None,
-            program: std::env::temp_dir().join("demo.exe"),
+            program: Some(std::env::temp_dir().join("demo.exe")),
         };
         let ctx = egui::Context::default();
         let i18n = I18n::from_language(Language::KoKr);

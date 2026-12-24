@@ -3,6 +3,7 @@
 //! Unknown fields are ignored so newer manifests still load on older hosts;
 //! the `protocol` major version guards incompatible changes.
 
+use super::page_tool::{validate_arguments, validate_text, PageToolContribution};
 use super::{protocol_major, PROTOCOL_MAJOR};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -51,10 +52,26 @@ pub struct PluginManifest {
     pub name: LocalizedText,
     pub version: String,
     pub protocol: String,
-    /// Executable path relative to the plugin directory.
-    pub command: String,
+    /// What the plugin does, in its author's words.
+    #[serde(default)]
+    pub description: Option<LocalizedText>,
+    /// Where the user gets the plugin, or the program it needs.
+    #[serde(default)]
+    pub homepage: Option<String>,
+    /// Executable path relative to the plugin directory: a program the plugin
+    /// brings along.
+    #[serde(default)]
+    pub command: Option<String>,
     #[serde(default)]
     pub args: Vec<String>,
+    /// File name of a program the user installs and chooses, for page tools
+    /// that wrap an existing tool. A plugin has this or `command`.
+    #[serde(default)]
+    pub program: Option<String>,
+    /// Arguments that make `program` get ready, for example by downloading its
+    /// models. The user starts this and sees it run.
+    #[serde(default)]
+    pub setup: Vec<String>,
     #[serde(default)]
     pub contributes: Contributions,
     #[serde(default)]
@@ -79,6 +96,8 @@ pub struct Contributions {
     pub settings: Vec<SettingSpec>,
     #[serde(default)]
     pub actions: Vec<ActionContribution>,
+    #[serde(default, rename = "pageTools")]
+    pub page_tools: Vec<PageToolContribution>,
 }
 
 /// A button in Settings > Plugins (for example "Log in"). Pressing it sends
@@ -233,8 +252,19 @@ impl PluginManifest {
     }
 
     /// Absolute path of the executable inside `plugin_dir`.
-    pub fn command_path(&self, plugin_dir: &Path) -> PathBuf {
-        plugin_dir.join(&self.command)
+    pub fn command_path(&self, plugin_dir: &Path) -> Option<PathBuf> {
+        self.command
+            .as_ref()
+            .map(|command| plugin_dir.join(command))
+    }
+
+    /// Whether anything here needs a program to talk to over JSON-RPC.
+    pub fn has_conversation(&self) -> bool {
+        let contributes = &self.contributes;
+        !(contributes.sources.is_empty()
+            && contributes.catalogs.is_empty()
+            && contributes.settings.is_empty()
+            && contributes.actions.is_empty())
     }
 
     pub fn source(&self, source_id: &str) -> Option<&SourceContribution> {
@@ -265,7 +295,8 @@ impl PluginManifest {
         {
             return invalid("\"version\" must be 1-64 printable characters");
         }
-        validate_command(&self.command)?;
+        self.validate_programs()?;
+        self.validate_page_tools()?;
         if self.args.iter().any(|arg| arg.contains('\0')) {
             return invalid("\"args\" may not contain NUL characters");
         }
@@ -274,6 +305,72 @@ impl PluginManifest {
         validate_settings(&self.contributes.settings)?;
         validate_actions(&self.contributes.actions)?;
         validate_permissions(&self.permissions)
+    }
+
+    fn validate_programs(&self) -> Result<(), ManifestError> {
+        if let Some(command) = &self.command {
+            validate_command(command)?;
+        }
+        if let Some(homepage) = &self.homepage {
+            validate_text("homepage", homepage, 600).or_else(invalid)?;
+            if !homepage.starts_with("https://") || homepage.contains(char::is_whitespace) {
+                return invalid("\"homepage\" must be an https address");
+            }
+        }
+        let texts: Vec<&String> = match &self.description {
+            None => Vec::new(),
+            Some(LocalizedText::Plain(text)) => vec![text],
+            Some(LocalizedText::Localized(texts)) => texts.values().collect(),
+        };
+        for text in texts {
+            validate_text("description", text, 600).or_else(invalid)?;
+        }
+        match (&self.command, &self.program) {
+            (Some(_), Some(_)) => {
+                return invalid("a plugin has \"command\" or \"program\", not both")
+            }
+            (None, _) if self.has_conversation() => {
+                return invalid(
+                    "\"command\" is missing: sources, catalogs, settings and actions need a \
+                     program inside the plugin folder",
+                )
+            }
+            (None, None) => return invalid("\"command\" or \"program\" is missing"),
+            (None, Some(program)) => {
+                validate_text("program", program, 100).or_else(invalid)?;
+                if program.contains(['/', '\\', ':']) {
+                    return invalid("\"program\" must be a file name, not a path");
+                }
+                if self.homepage.is_none() {
+                    return invalid("\"homepage\" must say where users get the program");
+                }
+                if self.contributes.page_tools.is_empty() {
+                    return invalid(
+                        "\"program\" is only used by \"pageTools\", and there are none",
+                    );
+                }
+            }
+            (Some(_), None) => {}
+        }
+        if !self.setup.is_empty() && self.program.is_none() {
+            return invalid("\"setup\" needs \"program\"");
+        }
+        validate_arguments("setup", &self.setup).or_else(invalid)
+    }
+
+    fn validate_page_tools(&self) -> Result<(), ManifestError> {
+        let mut ids = HashSet::new();
+        for tool in &self.contributes.page_tools {
+            if !is_short_id(&tool.id) || !ids.insert(tool.id.as_str()) {
+                return invalid(format!("page tool id {:?} is invalid or repeated", tool.id));
+            }
+            if tool.title.as_ref().is_some_and(LocalizedText::is_blank) {
+                return invalid(format!("page tool {:?} has an empty title", tool.id));
+            }
+            tool.validate()
+                .or_else(|reason| invalid(format!("page tool {:?}: {reason}", tool.id)))?;
+        }
+        Ok(())
     }
 
     fn validate_sources(&self) -> Result<(), ManifestError> {
@@ -518,6 +615,52 @@ fn is_setting_key(key: &str) -> bool {
     key.len() <= 64
         && bytes.next().is_some_and(|first| first.is_ascii_lowercase())
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+pub(super) const FIELDS: &[&str] = &[
+    "id",
+    "name",
+    "version",
+    "protocol",
+    "description",
+    "homepage",
+    "command",
+    "args",
+    "program",
+    "setup",
+    "contributes",
+    "permissions",
+    "contentWarning",
+];
+const CONTRIBUTIONS: &[&str] = &["sources", "catalogs", "settings", "actions", "pageTools"];
+pub(super) const PAGE_TOOL_FIELDS: &[&str] = &["id", "title", "kind", "scales", "run"];
+
+/// Fields of a manifest this version does not know. They are ignored, so newer
+/// manifests still load, but the author should hear of a typing mistake.
+pub fn unknown_fields(bytes: &[u8]) -> Vec<String> {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let Ok(document) = serde_json::from_slice::<Value>(bytes) else {
+        return Vec::new();
+    };
+    let mut unknown = Vec::new();
+    let mut check = |value: &Value, known: &[&str], prefix: &str| {
+        for key in value
+            .as_object()
+            .into_iter()
+            .flat_map(|fields| fields.keys())
+        {
+            if !known.contains(&key.as_str()) && !key.starts_with('$') {
+                unknown.push(format!("{prefix}{key}"));
+            }
+        }
+    };
+    check(&document, FIELDS, "");
+    let contributes = &document["contributes"];
+    check(contributes, CONTRIBUTIONS, "contributes.");
+    for tool in contributes["pageTools"].as_array().into_iter().flatten() {
+        check(tool, PAGE_TOOL_FIELDS, "contributes.pageTools.");
+    }
+    unknown
 }
 
 fn invalid<T>(reason: impl Into<String>) -> Result<T, ManifestError> {

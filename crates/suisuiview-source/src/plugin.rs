@@ -1,7 +1,10 @@
 //! Out-of-process plugin host.
 //!
-//! A plugin is a separate executable that speaks JSON-RPC 2.0 over its
-//! stdin/stdout. This module owns the parts that do not depend on what a
+//! A plugin is a folder with a `plugin.json` that says what it contributes and
+//! which program does it. There are two ways to run one. Sources, catalogs and
+//! actions talk to a program that stays for a while and speaks JSON-RPC 2.0
+//! over its stdin/stdout. Page tools (`page_tool`) are started for one batch of
+//! image files and end with it. This module owns the parts that do not depend on what a
 //! plugin contributes: manifests and discovery (`manifest`, `registry`), the
 //! wire format (`protocol`), the process host (`host`, `connection`,
 //! `transport`), the process-wide plugin state (`runtime`) and virtual paths
@@ -15,8 +18,10 @@
 pub mod catalog;
 mod connection;
 pub mod host;
+pub mod install;
 pub mod locator;
 pub mod manifest;
+pub mod page_tool;
 pub mod protocol;
 pub mod registry;
 pub mod runtime;

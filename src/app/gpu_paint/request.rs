@@ -3,7 +3,7 @@ use super::{
     draw_id, GpuEffectCallback, GpuOriginalInspectionCleanupCallback, GpuPaintRequest,
     GpuPaintSourceKey, GpuPoolBudgets,
 };
-use crate::app::external_tool::chosen_upscaler;
+use crate::app::external_tool::{chosen_upscaler, PLAIN_ENLARGEMENT};
 use crate::app::{PageCacheKey, SuiSuiViewApp};
 use crate::core::deband::ResolvedDeband;
 use crate::core::state::{FitMode, GpuEffectMode, RendererMode, WgpuUpscaleMethod};
@@ -58,9 +58,11 @@ impl SuiSuiViewApp {
         match wgpu_upscale_method_from_settings(self.settings.wgpu_upscale_method) {
             // Without a GPU upscaler the page is enlarged on the CPU while it is
             // decoded, and a connected tool needs the page's own pixels. The
-            // recommended one draws the page until the tool's picture is ready.
-            WgpuUpscaleMethod::None if chosen_upscaler(&self.settings).is_some() => {
-                WgpuUpscaleMethod::RECOMMENDED
+            // user wants no upscaler besides the tool, so none stands in.
+            WgpuUpscaleMethod::None
+                if chosen_upscaler(&self.settings, &self.page_tools).is_some() =>
+            {
+                PLAIN_ENLARGEMENT
             }
             method => method,
         }

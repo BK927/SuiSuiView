@@ -7,6 +7,7 @@ mod framing;
 mod host;
 mod locator;
 mod manifest;
+mod page_tool;
 mod process;
 mod registry;
 mod runtime;

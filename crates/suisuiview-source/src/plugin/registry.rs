@@ -8,6 +8,7 @@
 use super::manifest::{
     ManifestError, PluginManifest, SourceContribution, MANIFEST_FILE_NAME, MAX_MANIFEST_BYTES,
 };
+use super::page_tool::{PageTool, ToolProgram};
 use super::settings::SettingsProblem;
 use super::transport::{exe_substitute, CommandLauncher};
 use std::collections::HashMap;
@@ -38,8 +39,8 @@ pub struct InstalledPlugin {
     pub settings_problem: Option<SettingsProblem>,
     /// The executable the scan checked lies inside `dir`, links resolved,
     /// and the one launched: the command, or `<command>.exe` where Windows
-    /// would start that instead.
-    pub program: PathBuf,
+    /// would start that instead. `None` without a command.
+    pub program: Option<PathBuf>,
 }
 
 impl InstalledPlugin {
@@ -47,12 +48,30 @@ impl InstalledPlugin {
         &self.manifest.id
     }
 
-    pub fn launcher(&self) -> CommandLauncher {
-        CommandLauncher {
-            program: self.program.clone(),
+    /// Starts the program the plugin talks through, if it has one.
+    pub fn launcher(&self) -> Option<CommandLauncher> {
+        Some(CommandLauncher {
+            program: self.program.clone()?,
             args: self.manifest.args.iter().map(Into::into).collect(),
             current_dir: self.dir.clone(),
-        }
+        })
+    }
+
+    pub fn page_tools(&self) -> impl Iterator<Item = PageTool> + '_ {
+        let manifest = &self.manifest;
+        manifest.contributes.page_tools.iter().filter_map(|tool| {
+            let program = match (&self.program, &manifest.program) {
+                (Some(bundled), _) => ToolProgram::Bundled(bundled.clone()),
+                (None, Some(name)) => ToolProgram::Installed(name.clone()),
+                (None, None) => return None,
+            };
+            Some(PageTool {
+                plugin_id: manifest.id.clone(),
+                name: tool.title.clone().unwrap_or_else(|| manifest.name.clone()),
+                program,
+                tool: tool.clone(),
+            })
+        })
     }
 }
 
@@ -223,7 +242,21 @@ fn load_plugin(dir_name: &str, dir: &Path) -> Result<InstalledPlugin, ProblemRea
     if manifest.id != dir_name {
         return Err(ProblemReason::IdMismatch { id: manifest.id });
     }
-    let command_path = manifest.command_path(dir);
+    let program = match manifest.command_path(dir) {
+        Some(command_path) => Some(resolve_program(dir, command_path)?),
+        None => None,
+    };
+    let (settings, settings_problem) = super::settings::load(dir, &manifest.contributes.settings);
+    Ok(InstalledPlugin {
+        dir: dir.to_path_buf(),
+        manifest,
+        settings,
+        settings_problem,
+        program,
+    })
+}
+
+fn resolve_program(dir: &Path, command_path: PathBuf) -> Result<PathBuf, ProblemReason> {
     if !command_path.is_file() {
         return Err(ProblemReason::MissingCommand);
     }
@@ -238,15 +271,7 @@ fn load_plugin(dir_name: &str, dir: &Path) -> Result<InstalledPlugin, ProblemRea
         Some(substitute) => substitute,
         None => command_path,
     };
-    let program = program_inside_dir(fs::canonicalize(dir), fs::canonicalize(&launched))?;
-    let (settings, settings_problem) = super::settings::load(dir, &manifest.contributes.settings);
-    Ok(InstalledPlugin {
-        dir: dir.to_path_buf(),
-        manifest,
-        settings,
-        settings_problem,
-        program,
-    })
+    program_inside_dir(fs::canonicalize(dir), fs::canonicalize(&launched))
 }
 
 /// The resolved program, if it lies inside the resolved plugin directory.
@@ -270,7 +295,7 @@ pub(crate) fn program_inside_dir(
     Ok(program)
 }
 
-fn read_manifest(path: &Path) -> Result<Vec<u8>, ProblemReason> {
+pub(super) fn read_manifest(path: &Path) -> Result<Vec<u8>, ProblemReason> {
     let unreadable = |error: std::io::Error| ProblemReason::Unreadable(error.kind().to_string());
     let file = File::open(path).map_err(unreadable)?;
     let mut bytes = Vec::new();

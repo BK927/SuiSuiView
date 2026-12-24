@@ -17,6 +17,7 @@ use ui::{
 };
 
 mod about;
+mod add_plugin;
 mod adjacent_seed;
 mod adjustments;
 mod animation;
@@ -58,7 +59,6 @@ mod settings_performance;
 mod settings_plugins;
 mod settings_reading;
 mod settings_rendering;
-mod settings_tools;
 mod settings_view;
 mod sibling_books;
 mod slideshow;
@@ -286,6 +286,8 @@ pub struct SuiSuiViewApp {
     external_open: background_job::BackgroundJob<Result<(), String>>,
     /// The connected image tool and its run in progress.
     external_tool: external_tool::ExternalTool,
+    page_tools: external_tool::PageTools,
+    plugin_window: Option<add_plugin::PluginWindow>,
     /// The print dialog and job, while open; the slideshow waits for it.
     print_job: print::PrintJob,
     /// A delete of the current file still running; input waits for it.
@@ -455,6 +457,8 @@ impl SuiSuiViewApp {
             turn_input: edge_prompt::TurnInput::Press,
             external_open: Default::default(),
             external_tool: Default::default(),
+            page_tools: external_tool::PageTools::current(),
+            plugin_window: None,
             print_job: Default::default(),
             delete_job: None,
             // Both stages start on Glow; the WGPU stage patches these in
@@ -770,7 +774,7 @@ impl SuiSuiViewApp {
         let dropped_files = ctx.input(|input| input.raw.dropped_files.clone());
         for dropped in dropped_files {
             if let Some(path) = dropped.path {
-                if !self.add_dropped_connection(ctx, &path) {
+                if !self.open_plugin_window(ctx, &path) {
                     self.open_path(path);
                 }
                 break;

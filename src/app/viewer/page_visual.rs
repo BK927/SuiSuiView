@@ -138,14 +138,16 @@ impl SuiSuiViewApp {
                 best_key.target_long_edge,
                 true,
             );
-            // Only the pixels change hands: size, effects and scaling treat
-            // the tool's picture as this page with more detail.
+            // Only the pixels change hands: size and effects treat the tool's
+            // picture as this page with more detail. What is still missing to
+            // the size on screen is not redrawn by another upscaler.
             let picture = self.tool_picture(best_key, &page, max_side);
-            let (source_key, image_size, pixels) = match picture {
+            let (source_key, image_size, pixels, wgpu_upscale_method) = match picture {
                 Some(picture) => (
                     self.tool_paint_source_key(best_key),
                     picture.size,
                     picture.pixels,
+                    crate::app::external_tool::PLAIN_ENLARGEMENT,
                 ),
                 None => (
                     GpuPaintSourceKey {
@@ -154,6 +156,7 @@ impl SuiSuiViewApp {
                     },
                     page.image_size(),
                     page.pixels.clone(),
+                    wgpu_upscale_method,
                 ),
             };
             return PageVisual::ReadyGpu {

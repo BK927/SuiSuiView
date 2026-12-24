@@ -10,6 +10,8 @@ pub(in crate::app) enum KeyboardLayer {
     FileDeleteConfirmation,
     GpuConfirmation,
     BookmarkDeleteConfirmation,
+    /// Adding a plugin; Escape cancels it.
+    AddPlugin,
     EdgePrompt,
     BookmarkPopover,
     AuxiliaryWindow,
@@ -64,6 +66,9 @@ impl SuiSuiViewApp {
                 }
                 KeyboardLayer::BookmarkDeleteConfirmation => {
                     self.bookmark_delete_dialog = None;
+                }
+                KeyboardLayer::AddPlugin => {
+                    self.plugin_window = None;
                 }
                 KeyboardLayer::EdgePrompt => {
                     self.session.edge_prompt = None;
@@ -123,7 +128,13 @@ impl SuiSuiViewApp {
             self.session.edge_prompt.is_some(),
             self.bookmark_popover_open,
         );
-        if layer == KeyboardLayer::Viewer && (self.settings_open || self.about_open) {
+        let dialog = matches!(
+            layer,
+            KeyboardLayer::FastStartFailure | KeyboardLayer::FileDeleteConfirmation
+        );
+        if self.plugin_window.is_some() && !dialog {
+            KeyboardLayer::AddPlugin
+        } else if layer == KeyboardLayer::Viewer && (self.settings_open || self.about_open) {
             KeyboardLayer::AuxiliaryWindow
         } else if layer == KeyboardLayer::Viewer && self.session.overview.is_open() {
             KeyboardLayer::Overview
@@ -361,9 +372,11 @@ pub(super) fn keyboard_route_for(
         // The file-delete dialog reads the same egui frame later and owns its
         // Escape, arrows, Tab, and Enter handling. Global shortcuts stop here.
         KeyboardLayer::FileDeleteConfirmation => KeyboardRoute::DelegateToOverlay,
-        // Both dim the screen behind a full-area click blocker, so they own the
+        // All dim the screen behind a full-area click blocker, so they own the
         // keyboard for as long as they are up.
-        KeyboardLayer::GpuConfirmation | KeyboardLayer::BookmarkDeleteConfirmation => {
+        KeyboardLayer::GpuConfirmation
+        | KeyboardLayer::BookmarkDeleteConfirmation
+        | KeyboardLayer::AddPlugin => {
             if escape_pressed {
                 KeyboardRoute::DismissOverlay
             } else {

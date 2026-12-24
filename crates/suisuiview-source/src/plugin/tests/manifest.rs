@@ -51,7 +51,7 @@ fn the_example_manifest_parses() {
     assert!(!manifest.content_warning);
     assert_eq!(
         manifest.command_path(std::path::Path::new("plugins/example.unace")),
-        std::path::Path::new("plugins/example.unace").join("unace-plugin.exe")
+        Some(std::path::Path::new("plugins/example.unace").join("unace-plugin.exe"))
     );
 }
 

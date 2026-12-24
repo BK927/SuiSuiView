@@ -8,6 +8,7 @@
 
 use super::host::{HostConfig, PluginHost, PluginStatus};
 use super::manifest::{LocalizedText, SourceContribution, SourceKind};
+use super::page_tool::PageTool;
 use super::protocol::InitializeParams;
 use super::registry::{default_plugins_dir, InstalledPlugin, PluginRegistry};
 use serde_json::{Map, Value};
@@ -230,6 +231,11 @@ pub(crate) fn write_settings_if_latest(
         }
         None => Err(format!("plugin \"{plugin_id}\" is not installed")),
     })
+}
+
+/// `rescan_in_background` for a caller that is on a background thread already.
+pub fn rescan() {
+    rescan_now();
 }
 
 /// Blocking rescan and install; retired hosts are shut down before returning.
@@ -554,6 +560,16 @@ impl PluginRuntime {
         entries
     }
 
+    /// Page tools of enabled plugins, in plugin-id order.
+    pub fn page_tools(&self) -> Vec<PageTool> {
+        self.registry
+            .iter()
+            .flat_map(PluginRegistry::plugins)
+            .filter(|plugin| self.is_enabled(plugin.id()))
+            .flat_map(InstalledPlugin::page_tools)
+            .collect()
+    }
+
     /// The host for an enabled plugin, created on first use with the setting
     /// values read at scan time; no I/O. The process starts on the first
     /// request.
@@ -562,6 +578,7 @@ impl PluginRuntime {
             return None;
         }
         let plugin = self.plugin(plugin_id)?;
+        let launcher = plugin.launcher()?;
         let mut hosts = lock(&self.hosts);
         if self.retired.load(Ordering::Acquire) {
             return None;
@@ -570,7 +587,7 @@ impl PluginRuntime {
             let params =
                 InitializeParams::new(self.locale, image_media_types(), plugin.settings.clone());
             Arc::new(PluginHost::new(
-                Box::new(plugin.launcher()),
+                Box::new(launcher),
                 params,
                 HostConfig::default(),
             ))

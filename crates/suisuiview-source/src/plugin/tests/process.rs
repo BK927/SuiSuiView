@@ -69,7 +69,7 @@ fn a_scanned_batch_plugin_starts_from_its_resolved_path() {
     std::fs::write(dir.join("run.cmd"), "@echo not a frame\r\n").unwrap();
     let registry = PluginRegistry::scan(&root);
     let plugin = registry.get("batch").expect("the plugin loads");
-    assert!(plugin.program.is_absolute());
+    assert!(plugin.program.as_ref().unwrap().is_absolute());
 
     let config = HostConfig {
         handshake_timeout: Duration::from_secs(10),
@@ -77,7 +77,7 @@ fn a_scanned_batch_plugin_starts_from_its_resolved_path() {
         ..HostConfig::default()
     };
     let params = InitializeParams::new("en-US", Vec::new(), serde_json::Map::new());
-    let host = PluginHost::new(Box::new(plugin.launcher()), params, config);
+    let host = PluginHost::new(Box::new(plugin.launcher().unwrap()), params, config);
     // It ran: its output is not a frame.
     let error = request(&host);
     assert!(matches!(error, PluginError::Protocol(_)), "{error:?}");

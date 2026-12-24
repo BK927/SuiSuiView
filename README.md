@@ -277,7 +277,7 @@ stops it; while it runs, `Esc` stops the slideshow instead of quitting.
 | Not currently supported | `.pdf` in default builds, `.bpg` |
 
 Archive formats outside the built-in tiers can be opened through a plugin (see
-Plugins below). Plugins provide book sources only; decoding images is never a
+Plugins below). A plugin may open books or redraw pages; decoding images is never a
 plugin's job, so HEIC/HEIF, JPEG XR, camera RAW, AVIF and other image formats
 stay with SuiSuiView's built-in decoders and the user's Windows codecs.
 
@@ -386,10 +386,9 @@ position and page bookmarks are saved in one database file, `suisuiview.db`.
   and camera RAW are listed, and selected by default, only when the Windows
   codec for them is installed; the MSI does not register them by default and
   the Store edition does not declare them.
-- Plugins: adds image tools you installed (see Image tools below) and lists
-  the plugins installed in the profile's `plugins` folder, what
-  each one opens and the permissions it declares, and turns them on or off.
-  Installed plugins stay off until you enable them. A plugin's own settings
+- Plugins: adds plugins (see Plugins below), lists what each one does, and turns
+  them on or off. Details shows the program, the command and the permissions it
+  declares. A plugin's own settings
   (for example image quality) are edited here too; a change restarts that
   plugin, and books already open keep reading. Buttons a plugin declares (for
   example Log in) appear under it once it is enabled, with the plugin's reply.
@@ -436,56 +435,57 @@ section. It never blocks reading, and it is shown only once. The MSI's finish
 page also has a Launch SuiSuiView checkbox, on by default, and an Open
 Windows Default Apps checkbox, off by default.
 
-## Image tools
+## Plugins
 
-SuiSuiView can hand pages that are shown larger than their source to an upscaler
-you installed yourself. The page appears at once, and the tool's picture takes
-its place when it is ready; the next two page turns are prepared in advance.
+A plugin adds a feature with a separate program: an upscaler that redraws pages,
+or a source of books from a remote place or a file type SuiSuiView cannot read.
 
-A tool is added with a connection file: a few lines that say which program to
-run and how. Drop the file on the window or use Settings > Plugins > Add
-connection file, choose the program you installed, press Try it, and turn it on
-there or in the scale menu.
-
-| Connection | What it does |
+| Plugin | What it does |
 | --- | --- |
 | [MangaJaNai](https://github.com/BK927/suisuiview-mangajanai) | Restores the screentones and lines of manga. Its models are for non-commercial use only. |
 
-That repository is also the example for connecting another tool: any program that
-reads a folder of images and writes images of the same name to another folder
-works, without changes to it.
+To add one, drop its `plugin.json` or its folder on the window, or use Settings >
+Plugins > Add plugin. One window shows what it is and which program it starts;
+**Test and turn on** does the rest. Writing one takes no more than a
+`plugin.json` if a command-line tool already does the work:
+[PLUGINS.md](PLUGINS.md) is the guide for authors.
 
+- Plugins run with your user permissions, so add only what you trust. No program
+  starts before you press the button, and the window shows the exact command.
+  Declared permissions are shown but not enforced.
+- A plugin that is not used costs nothing. An upscaler is started for a few pages
+  and ends with them; a book source starts when a book first needs it and stops
+  after a while, when you turn it off or quit. A plugin that keeps crashing is
+  turned off for the rest of the session.
+- SuiSuiView does not include, download or update plugins or the programs they
+  use. Tools and models have their own licenses.
+- Plugins are kept in `plugins/<id>/`, next to `suisuiview.db`. Remove in Settings
+  moves that folder to the recycle bin; a program you installed yourself stays.
+
+### Upscalers
+
+- The page appears at once, and the tool's picture takes its place when it is
+  ready. The following pages are prepared in advance, a few at a time.
+- The plugin lists the scales its tool can make, and SuiSuiView asks for the
+  smallest one that is large enough for the page. The tool's picture is only
+  resized to the window after that; no other upscaler is applied to it.
+- Until the picture is ready the page is drawn with the upscaler you chose, and
+  the toolbar says what comes next. With the upscaler set to None, the page is
+  enlarged plainly until then.
 - It needs GPU acceleration (WGPU) and works in fit-page, fit-width and
   fit-height views. Manual zoom and original size show the page's own pixels.
 - Pages are written to a temporary folder in the app's cache only while the tool
   runs and are deleted right after. Results stay in memory and are gone when the
   book closes. Your files are never changed.
-- A tool runs with your user permissions, so add only connection files you trust.
-  A new one starts turned off, never names a folder or program path of its own,
-  and Settings shows the exact command before you turn it on.
-- SuiSuiView does not include, download or update connection files, tools or
-  models. Tools and models have their own licenses.
 
-## Plugins
+### Book sources
 
-A plugin is a separate program that SuiSuiView starts and talks to over its
-standard input and output (JSON-RPC 2.0). It can open file types the app does
-not support itself (for example an ACE reader that wraps a tool you installed)
-or books from a remote source. Each plugin lives in its own folder,
-`plugins/<id>/`, next to `suisuiview.db`, with a `plugin.json` manifest that names
-its program and declares its sources, settings and permissions.
-
-- Plugins run with your user permissions. Declared permissions are shown in
-  Settings but are not enforced, so install only plugins you trust.
-- A plugin starts when a book first needs it, and stops when you turn it off or
-  quit. A plugin that keeps crashing is turned off for the rest of the session.
-- Plugins provide book sources only: archive formats SuiSuiView cannot read
-  itself (for example ACE) and remote libraries or catalogs. Image decoding is
-  never a plugin's job; it stays with SuiSuiView's built-in decoders and the
-  user's Windows codecs. A plugin cannot claim image formats or formats
-  SuiSuiView opens itself, such as ZIP/CBZ, 7Z/CB7, RAR/CBR or JPEG; those
-  extensions are ignored and shown under the plugin in Settings.
-- SuiSuiView does not download, update or bundle plugins.
+- They open archive formats SuiSuiView cannot read itself (for example ACE) and
+  remote libraries or catalogs. Decoding images is never a plugin's job; it stays
+  with SuiSuiView's built-in decoders and the user's Windows codecs. A plugin
+  cannot claim image formats or formats SuiSuiView opens itself, such as ZIP/CBZ,
+  7Z/CB7, RAR/CBR or JPEG; those extensions are ignored and shown under the
+  plugin in Settings.
 - A plugin can offer catalogs (for example a board or a library). When an
   enabled plugin has one, the right-click menu shows Plugin catalog: pick a
   catalog and its filters, scroll to load more, and click an item to open it.

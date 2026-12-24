@@ -1,13 +1,16 @@
-//! Connected upscalers: an image tool the user installed redraws pages that
-//! are shown larger than their source.
+//! Page tools of plugins: an upscaler redraws pages that are shown larger than
+//! their source.
 //!
 //! The page appears as always and the tool's picture takes its place when it
 //! is ready, on the WGPU paint path only (`page_visual`). The pages on screen
-//! go first, then the next two turns. A run starts once the pages on screen
-//! have held still for a moment, and one that no longer helps is ended.
+//! go first. Starting a program costs more than a page, so the following ones
+//! are prepared several at a time, and only when few are left. A run starts
+//! once the pages on screen have held still for a moment, and one that no
+//! longer helps is ended. The program ends with its run: nothing stays loaded.
+//! The plugin lists the scales its tool can make and every page asks for one of
+//! them. No other upscaler touches the tool's picture.
 //! Pictures live in memory with the book's session; nothing is kept on disk.
 
-pub(in crate::app) mod connection_file;
 mod runner;
 #[cfg(test)]
 mod tests;
@@ -16,17 +19,21 @@ use super::background_job::{BackgroundJob, BackgroundJobError};
 use super::gpu_paint::fit_mode_allows_display_upscale;
 use super::{PageCacheKey, SuiSuiViewApp, ViewMode};
 use crate::core::i18n::I18n;
+use crate::core::plugin::manifest::LocalizedText;
+use crate::core::plugin::page_tool::{PageTool, PageToolContribution, PageToolKind, ToolProgram};
+use crate::core::plugin::runtime::{self, PluginRuntime};
 use crate::core::source::PageId;
-use crate::core::state::{AppSettings, FitMode, RendererMode, ToolConnection, ToolKind};
+use crate::core::state::{AppSettings, FitMode, RendererMode, WgpuUpscaleMethod};
 use crate::core::worker::{DecodeOptions, PagePixels, PreparedPage};
 use lru::LruCache;
 use runner::ToolRun;
 pub(in crate::app) use runner::{ToolError, ToolImage};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
+use suisuiview_foundation::limits::MAX_DECODED_IMAGE_BYTES;
 
 /// How long the pages on screen must stay the same before a run starts, so
 /// flipping through a book starts none.
@@ -35,12 +42,17 @@ const QUIET: Duration = Duration::from_millis(200);
 const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 /// Pages handed over in one run. Small, so a page turn waits for little.
 const MAX_RUN_PAGES: usize = 4;
+/// The next run starts when fewer turns than this are ready ...
+const READY_TURNS: usize = 2;
+/// ... and looks this far for pages to fill it with.
+const AHEAD_TURNS: usize = 5;
 /// Failed runs in a row before the tool rests until it is turned on again.
 const MAX_FAILURES: u32 = 3;
 /// Pictures kept, besides the byte limit in `prune_tool_pictures`.
 const MAX_PICTURES: usize = 12;
-/// The enlargement a page must leave room for within the texture limit.
-const EXPECTED_SCALE: usize = 2;
+/// What enlarges a tool's picture further, and a page that waits for its picture
+/// while the GPU upscaler is off: nothing that redraws.
+pub(in crate::app) const PLAIN_ENLARGEMENT: WgpuUpscaleMethod = WgpuUpscaleMethod::WgslBilinear;
 const WORK_DIR_NAME: &str = "external-tool";
 
 /// A page's own pixels: the display target is not part of it, because only
@@ -63,7 +75,47 @@ impl From<PageCacheKey> for ToolPageKey {
 struct ToolPicture {
     /// Size of the page it was made from.
     source_size: [usize; 2],
+    scale: u32,
     image: ToolImage,
+}
+
+/// A page the tool can improve and the scale to ask for.
+#[derive(Clone)]
+struct ToolPage {
+    key: ToolPageKey,
+    page: Arc<PreparedPage>,
+    scale: u32,
+}
+
+impl ToolPage {
+    fn picture_bytes(&self) -> usize {
+        picture_bytes(&self.page, self.scale)
+    }
+}
+
+/// The most memory a page's picture can take.
+fn picture_bytes(page: &PreparedPage, scale: u32) -> usize {
+    page.image_size()
+        .map(|side| {
+            side.saturating_mul(scale as usize)
+                .saturating_add(runner::SIZE_SLACK)
+        })
+        .into_iter()
+        .fold(page.pixels.bytes_per_pixel(), usize::saturating_mul)
+}
+
+/// The pages on screen always count, the next ones only as far as their
+/// pictures fit beside them. More would push each other out of memory and be
+/// made again and again.
+fn pages_that_fit(visible: Vec<ToolPage>, upcoming: Vec<ToolPage>, budget: usize) -> Vec<ToolPage> {
+    let mut used: usize = visible.iter().map(ToolPage::picture_bytes).sum();
+    let mut wanted = visible;
+    wanted.extend(upcoming.into_iter().take_while(|page| {
+        used = used.saturating_add(page.picture_bytes());
+        used <= budget
+    }));
+    wanted.truncate(MAX_PICTURES);
+    wanted
 }
 
 /// The tool's pictures of one open book.
@@ -71,8 +123,9 @@ pub(in crate::app) struct ToolPages {
     /// The tool that made them; another one starts over.
     made_by: Option<ToolChoice>,
     pictures: LruCache<ToolPageKey, ToolPicture>,
-    /// Pages the tool returned nothing usable for; they are not asked again.
-    refused: HashSet<ToolPageKey>,
+    /// The smallest scale the tool returned nothing usable for. The page is
+    /// asked for a smaller one, if there is any, and never for this one again.
+    refused: HashMap<ToolPageKey, u32>,
 }
 
 impl Default for ToolPages {
@@ -80,7 +133,7 @@ impl Default for ToolPages {
         Self {
             made_by: None,
             pictures: LruCache::new(NonZeroUsize::new(MAX_PICTURES).unwrap()),
-            refused: HashSet::new(),
+            refused: HashMap::new(),
         }
     }
 }
@@ -88,13 +141,14 @@ impl Default for ToolPages {
 /// What is run, as set by the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ToolChoice {
-    connection: ToolConnection,
+    tool: PageTool,
     program: PathBuf,
 }
 
 struct FinishedRun {
     tool: ToolChoice,
     book: u64,
+    scale: u32,
     pages: Vec<(ToolPageKey, [usize; 2])>,
     result: Result<Vec<Result<ToolImage, String>>, ToolError>,
 }
@@ -104,6 +158,8 @@ pub(in crate::app) struct ExternalTool {
     job: BackgroundJob<FinishedRun>,
     /// Pages of the run in progress.
     running: Vec<ToolPageKey>,
+    /// Pages whose pictures are kept before all others, most important first.
+    wanted: Vec<ToolPageKey>,
     tool: Option<ToolChoice>,
     /// The pages on screen and since when they have been there.
     settled: Option<(Vec<usize>, Instant)>,
@@ -121,27 +177,79 @@ pub(in crate::app) enum ToolStatus {
     Paused(ToolError),
 }
 
-/// The upscaler the settings turn on, if its program was chosen.
-pub(in crate::app) fn chosen_upscaler(
-    settings: &AppSettings,
-) -> Option<(&ToolConnection, PathBuf)> {
-    let connection = settings
-        .tool_connections
-        .get(&settings.upscale_tool)
-        .filter(|tool| tool.kind == ToolKind::Upscale)?;
-    Some((connection, tool_program(settings, &connection.id)?))
+/// The page tools of the plugins that are turned on, as of the last scan.
+#[derive(Default)]
+pub(in crate::app) struct PageTools {
+    tools: Vec<PageTool>,
+    seen: Weak<PluginRuntime>,
 }
 
-pub(in crate::app) fn tool_program(settings: &AppSettings, id: &str) -> Option<PathBuf> {
-    let path = settings.tool_programs.get(id)?.trim();
-    (!path.is_empty()).then(|| PathBuf::from(path))
+impl PageTools {
+    pub(in crate::app) fn current() -> Self {
+        let mut tools = Self::default();
+        tools.refresh();
+        tools
+    }
+
+    /// Cheap enough for every frame: a runtime is replaced, never changed.
+    pub(in crate::app) fn refresh(&mut self) {
+        // Tests set the list; the runtime belongs to the whole process.
+        if cfg!(test) {
+            return;
+        }
+        let Some(runtime) = runtime::current() else {
+            return;
+        };
+        if self.seen.as_ptr() != Arc::as_ptr(&runtime) {
+            self.tools = runtime.page_tools();
+            self.seen = Arc::downgrade(&runtime);
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn set(&mut self, tools: Vec<PageTool>) {
+        self.tools = tools;
+    }
+
+    pub(in crate::app) fn iter(&self) -> impl Iterator<Item = &PageTool> {
+        self.tools.iter()
+    }
+}
+
+/// The upscaler the settings turn on, if its program is known.
+pub(in crate::app) fn chosen_upscaler<'a>(
+    settings: &AppSettings,
+    tools: &'a PageTools,
+) -> Option<(&'a PageTool, PathBuf)> {
+    if settings.upscale_tool.is_empty() {
+        return None;
+    }
+    let tool = tools.iter().find(|tool| {
+        tool.tool.kind == PageToolKind::Upscale && tool.key() == settings.upscale_tool
+    })?;
+    Some((tool, tool_program(settings, tool)?))
+}
+
+pub(in crate::app) fn tool_program(settings: &AppSettings, tool: &PageTool) -> Option<PathBuf> {
+    match &tool.program {
+        ToolProgram::Bundled(program) => Some(program.clone()),
+        ToolProgram::Installed(_) => {
+            let path = settings.tool_programs.get(&tool.plugin_id)?.trim();
+            (!path.is_empty()).then(|| PathBuf::from(path))
+        }
+    }
+}
+
+pub(in crate::app) fn tool_name(name: &LocalizedText, i18n: I18n) -> String {
+    name.resolve(super::settings_plugins::plugin_locale(i18n))
+        .to_owned()
 }
 
 impl SuiSuiViewApp {
     /// The tool only works where its picture can be painted: the WGPU path.
-    fn active_upscale_tool(&self) -> Option<(&ToolConnection, PathBuf)> {
+    fn active_upscale_tool(&self) -> Option<(&PageTool, PathBuf)> {
         (matches!(self.settings.renderer_mode, RendererMode::Wgpu) && self.can_paint_wgsl_effects())
-            .then(|| chosen_upscaler(&self.settings))
+            .then(|| chosen_upscaler(&self.settings, &self.page_tools))
             .flatten()
     }
 
@@ -175,8 +283,8 @@ impl SuiSuiViewApp {
     pub(in crate::app) fn drive_external_tool(&mut self, ctx: &egui::Context) {
         let tool = self
             .active_upscale_tool()
-            .map(|(connection, program)| ToolChoice {
-                connection: connection.clone(),
+            .map(|(tool, program)| ToolChoice {
+                tool: tool.clone(),
                 program,
             });
         let Some(tool) = tool else {
@@ -205,35 +313,49 @@ impl SuiSuiViewApp {
         }
 
         let on_screen = self.visible_page_indices();
-        let visible = self.tool_candidates(&on_screen);
-        let upcoming = self.tool_candidates(&self.next_turns_indices());
+        let visible = self.tool_candidates(&tool.tool.tool, &on_screen);
+        let ahead = self.next_turns_indices(AHEAD_TURNS);
+        let upcoming = self.tool_candidates(&tool.tool.tool, &ahead);
+        let visible_count = visible.len().min(MAX_PICTURES);
+        let wanted = pages_that_fit(visible, upcoming, self.tool_picture_budget());
+        self.external_tool.wanted = wanted.iter().map(|page| page.key).collect();
         if self.external_tool.job.pending() {
-            let useful = self.external_tool.running.iter().any(|key| {
-                visible
-                    .iter()
-                    .chain(&upcoming)
-                    .any(|(wanted, _)| wanted == key)
-            });
+            let running = &self.external_tool.running;
+            let useful = wanted.iter().any(|page| running.contains(&page.key));
             if !useful {
                 self.external_tool.job.cancel();
                 self.external_tool.running.clear();
             }
             return;
         }
-        let missing = |pages: Vec<(ToolPageKey, Arc<PreparedPage>)>| -> Vec<_> {
+        // A run has one scale: that of the first page that needs a picture.
+        let missing = |pages: &[ToolPage]| -> Vec<ToolPage> {
+            let mut pages: Vec<_> = pages
+                .iter()
+                .filter(|page| self.tool_picture_is_missing(page))
+                .cloned()
+                .collect();
+            if let Some(scale) = pages.first().map(|page| page.scale) {
+                pages.retain(|page| page.scale == scale);
+                pages.truncate(MAX_RUN_PAGES);
+            }
             pages
-                .into_iter()
-                .filter(|(key, page)| self.tool_page_is_missing(*key, page))
-                .take(MAX_RUN_PAGES)
-                .collect()
         };
+        let (visible, upcoming) = wanted.split_at(visible_count);
         let mut pages = missing(visible);
         if pages.is_empty() {
             // Not before the pages on screen are there to be judged.
             if !self.pages_are_decoded(&on_screen) {
                 return;
             }
-            pages = missing(upcoming);
+            let soon = self.next_turns_indices(READY_TURNS);
+            let soon = self.tool_candidates(&tool.tool.tool, &soon);
+            let few_are_left = upcoming.iter().any(|page| {
+                self.tool_picture_is_missing(page) && soon.iter().any(|soon| soon.key == page.key)
+            });
+            if few_are_left {
+                pages = missing(upcoming);
+            }
         }
         if pages.is_empty() || !self.view_has_settled(ctx, on_screen) {
             return;
@@ -269,15 +391,22 @@ impl SuiSuiViewApp {
         })
     }
 
-    /// The next turn's pages and those of the turn after it.
-    fn next_turns_indices(&self) -> Vec<usize> {
-        let mut indices = self.upcoming_turn_indices();
-        let after = indices
-            .first()
-            .and_then(|page| self.page_turn_target_from(*page, self.session.last_nav_direction));
-        for index in after.map_or_else(Vec::new, |page| self.spread_indices_for(page)) {
-            if !indices.contains(&index) {
-                indices.push(index);
+    /// The pages of the next `turns` page turns, nearest first.
+    fn next_turns_indices(&self, turns: usize) -> Vec<usize> {
+        let mut turn = self.upcoming_turn_indices();
+        let mut indices = turn.clone();
+        for _ in 1..turns {
+            let next = turn.first().and_then(|page| {
+                self.page_turn_target_from(*page, self.session.last_nav_direction)
+            });
+            let Some(next) = next else {
+                break;
+            };
+            turn = self.spread_indices_for(next);
+            for index in &turn {
+                if !indices.contains(index) {
+                    indices.push(*index);
+                }
             }
         }
         indices
@@ -285,7 +414,7 @@ impl SuiSuiViewApp {
 
     /// Pages among `indices` the tool can improve: decoded at their own size
     /// and shown clearly larger than that.
-    fn tool_candidates(&self, indices: &[usize]) -> Vec<(ToolPageKey, Arc<PreparedPage>)> {
+    fn tool_candidates(&self, tool: &PageToolContribution, indices: &[usize]) -> Vec<ToolPage> {
         let Some(shown) = self.shown_extent() else {
             return Vec::new();
         };
@@ -299,12 +428,23 @@ impl SuiSuiViewApp {
                 let page = self.session.decoded_pages.peek(&key)?;
                 let size = page.image_size();
                 let native = size == [page.original_width, page.original_height];
-                let fits = max_side == 0
-                    || size
-                        .iter()
-                        .all(|side| side.saturating_mul(EXPECTED_SCALE) <= max_side);
-                (native && fits && !page.is_animated && shown.scale_of(size) >= min_scale)
-                    .then(|| (key.into(), page.clone()))
+                let needed = shown.scale_of(size);
+                if !native || page.is_animated || needed < min_scale {
+                    return None;
+                }
+                let key = ToolPageKey::from(key);
+                let refused = self.session.tool_pages.refused.get(&key);
+                let scale = tool.scale_for(needed, |scale| {
+                    let fits = |side: &usize| side.saturating_mul(scale as usize) <= max_side;
+                    refused.is_none_or(|refused| scale < *refused)
+                        && (max_side == 0 || size.iter().all(fits))
+                        && picture_bytes(page, scale) <= MAX_DECODED_IMAGE_BYTES
+                })?;
+                Some(ToolPage {
+                    key,
+                    page: page.clone(),
+                    scale,
+                })
             })
             .collect()
     }
@@ -322,37 +462,38 @@ impl SuiSuiViewApp {
         })
     }
 
-    fn tool_page_is_missing(&self, key: ToolPageKey, page: &PreparedPage) -> bool {
-        let pages = &self.session.tool_pages;
-        !pages.refused.contains(&key)
-            && pages
-                .pictures
-                .peek(&key)
-                .is_none_or(|picture| picture.source_size != page.image_size())
+    /// The scale of the picture there is for this page.
+    fn tool_picture_scale(&self, page: &ToolPage) -> Option<u32> {
+        let picture = self.session.tool_pages.pictures.peek(&page.key)?;
+        (picture.source_size == page.page.image_size()).then_some(picture.scale)
     }
 
-    fn start_tool_run(
-        &mut self,
-        ctx: &egui::Context,
-        tool: ToolChoice,
-        pages: Vec<(ToolPageKey, Arc<PreparedPage>)>,
-    ) {
+    fn tool_picture_is_missing(&self, page: &ToolPage) -> bool {
+        self.tool_picture_scale(page)
+            .is_none_or(|scale| scale < page.scale)
+    }
+
+    fn start_tool_run(&mut self, ctx: &egui::Context, tool: ToolChoice, pages: Vec<ToolPage>) {
+        let Some(scale) = pages.first().map(|page| page.scale) else {
+            return;
+        };
         let book = self.gpu_paint_book_key();
-        self.external_tool.running = pages.iter().map(|(key, _)| *key).collect();
+        self.external_tool.running = pages.iter().map(|page| page.key).collect();
         self.external_tool
             .job
             .request_cancellable(ctx, move |cancellation| {
                 let images: Vec<_> = pages
                     .iter()
-                    .map(|(_, page)| ToolImage {
-                        pixels: page.pixels.clone(),
-                        size: page.image_size(),
+                    .map(|page| ToolImage {
+                        pixels: page.page.pixels.clone(),
+                        size: page.page.image_size(),
                     })
                     .collect();
                 let result = work_root().map_err(ToolError::Files).and_then(|root| {
                     ToolRun {
-                        connection: &tool.connection,
+                        tool: &tool.tool.tool,
                         program: &tool.program,
+                        scale,
                         work_root: &root,
                         timeout: RUN_TIMEOUT,
                     }
@@ -361,10 +502,11 @@ impl SuiSuiViewApp {
                 FinishedRun {
                     pages: pages
                         .iter()
-                        .map(|(key, page)| (*key, page.image_size()))
+                        .map(|page| (page.key, page.page.image_size()))
                         .collect(),
                     tool,
                     book,
+                    scale,
                     result,
                 }
             });
@@ -393,6 +535,7 @@ impl SuiSuiViewApp {
         {
             return;
         }
+        self.promote_wanted_pictures();
         let pages = &mut self.session.tool_pages;
         match run.result {
             Ok(images) => {
@@ -400,10 +543,15 @@ impl SuiSuiViewApp {
                 for ((key, source_size), image) in run.pages.into_iter().zip(images) {
                     match image {
                         Ok(image) => {
-                            pages.pictures.put(key, ToolPicture { source_size, image });
+                            let picture = ToolPicture {
+                                source_size,
+                                scale: run.scale,
+                                image,
+                            };
+                            pages.pictures.put(key, picture);
                         }
                         Err(_) => {
-                            pages.refused.insert(key);
+                            pages.refused.insert(key, run.scale);
                         }
                     }
                 }
@@ -416,7 +564,7 @@ impl SuiSuiViewApp {
                 // but a tool that fails on every page must stop trying.
                 pages
                     .refused
-                    .extend(run.pages.into_iter().map(|(key, _)| key));
+                    .extend(run.pages.into_iter().map(|(key, _)| (key, run.scale)));
                 self.external_tool.failures += 1;
                 if self.external_tool.failures >= MAX_FAILURES {
                     self.rest_tool(error);
@@ -427,8 +575,8 @@ impl SuiSuiViewApp {
 
     fn rest_tool(&mut self, error: ToolError) {
         let i18n = self.i18n();
-        let name = chosen_upscaler(&self.settings)
-            .map_or_else(String::new, |(connection, _)| connection.name.clone());
+        let name = chosen_upscaler(&self.settings, &self.page_tools)
+            .map_or_else(String::new, |(tool, _)| tool_name(&tool.name, i18n));
         self.notify(i18n.with_vars(
             "status.tool.paused",
             &[("tool", name), ("reason", tool_error_text(&error, i18n))],
@@ -436,10 +584,22 @@ impl SuiSuiViewApp {
         self.external_tool.paused = Some(error);
     }
 
-    /// Pictures take at most half of the page cache's budget, but the pages on
-    /// screen always keep theirs.
+    /// Pictures take at most half of the page cache's budget.
+    fn tool_picture_budget(&self) -> usize {
+        self.cpu_cache_budget_bytes() / 2
+    }
+
+    /// Makes the pictures nobody waits for the first to go.
+    fn promote_wanted_pictures(&mut self) {
+        for key in self.external_tool.wanted.iter().rev() {
+            self.session.tool_pages.pictures.promote(key);
+        }
+    }
+
+    /// Keeps the budget, but the pages on screen always keep theirs.
     fn prune_tool_pictures(&mut self) {
-        let budget = self.cpu_cache_budget_bytes() / 2;
+        self.promote_wanted_pictures();
+        let budget = self.tool_picture_budget();
         let keep = self.visible_page_indices().len().max(1);
         let pictures = &mut self.session.tool_pages.pictures;
         let mut bytes: usize = pictures
@@ -459,16 +619,17 @@ impl SuiSuiViewApp {
         if let Some(error) = &self.external_tool.paused {
             return ToolStatus::Paused(error.clone());
         }
-        if self.active_upscale_tool().is_none() || !self.view_allows_tool() {
+        let Some((tool, _)) = self.active_upscale_tool() else {
+            return ToolStatus::Idle;
+        };
+        if !self.view_allows_tool() {
             return ToolStatus::Idle;
         }
-        let visible = self.tool_candidates(&self.visible_page_indices());
-        let missing = visible
-            .iter()
-            .any(|(key, page)| self.tool_page_is_missing(*key, page));
-        let shown = visible
-            .iter()
-            .any(|(key, _)| self.session.tool_pages.pictures.contains(key));
+        // A picture of a smaller scale is the tool's work too.
+        let visible = self.tool_candidates(&tool.tool, &self.visible_page_indices());
+        let has_picture = |page: &ToolPage| self.tool_picture_scale(page).is_some();
+        let missing = !visible.iter().all(has_picture);
+        let shown = visible.iter().any(has_picture);
         match (missing, shown) {
             (true, _) => ToolStatus::Working,
             (false, true) => ToolStatus::Shown,
@@ -519,83 +680,44 @@ pub(in crate::app) fn tool_error_text(error: &ToolError, i18n: I18n) -> String {
     }
 }
 
-/// The settings screen's trial run, on a generated picture.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::app) enum TrialState {
-    Running,
-    Worked { millis: u64, scale_pct: u32 },
-    Failed(ToolError),
-}
+/// The time or the problem for each scale of a tool.
+pub(in crate::app) type TestResults = Vec<(u32, Result<u64, ToolError>)>;
 
-static TRIAL: Mutex<Option<(ToolChoice, TrialState)>> = Mutex::new(None);
-
-/// The last trial of exactly this command.
-pub(in crate::app) fn trial_state(
-    connection: &ToolConnection,
-    program: &Path,
-) -> Option<TrialState> {
-    TRIAL
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .filter(|(tried, _)| tried.connection == *connection && tried.program == program)
-        .map(|(_, state)| state.clone())
-}
-
-pub(in crate::app) fn start_trial(
-    ctx: &egui::Context,
-    connection: ToolConnection,
-    program: PathBuf,
-) {
-    let set = |tool: ToolChoice, state| {
-        *TRIAL.lock().unwrap_or_else(PoisonError::into_inner) = Some((tool, state));
-    };
-    let tool = ToolChoice {
-        connection,
-        program,
-    };
-    set(tool.clone(), TrialState::Running);
-    let (ctx, tried) = (ctx.clone(), tool.clone());
-    let started = std::thread::Builder::new()
-        .name("suisuiview-tool-trial".to_owned())
-        .spawn(move || {
-            let state = trial(&tool.connection, &tool.program);
-            set(tool, state);
-            ctx.request_repaint();
+/// Runs every scale on its own, as pages would be, on a generated picture.
+/// Blocks, so it belongs on a background thread.
+pub(in crate::app) fn test_tool(tool: &PageToolContribution, program: &Path) -> TestResults {
+    let page = test_page();
+    let mut results = Vec::new();
+    for scale in &tool.scales {
+        let started = Instant::now();
+        let result = work_root().map_err(ToolError::Files).and_then(|root| {
+            ToolRun {
+                tool,
+                program,
+                scale: *scale,
+                work_root: &root,
+                timeout: RUN_TIMEOUT,
+            }
+            .run(std::slice::from_ref(&page), &|| false)
         });
-    if let Err(error) = started {
-        set(
-            tried,
-            TrialState::Failed(ToolError::Start(error.to_string())),
-        );
-    }
-}
-
-fn trial(connection: &ToolConnection, program: &Path) -> TrialState {
-    let started = Instant::now();
-    let page = trial_page();
-    let result = work_root().map_err(ToolError::Files).and_then(|root| {
-        ToolRun {
-            connection,
-            program,
-            work_root: &root,
-            timeout: RUN_TIMEOUT,
+        let result = match result.map(|mut pages| pages.pop()) {
+            Ok(Some(Ok(_))) => Ok(started.elapsed().as_millis() as u64),
+            Ok(Some(Err(error))) => Err(ToolError::NoPicture(error)),
+            Ok(None) => Err(ToolError::NoPicture(String::new())),
+            Err(error) => Err(error),
+        };
+        // The other scales would only repeat it.
+        let hopeless = matches!(result, Err(ToolError::Start(_) | ToolError::Files(_)));
+        results.push((*scale, result));
+        if hopeless {
+            break;
         }
-        .run(std::slice::from_ref(&page), &|| false)
-    });
-    match result.map(|mut pages| pages.pop()) {
-        Ok(Some(Ok(image))) => TrialState::Worked {
-            millis: started.elapsed().as_millis() as u64,
-            scale_pct: (image.size[0] * 100 / page.size[0]) as u32,
-        },
-        Ok(Some(Err(error))) => TrialState::Failed(ToolError::NoPicture(error)),
-        Ok(None) => TrialState::Failed(ToolError::NoPicture(String::new())),
-        Err(error) => TrialState::Failed(error),
     }
+    results
 }
 
 /// A small gray page with lines and a gradient; no page of the user's.
-fn trial_page() -> ToolImage {
+fn test_page() -> ToolImage {
     let size = [256, 384];
     let pixels = (0..size[1])
         .flat_map(|y| {

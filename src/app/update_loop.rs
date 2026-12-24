@@ -59,6 +59,7 @@ impl SuiSuiViewApp {
         }
         self.drain_overview_events(ctx);
         self.poll_external_open();
+        self.page_tools.refresh();
         self.collect_tool_run();
         self.poll_print_job();
         crate::core::plugin::runtime::maybe_stop_idle_hosts(Duration::from_secs(300));
@@ -107,6 +108,7 @@ impl SuiSuiViewApp {
         #[cfg(target_os = "windows")]
         self.show_default_app_hint(ctx);
         self.show_settings_window(ctx);
+        self.show_plugin_window(ctx);
         self.show_about_window(ctx);
         self.show_fast_start_failure_dialog(ctx);
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]

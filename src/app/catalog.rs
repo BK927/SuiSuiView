@@ -3,7 +3,7 @@
 //! background job; this module only draws, polls and starts jobs.
 
 #[cfg(test)]
-mod tests;
+pub(in crate::app) mod tests;
 mod thumbnails;
 
 use self::thumbnails::{Thumbnail, ThumbnailCache, ThumbnailKey};

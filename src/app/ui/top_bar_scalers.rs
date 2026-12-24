@@ -6,6 +6,10 @@ use crate::core::i18n::I18n;
 use crate::core::state::{AppSettings, CpuScaleFilter, FitMode, RendererMode, WgpuUpscaleMethod};
 use egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 
+/// Below this window width the toolbar has no room for two scaler names; the
+/// menu still tells both.
+const WAITING_CHIP_MIN_WIDTH: f32 = 1200.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app::ui) enum UpscaleBadgeKind {
     /// WGPU upscaling (or background SR refinement) is actively enlarging the page.
@@ -159,27 +163,52 @@ impl SuiSuiViewApp {
         &self,
         ctx: &egui::Context,
     ) -> UpscaleStatusBadge {
+        let i18n = self.i18n();
+        let view = self.session.current_view_state.as_ref();
+        let tool =
+            external_tool::chosen_upscaler(&self.settings, &self.page_tools).map(|(tool, _)| {
+                (
+                    external_tool::tool_name(&tool.name, i18n),
+                    self.tool_status(),
+                )
+            });
         // The tool enlarged the page before the GPU saw it, so the GPU's own
         // step (often a reduction) would describe the wrong thing.
-        if self.tool_status() == ToolStatus::Shown {
-            if let Some((tool, _)) = external_tool::chosen_upscaler(&self.settings) {
-                return UpscaleStatusBadge {
-                    kind: UpscaleBadgeKind::GpuUpscale,
-                    chip_text: tool.name.clone(),
-                    status_line: self
-                        .i18n()
-                        .with_vars("topbar.scale.status_tool", &[("tool", tool.name.clone())]),
-                };
-            }
+        if let Some((name, ToolStatus::Shown)) = &tool {
+            let enlarged_further =
+                view.is_some_and(|view| matches!(view.wgpu_scale, WgpuScaleState::Upscale { .. }));
+            let status = if enlarged_further {
+                "topbar.scale.status_tool_rest"
+            } else {
+                "topbar.scale.status_tool"
+            };
+            return UpscaleStatusBadge {
+                kind: UpscaleBadgeKind::GpuUpscale,
+                chip_text: short_tool_name(name),
+                status_line: i18n.with_vars(status, &[("tool", name.clone())]),
+            };
         }
         let refine = crate::app::gpu_paint::refine::status(ctx);
-        resolve_upscale_status_badge(
-            self.session.current_view_state.as_ref(),
+        let mut badge = resolve_upscale_status_badge(
+            view,
             &self.settings,
             self.fit_mode,
             refine.pending > 0,
-            self.i18n(),
-        )
+            i18n,
+        );
+        // Says that the look is about to change, and to what.
+        if let (Some((name, ToolStatus::Working)), true) =
+            (&tool, badge.kind != UpscaleBadgeKind::Unknown)
+        {
+            badge.status_line = i18n.with_vars(
+                "topbar.scale.status_tool_waiting",
+                &[("tool", name.clone()), ("method", badge.chip_text.clone())],
+            );
+            if ctx.screen_rect().width() >= WAITING_CHIP_MIN_WIDTH {
+                badge.chip_text = format!("{} \u{2192} {}", badge.chip_text, short_tool_name(name));
+            }
+        }
+        badge
     }
 
     pub(in crate::app::ui) fn show_scale_group(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
@@ -324,14 +353,13 @@ impl SuiSuiViewApp {
         });
     }
 
-    /// Connected upscalers, once the user chose their program in settings.
+    /// Upscalers of plugins that were turned on, and the way to add one.
     fn show_tool_row(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, i18n: I18n) {
         let tools: Vec<(String, String)> = self
-            .settings
-            .tool_connections
-            .values()
-            .filter(|tool| external_tool::tool_program(&self.settings, &tool.id).is_some())
-            .map(|tool| (tool.id.clone(), tool.name.clone()))
+            .page_tools
+            .iter()
+            .filter(|tool| external_tool::tool_program(&self.settings, tool).is_some())
+            .map(|tool| (tool.key(), external_tool::tool_name(&tool.name, i18n)))
             .collect();
         for (id, name) in tools {
             ui.separator();
@@ -353,6 +381,13 @@ impl SuiSuiViewApp {
                     ),
                 };
                 ui.label(RichText::new(status).size(12.0).color(theme::TEXT_MUTED));
+            }
+        }
+        ui.separator();
+        if ui.button(i18n.text("topbar.scale.tool.add")).clicked() {
+            ui.close();
+            if let Some(path) = crate::app::add_plugin::pick_plugin(i18n) {
+                crate::app::add_plugin::request(ctx, path);
             }
         }
     }
@@ -379,6 +414,16 @@ impl SuiSuiViewApp {
             }
         });
     }
+}
+
+/// Tool names come from a file and may be long; the toolbar has little room.
+fn short_tool_name(name: &str) -> String {
+    const MAX_CHARS: usize = 20;
+    if name.chars().count() <= MAX_CHARS {
+        return name.to_owned();
+    }
+    let start: String = name.chars().take(MAX_CHARS - 1).collect();
+    format!("{}\u{2026}", start.trim_end())
 }
 
 fn top_bar_scaler_summary(current_view: Option<&CurrentViewState>, i18n: I18n) -> String {

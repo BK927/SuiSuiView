@@ -92,7 +92,7 @@ fn catalog_plugin(png: Vec<u8>) -> impl Fn(FakeIo) + Send + Sync + 'static {
 /// The catalog tests swap the process-wide runtime, so they run one at a time.
 static RUNTIME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn runtime_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(in crate::app) fn runtime_lock() -> std::sync::MutexGuard<'static, ()> {
     RUNTIME_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

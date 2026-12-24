@@ -99,7 +99,7 @@ fn scan_loads_valid_plugins_and_reports_the_rest() {
     let (plugin, source) = registry.source_for_scheme("arca").unwrap();
     assert_eq!((plugin.id(), source.kind()), ("remote", SourceKind::Remote));
 
-    let launcher = registry.get("good.ace").unwrap().launcher();
+    let launcher = registry.get("good.ace").unwrap().launcher().unwrap();
     assert_eq!(
         launcher.program,
         fs::canonicalize(root.join("good.ace").join("plugin.exe")).unwrap()
@@ -127,7 +127,7 @@ fn the_launched_program_is_the_file_the_scan_checked() {
     let registry = PluginRegistry::scan(&root);
     assert!(registry.problems().is_empty(), "{:?}", registry.problems());
 
-    let program = |id: &str| registry.get(id).unwrap().launcher().program;
+    let program = |id: &str| registry.get(id).unwrap().launcher().unwrap().program;
     assert_eq!(
         program("batch"),
         fs::canonicalize(root.join("batch").join("run.cmd")).unwrap()
@@ -173,7 +173,7 @@ fn a_program_that_appears_after_the_scan_does_not_launch_instead() {
     let root = temp_test_dir("registry-late-substitute");
     command_plugin(&root, "batch", "run.cmd", &["run.cmd"]);
     let registry = PluginRegistry::scan(&root);
-    let launcher = registry.get("batch").unwrap().launcher();
+    let launcher = registry.get("batch").unwrap().launcher().unwrap();
     fs::write(root.join("batch").join("run.cmd.exe"), b"").unwrap();
 
     let error = launcher.launch().err().expect("the launch is refused");
