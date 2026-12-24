@@ -637,6 +637,7 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("topbar.scale.wgpu_up", "WGPU 확대"),
     ("topbar.scale.wgpu_up_saved", "저장된 WGPU 확대"),
     ("topbar.scale.wgpu_down_saved", "저장된 WGPU 축소"),
+    ("topbar.scale.status_tool", "{tool} 적용 중 · 외부 도구"),
     ("topbar.scale.wgpu_disabled", "WGPU가 꺼져 있어 GPU 스케일러는 현재 적용되지 않습니다."),
     ("topbar.scale.current_prepare", "현재 준비"),
     ("topbar.scale.current_display", "현재 표시"),

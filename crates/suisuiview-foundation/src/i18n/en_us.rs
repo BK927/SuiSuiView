@@ -637,6 +637,7 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("topbar.scale.wgpu_up", "WGPU up"),
     ("topbar.scale.wgpu_up_saved", "Saved WGPU up"),
     ("topbar.scale.wgpu_down_saved", "Saved WGPU down"),
+    ("topbar.scale.status_tool", "{tool} applied · external tool"),
     ("topbar.scale.wgpu_disabled", "WGPU is off, so GPU scalers are not currently applied."),
     ("topbar.scale.current_prepare", "Current prepare"),
     ("topbar.scale.current_display", "Current display"),

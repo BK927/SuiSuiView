@@ -145,6 +145,19 @@ impl SuiSuiViewApp {
         &self,
         ctx: &egui::Context,
     ) -> UpscaleStatusBadge {
+        // The tool enlarged the page before the GPU saw it, so the GPU's own
+        // step (often a reduction) would describe the wrong thing.
+        if self.tool_status() == ToolStatus::Shown {
+            if let Some((tool, _)) = external_tool::chosen_upscaler(&self.settings) {
+                return UpscaleStatusBadge {
+                    kind: UpscaleBadgeKind::GpuUpscale,
+                    chip_text: tool.name.clone(),
+                    status_line: self
+                        .i18n()
+                        .with_vars("topbar.scale.status_tool", &[("tool", tool.name.clone())]),
+                };
+            }
+        }
         let refine = crate::app::gpu_paint::refine::status(ctx);
         resolve_upscale_status_badge(
             self.session.current_view_state.as_ref(),

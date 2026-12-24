@@ -23,6 +23,8 @@ const RUN_PREFIX: &str = "run-";
 /// No run lasts this long, so an older folder belongs to a process that died.
 const STALE_AFTER: Duration = Duration::from_secs(10 * 60);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// How long the removal of a run's folder is tried.
+const REMOVE_TIMEOUT: Duration = Duration::from_secs(3);
 /// How much of the program's output is kept for an error message.
 const OUTPUT_TAIL_BYTES: usize = 4096;
 /// Largest enlargement accepted from an upscaler.
@@ -158,8 +160,17 @@ impl RunFolder {
 }
 
 impl Drop for RunFolder {
+    /// Waits a little for the folder: a program that was just ended can hold
+    /// it a moment longer, and the user's pages must not stay behind.
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let started = Instant::now();
+        while let Err(error) = fs::remove_dir_all(&self.0) {
+            let gone = error.kind() == std::io::ErrorKind::NotFound;
+            if gone || started.elapsed() >= REMOVE_TIMEOUT {
+                return;
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
     }
 }
 

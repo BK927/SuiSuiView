@@ -7,7 +7,7 @@ use crate::app::runtime::{AppRuntime, StartupReveal};
 use crate::app::viewer::PageVisual;
 use crate::core::i18n::{I18n, ResolvedLanguage};
 use crate::core::source::{BookSource, SourceError};
-use crate::core::state::StateStore;
+use crate::core::state::{StateStore, WgpuUpscaleMethod};
 use crate::core::worker::DecodeBackend;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -241,11 +241,7 @@ impl BookSource for Pages {
         ["0.png", "1.png", "2.png", "3.png"].get(index).copied()
     }
     fn read_page(&self, _index: usize) -> Result<Vec<u8>, SourceError> {
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        image::GrayImage::from_pixel(PAGE[0] as u32, PAGE[1] as u32, image::Luma([50]))
-            .write_to(&mut bytes, image::ImageFormat::Png)
-            .unwrap();
-        Ok(bytes.into_inner())
+        unreachable!("decoded pages are inserted directly")
     }
 }
 
@@ -300,6 +296,23 @@ fn candidates(app: &SuiSuiViewApp) -> usize {
     app.tool_candidates(&app.visible_page_indices()).len()
 }
 
+#[test]
+fn a_connected_tool_gets_pages_the_cpu_has_not_enlarged() {
+    let dir = TestDir::new("owner");
+    let ctx = egui::Context::default();
+    let mut app = app_with_enlarged_pages(&dir, &ctx);
+    assert!(!app.decode_options().allow_display_upscale);
+    assert_eq!(app.active_wgpu_upscale_method(), WgpuUpscaleMethod::Auto);
+    app.settings.wgpu_upscale_method = WgpuUpscaleMethod::WgslBilinear;
+    let chosen = app.active_wgpu_upscale_method();
+    assert_eq!(chosen, WgpuUpscaleMethod::WgslBilinear);
+
+    app.settings.wgpu_upscale_method = WgpuUpscaleMethod::None;
+    app.settings.upscale_tool.clear();
+    assert!(app.decode_options().allow_display_upscale);
+    assert_eq!(app.active_wgpu_upscale_method(), WgpuUpscaleMethod::None);
+}
+
 /// Delivers a finished run for page 0 as if the program had made it.
 fn finish_run(app: &mut SuiSuiViewApp, ctx: &egui::Context, book: u64) {
     let tool = app.external_tool.tool.clone().expect("the tool is on");
@@ -351,6 +364,9 @@ fn the_picture_replaces_the_pixels_but_not_the_layout() {
     let dir = TestDir::new("replace");
     let ctx = egui::Context::default();
     let mut app = app_with_enlarged_pages(&dir, &ctx);
+    // Decoding stays the same without the tool, so turning it off shows the
+    // same decoded page.
+    app.settings.wgpu_upscale_method = WgpuUpscaleMethod::WgslBilinear;
     app.drive_external_tool(&ctx);
     let (size, source, layout) = painted(&mut app, &ctx);
     assert_eq!(size, PAGE, "the page appears before the tool is done");
@@ -434,7 +450,17 @@ fn frames_alone_start_the_tool_and_show_its_picture_at_once() {
     let dir = TestDir::new("frames");
     let ctx = egui::Context::default();
     let mut app = app_with_enlarged_pages(&dir, &ctx);
-    app.session.painted_zoom = None;
+    // The app opens and decodes real files with the settings of a new profile.
+    // Pages handed in at their own size hid that the CPU had enlarged them.
+    assert_eq!(app.settings.wgpu_upscale_method, WgpuUpscaleMethod::None);
+    let folder = dir.0.join("pages");
+    std::fs::create_dir(&folder).unwrap();
+    for page in 0..4 {
+        image::GrayImage::from_pixel(PAGE[0] as u32, PAGE[1] as u32, image::Luma([50]))
+            .save(folder.join(format!("{page}.png")))
+            .unwrap();
+    }
+    app.open_path(folder);
     let deadline = Instant::now() + Duration::from_secs(30);
     // The program does not exist, so a started run ends in a rest.
     while !matches!(app.tool_status(), ToolStatus::Paused(ToolError::Start(_))) {
@@ -465,4 +491,36 @@ fn frames_alone_start_the_tool_and_show_its_picture_at_once() {
     // `other` was stored last, so only painting can have put `shown` first.
     let latest = app.session.tool_pages.pictures.iter().next();
     assert!(latest.is_some_and(|(key, _)| *key == shown));
+}
+
+/// Escape closes a menu or leaves a text field; only the next one quits.
+#[test]
+fn escape_quits_only_when_nothing_else_is_open() {
+    let dir = TestDir::new("escape");
+    let ctx = egui::Context::default();
+    let mut app = app_with_enlarged_pages(&dir, &ctx);
+    assert!(app.settings.esc_to_quit);
+    let escape = |app: &mut SuiSuiViewApp| {
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.update_frame(ctx));
+        std::mem::take(&mut app.close_requested)
+    };
+    app.was_typing = true;
+    assert!(!escape(&mut app), "a text field had the keyboard");
+    egui::Popup::open_id(&ctx, egui::Id::new("a menu"));
+    assert!(!escape(&mut app), "a menu was open");
+    // egui forgets a menu that was not drawn again.
+    for _ in 0..2 {
+        frame(&mut app, &ctx);
+    }
+    assert!(escape(&mut app), "nothing was open any more");
 }

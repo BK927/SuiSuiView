@@ -3,6 +3,7 @@ use super::{
     draw_id, GpuEffectCallback, GpuOriginalInspectionCleanupCallback, GpuPaintRequest,
     GpuPaintSourceKey, GpuPoolBudgets,
 };
+use crate::app::external_tool::chosen_upscaler;
 use crate::app::{PageCacheKey, SuiSuiViewApp};
 use crate::core::deband::ResolvedDeband;
 use crate::core::state::{FitMode, GpuEffectMode, RendererMode, WgpuUpscaleMethod};
@@ -54,7 +55,15 @@ impl SuiSuiViewApp {
         {
             return WgpuUpscaleMethod::None;
         }
-        wgpu_upscale_method_from_settings(self.settings.wgpu_upscale_method)
+        match wgpu_upscale_method_from_settings(self.settings.wgpu_upscale_method) {
+            // Without a GPU upscaler the page is enlarged on the CPU while it is
+            // decoded, and a connected tool needs the page's own pixels. Auto
+            // draws the page until the tool's picture is ready.
+            WgpuUpscaleMethod::None if chosen_upscaler(&self.settings).is_some() => {
+                WgpuUpscaleMethod::Auto
+            }
+            method => method,
+        }
     }
 
     /// The debanding strength active for the current view, or `Off`. Gated on the
