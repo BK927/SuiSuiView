@@ -161,10 +161,16 @@ fn luma(color: vec4<f32>) -> f32 {
     return dot(color.rgb, vec3<f32>(0.299, 0.587, 0.114));
 }
 
-fn rcas_sharpen(dst_x: u32, dst_y: u32) -> vec4<f32> {
+// 0 = center, 1 = left, 2 = right, 3 = up, 4 = down.
+fn cross_offset(index: i32) -> vec2<i32> {
+    let horizontal = select(0, index * 2 - 3, index == 1 || index == 2);
+    let vertical = select(0, index * 2 - 7, index >= 3);
+    return vec2<i32>(horizontal, vertical);
+}
+
+fn rcas_sharpen(dst_x: u32, dst_y: u32, center: vec4<f32>) -> vec4<f32> {
     let out_width = params.source_output.z;
     let out_height = params.source_output.w;
-    let center = transformed_pixel(dst_x, dst_y);
     let left = transformed_pixel(select(dst_x - 1u, 0u, dst_x == 0u), dst_y);
     let right = transformed_pixel(min(dst_x + 1u, out_width - 1u), dst_y);
     let up = transformed_pixel(dst_x, select(dst_y - 1u, 0u, dst_y == 0u));
@@ -179,21 +185,25 @@ fn rcas_sharpen(dst_x: u32, dst_y: u32) -> vec4<f32> {
     return vec4<f32>(rgb, center.a);
 }
 
+// The sampling kernels below read this at about fifty places, and shader compilers
+// inline all of it at each one, whether or not a filter is on. Every extra call to
+// `weighted_average` or `transformed_pixel` here is multiplied by that: a second
+// blur call and repeated reads of `original` took the first pipeline build from 3 s
+// to over 10 s on an Intel UHD 620, with the window frozen meanwhile.
 fn effect_pixel(dst_x: u32, dst_y: u32) -> vec4<f32> {
-    var color = transformed_pixel(dst_x, dst_y);
+    let original = transformed_pixel(dst_x, dst_y);
+    var color = original;
 
-    if params.transform_filter.w == 1u {
+    if params.transform_filter.w == 1u || params.transform_filter.w == 2u {
         color = weighted_average(dst_x, dst_y);
-    } else if params.transform_filter.w == 2u {
-        let blurred = weighted_average(dst_x, dst_y);
-        color = clamp(color * 1.55 - blurred * 0.55, vec4<f32>(0.0), vec4<f32>(1.0));
-        color.a = transformed_pixel(dst_x, dst_y).a;
+        if params.transform_filter.w == 2u {
+            color = clamp(original * 1.55 - color * 0.55, vec4<f32>(0.0), vec4<f32>(1.0));
+        }
     } else if params.transform_filter.w == 3u {
-        color = rcas_sharpen(dst_x, dst_y);
+        color = rcas_sharpen(dst_x, dst_y, original);
     }
 
     if params.transform_filter.w != 0u {
-        let original = transformed_pixel(dst_x, dst_y);
         if params.tone.w != 1.0 {
             color = vec4<f32>(clamp(mix(original.rgb, color.rgb, params.tone.w), vec3<f32>(0.0), vec3<f32>(1.0)), color.a);
         }
@@ -284,39 +294,31 @@ fn effect_luma3(color: vec3<f32>) -> f32 {
     return dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
-fn local_effect_contrast(coord: vec2<f32>) -> f32 {
-    let p = vec2<i32>(round(coord));
-    let c = effect_luma3(effect_pixel_clamped(p.x, p.y).rgb);
-    let l = effect_luma3(effect_pixel_clamped(p.x - 1, p.y).rgb);
-    let r = effect_luma3(effect_pixel_clamped(p.x + 1, p.y).rgb);
-    let u = effect_luma3(effect_pixel_clamped(p.x, p.y - 1).rgb);
-    let d = effect_luma3(effect_pixel_clamped(p.x, p.y + 1).rgb);
-    return clamp(max(max(abs(c - l), abs(c - r)), max(abs(c - u), abs(c - d))), 0.0, 1.0);
-}
-
 fn contrast_effect_sharpen(color: vec4<f32>, coord: vec2<f32>, amount: f32) -> vec4<f32> {
     let p = vec2<i32>(round(coord));
-    let average = (
-        effect_pixel_clamped(p.x - 1, p.y).rgb +
-        effect_pixel_clamped(p.x + 1, p.y).rgb +
-        effect_pixel_clamped(p.x, p.y - 1).rgb +
-        effect_pixel_clamped(p.x, p.y + 1).rgb
-    ) * 0.25;
-    let contrast = local_effect_contrast(coord);
+    var taps: array<vec3<f32>, 5>;
+    for (var index = 0; index < 5; index = index + 1) {
+        let offset = cross_offset(index);
+        taps[index] = effect_pixel_clamped(p.x + offset.x, p.y + offset.y).rgb;
+    }
+    let average = (taps[1] + taps[2] + taps[3] + taps[4]) * 0.25;
+    let c = effect_luma3(taps[0]);
+    let l = effect_luma3(taps[1]);
+    let r = effect_luma3(taps[2]);
+    let u = effect_luma3(taps[3]);
+    let d = effect_luma3(taps[4]);
+    let contrast = clamp(max(max(abs(c - l), abs(c - r)), max(abs(c - u), abs(c - d))), 0.0, 1.0);
     let adaptive = amount * (0.65 + (1.0 - contrast) * 0.35);
     return vec4<f32>(clamp(color.rgb + (color.rgb - average) * adaptive, vec3<f32>(0.0), vec3<f32>(1.0)), color.a);
 }
 
-fn fsr1_style_effect_sample(coord: vec2<f32>) -> vec4<f32> {
-    let base = cubic_effect_sample(coord);
-    return contrast_effect_sharpen(base, coord, 0.20);
-}
-
-fn nis_style_effect_sample(coord: vec2<f32>) -> vec4<f32> {
-    let base = sample_effect(coord.x, coord.y);
-    let cubic = cubic_effect_sample(coord);
-    let mixed = mix(base, cubic, 0.65);
-    return contrast_effect_sharpen(mixed, coord, 0.34);
+// FSR1 style (`nis` false) and NIS style share the cubic and sharpening reads.
+fn style_effect_sample(coord: vec2<f32>, bilinear: vec4<f32>, nis: bool) -> vec4<f32> {
+    var color = cubic_effect_sample(coord);
+    if nis {
+        color = mix(bilinear, color, 0.65);
+    }
+    return contrast_effect_sharpen(color, coord, select(0.20, 0.34, nis));
 }
 
 fn safe_rcp(value: f32) -> f32 {
@@ -801,19 +803,20 @@ fn sample_display(sample_x: f32, sample_y: f32) -> vec4<f32> {
     if target_is_smaller && params.upscale.y != 0u {
         return downscale_effect_sample(coord, params.upscale.y);
     }
-    if params.upscale.x == 2u {
-        return fsr1_style_effect_sample(coord);
-    }
-    if params.upscale.x == 3u {
-        return nis_style_effect_sample(coord);
-    }
     if params.upscale.x == 4u {
         return fsr_easu_effect_sample(coord);
     }
     if params.upscale.x == 5u {
         return fsr_rcas_effect_sample(coord);
     }
-    return sample_effect(sample_x, sample_y);
+    var bilinear = vec4<f32>(0.0);
+    if params.upscale.x != 2u {
+        bilinear = sample_effect(sample_x, sample_y);
+    }
+    if params.upscale.x == 2u || params.upscale.x == 3u {
+        return style_effect_sample(coord, bilinear, params.upscale.x == 3u);
+    }
+    return bilinear;
 }
 
 @fragment
