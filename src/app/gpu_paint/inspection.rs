@@ -100,31 +100,17 @@ impl GpuPaintResources {
         input: &GpuDrawState,
     ) {
         let pipeline = self.inspection_pipeline.get_or_insert_with(|| {
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("suisuiview-inspection-shader"),
-                source: wgpu::ShaderSource::Wgsl(
-                    include_str!("../../../crates/suisuiview-render/src/gpu_effect.wgsl").into(),
-                ),
-            });
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("suisuiview-inspection-layout"),
-                bind_group_layouts: &[
-                    &self.texture_bind_group_layout,
-                    &self.params_bind_group_layout,
-                ],
-                push_constant_ranges: &[],
-            });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("suisuiview-inspection-copy-pipeline"),
-                layout: Some(&layout),
+                layout: Some(&self.pipeline_layout),
                 vertex: wgpu::VertexState {
-                    module: &shader,
+                    module: &self.shader,
                     entry_point: Some("vs_main"),
                     buffers: &[],
                     compilation_options: Default::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module: &shader,
+                    module: &self.shader,
                     entry_point: Some("fs_main"),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: super::pools::INTERMEDIATE_TEXTURE_FORMAT,

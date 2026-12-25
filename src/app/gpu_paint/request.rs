@@ -104,6 +104,14 @@ impl SuiSuiViewApp {
             && self.gpu_target_format.is_some()
     }
 
+    /// Whether the page shader can draw. Without a device, as in tests, nothing
+    /// is on its way either.
+    pub(in crate::app) fn effect_shader_is_ready(&self) -> bool {
+        self.effect_shader
+            .as_ref()
+            .is_none_or(crate::app::gpu_paint::EffectShader::is_ready)
+    }
+
     pub(in crate::app) fn paint_wgsl_effects(
         &self,
         painter: &egui::Painter,
@@ -112,6 +120,9 @@ impl SuiSuiViewApp {
         let Some(target_format) = self.gpu_target_format else {
             return false;
         };
+        if !self.effect_shader_is_ready() {
+            return false;
+        }
         let pool_budgets = GpuPoolBudgets {
             source_texture_bytes: crate::app::gpu_source_texture_budget_bytes(&self.settings),
             intermediate_texture_bytes: crate::app::gpu_intermediate_texture_budget_bytes(
@@ -153,6 +164,7 @@ impl SuiSuiViewApp {
             } else {
                 0
             },
+            shader: self.effect_shader.clone(),
             ctx: painter.ctx().clone(),
         };
         painter.add(egui_wgpu::Callback::new_paint_callback(

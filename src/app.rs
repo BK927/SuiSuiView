@@ -301,6 +301,8 @@ pub struct SuiSuiViewApp {
     delete_job: Option<deletion::DeleteJob>,
     gpu_effects_available: bool,
     gpu_target_format: Option<wgpu::TextureFormat>,
+    /// `None` without WGPU. Pages are drawn plainly until it is ready.
+    effect_shader: Option<gpu_paint::EffectShader>,
     /// Lazily compiled Glow draw-time kernel-upscale program, shared with the
     /// paint callbacks. Inert (and never compiled) unless Glow is the runtime
     /// renderer and a kernel filter is routed; latches `failed` on broken drivers.
@@ -473,6 +475,7 @@ impl SuiSuiViewApp {
             // `begin_handoff` once its render state is available.
             gpu_effects_available: false,
             gpu_target_format: None,
+            effect_shader: None,
             glow_scale: Arc::new(Mutex::new(GlowScaleState::new())),
             pending_sibling_book_turn: None,
             queued_sibling_book_turns: VecDeque::new(),

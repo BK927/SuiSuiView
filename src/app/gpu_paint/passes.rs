@@ -493,7 +493,10 @@ impl GpuPaintResources {
                     stage_upscaler,
                 )
             };
-            if self.realtime_sr.has_pending_async_work(upscaler) {
+            // The second pass may run another model than the first.
+            if self.realtime_sr.has_pending_async_work(upscaler)
+                || self.realtime_sr.has_pending_async_work(stage_upscaler)
+            {
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
             let Some(next_intermediate) = next_intermediate else {
@@ -999,7 +1002,7 @@ impl GpuPaintResources {
     ) -> bool {
         if !defer_initial_realtime_sr_frame(method)
             || self.intermediate_textures.peek(&key).is_some()
-            || (method.is_cunny() && self.realtime_sr.is_compiled(method))
+            || (!method.is_artcnn() && self.realtime_sr.is_compiled(method))
         {
             return false;
         }
@@ -1402,12 +1405,10 @@ pub(super) fn bounded_stack_passes_for_limit(
 }
 
 pub(super) fn defer_initial_realtime_sr_frame(method: WgpuUpscaleMethod) -> bool {
-    // CuNNy belongs here for the same reason ArtCNN does: its first use
-    // compiles the whole pipeline set inline on the paint thread — 28 pipelines
-    // from a 4.4 MB WGSL module for the 8x32 tiers — which stalls the frame that
-    // first shows the page. Deferring costs one extra frame and moves the compile
-    // off the first paint.
-    method.is_artcnn() || method.is_cunny()
+    // The first use of a model compiles its shaders on a thread: up to 28
+    // pipelines from a 4.4 MB WGSL module for CuNNy's 8x32 tiers. The frame that
+    // first shows the page starts that and draws the fallback.
+    RealtimeSrResources::is_supported(method)
 }
 
 pub(super) fn post_realtime_sr_downscale_method(

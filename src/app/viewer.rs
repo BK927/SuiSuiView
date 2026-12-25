@@ -574,7 +574,10 @@ impl SuiSuiViewApp {
                 ..
             } => {
                 let target_size = rect_target_size(page_rect, ctx.pixels_per_point());
-                let force_texture_fallback = self.sibling_book_transition_stabilizing();
+                let stabilizing = self.sibling_book_transition_stabilizing();
+                // Plain rather than not at all: on an integrated GPU the page
+                // shader takes seconds to build.
+                let force_texture_fallback = stabilizing || !self.effect_shader_is_ready();
                 let max_side = ctx.input(|input| input.max_texture_side);
                 let exceeds_texture_limit =
                     max_side > 0 && (image_size[0] > max_side || image_size[1] > max_side);
@@ -644,7 +647,7 @@ impl SuiSuiViewApp {
                     );
                 } else if active_wgsl {
                     outcome.used_wgpu_callback = true;
-                } else if force_texture_fallback {
+                } else if stabilizing {
                     outcome.needs_sibling_visible_hold = true;
                 }
                 if gpu_painted && full_alpha {

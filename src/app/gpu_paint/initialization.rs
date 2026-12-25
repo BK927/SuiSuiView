@@ -1,5 +1,6 @@
 //! Creation and attachment-format changes for the shared paint resources.
 use super::passes::EffectOutput;
+use super::pipelines::EffectPipelines;
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use super::pools::texture_format_label;
 use super::pools::INTERMEDIATE_TEXTURE_FORMAT;
@@ -11,80 +12,30 @@ use crate::app::realtime_sr::RealtimeSrResources;
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use crate::core::perf_trace::{self, PerfField};
 use lru::LruCache;
+use std::num::NonZeroUsize;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use std::time::Instant;
-use std::{borrow::Cow, num::NonZeroUsize};
 
 impl GpuPaintResources {
+    #[cfg(test)]
     pub(super) fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        Self::with_pipelines(device, EffectPipelines::new(device, target_format))
+    }
+
+    pub(super) fn with_pipelines(device: &wgpu::Device, pipelines: EffectPipelines) -> Self {
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         let started = Instant::now();
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("suisuiview-gpu-effect-shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!(
-                "../../../crates/suisuiview-render/src/gpu_effect.wgsl"
-            ))),
-        });
-        let texture_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("suisuiview-gpu-effect-texture-layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
-        let params_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("suisuiview-gpu-effect-params-layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                }],
-            });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("suisuiview-gpu-effect-pipeline-layout"),
-            bind_group_layouts: &[&texture_bind_group_layout, &params_bind_group_layout],
-            push_constant_ranges: &[],
-        });
-        let pipeline = super::passes::create_effect_pipeline_timed(
-            device,
-            &shader,
-            &pipeline_layout,
+        let EffectPipelines {
             target_format,
-            EffectOutput::Composite,
-            "suisuiview-gpu-effect-pipeline",
-        );
-        let intermediate_pipeline = super::passes::create_effect_pipeline_timed(
-            device,
-            &shader,
-            &pipeline_layout,
-            INTERMEDIATE_TEXTURE_FORMAT,
-            EffectOutput::Intermediate,
-            "suisuiview-gpu-effect-intermediate-pipeline",
-        );
-
+            texture_layout: texture_bind_group_layout,
+            params_layout: params_bind_group_layout,
+            shader,
+            layout: pipeline_layout,
+            display: pipeline,
+            intermediate: intermediate_pipeline,
+        } = pipelines;
         let texture_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("suisuiview-gpu-effect-linear-sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -100,6 +51,8 @@ impl GpuPaintResources {
             texture_bind_group_layout,
             params_bind_group_layout,
             texture_sampler,
+            shader,
+            pipeline_layout,
             pipeline,
             intermediate_pipeline,
             deband_pipeline: None,
@@ -180,24 +133,10 @@ impl GpuPaintResources {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
     ) -> wgpu::RenderPipeline {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("suisuiview-display-format-shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!(
-                "../../../crates/suisuiview-render/src/gpu_effect.wgsl"
-            ))),
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("suisuiview-display-format-layout"),
-            bind_group_layouts: &[
-                &self.texture_bind_group_layout,
-                &self.params_bind_group_layout,
-            ],
-            push_constant_ranges: &[],
-        });
         super::passes::create_effect_pipeline_timed(
             device,
-            &shader,
-            &layout,
+            &self.shader,
+            &self.pipeline_layout,
             format,
             EffectOutput::Composite,
             "suisuiview-display-format-pipeline",

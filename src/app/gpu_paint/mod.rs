@@ -27,12 +27,14 @@ mod initialization;
 mod inspection;
 mod keys;
 mod passes;
+mod pipelines;
 mod pools;
 mod request;
 pub(super) use inspection::GpuInspection;
 pub(in crate::app) mod display_status;
 pub(in crate::app) mod refine;
 
+pub(in crate::app) use pipelines::EffectShader;
 pub(in crate::app) use request::fit_mode_allows_display_upscale;
 #[cfg(test)]
 use request::wgpu_upscale_method_from_settings;
@@ -191,6 +193,7 @@ struct GpuEffectCallback {
     pool_budgets: GpuPoolBudgets,
     rect: Rect,
     target_format: wgpu::TextureFormat,
+    shader: Option<EffectShader>,
     draw_id: u64,
     ctx: egui::Context,
 }
@@ -229,7 +232,11 @@ impl CallbackTrait for GpuEffectCallback {
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         let mut resources_recreated = false;
         if callback_resources.get::<GpuPaintResources>().is_none() {
-            callback_resources.insert(GpuPaintResources::new(device, self.target_format));
+            // `paint_wgsl_effects` adds no callback before the shader is there.
+            let Some(pipelines) = self.shader.as_ref().and_then(EffectShader::pipelines) else {
+                return Vec::new();
+            };
+            callback_resources.insert(GpuPaintResources::with_pipelines(device, pipelines));
             #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
             {
                 resources_created = true;
@@ -393,6 +400,9 @@ struct GpuPaintResources {
     texture_bind_group_layout: wgpu::BindGroupLayout,
     params_bind_group_layout: wgpu::BindGroupLayout,
     texture_sampler: wgpu::Sampler,
+    /// What `pipeline` was built from, for the same shader on another format.
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
     pipeline: wgpu::RenderPipeline,
     intermediate_pipeline: wgpu::RenderPipeline,
     /// Deband pre-pass pipeline (fp16 intermediate target since V12), sharing the

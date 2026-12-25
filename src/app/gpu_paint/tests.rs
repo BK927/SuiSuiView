@@ -153,30 +153,48 @@ fn settings_upscaler_rejects_benchmark_only_methods() {
 }
 
 #[test]
-fn hidden_realtime_sr_methods_defer_the_first_frame() {
+fn realtime_sr_methods_defer_the_first_frame() {
     assert!(defer_initial_realtime_sr_frame(
         WgpuUpscaleMethod::WgslArtcnnC4F16
     ));
     assert!(defer_initial_realtime_sr_frame(
         WgpuUpscaleMethod::WgslArtcnnC4F32Ds
     ));
-    assert!(!defer_initial_realtime_sr_frame(
+    assert!(defer_initial_realtime_sr_frame(
         WgpuUpscaleMethod::WgslAnime4kV32CnnX2S
+    ));
+    assert!(defer_initial_realtime_sr_frame(
+        WgpuUpscaleMethod::WgslAcnetF8B4Luma
+    ));
+    assert!(!defer_initial_realtime_sr_frame(
+        WgpuUpscaleMethod::WgslFsr1EasuRcas
     ));
 }
 
 #[test]
-fn cunny_reports_uncompiled_until_first_use() {
+fn upscalers_report_uncompiled_until_first_use() {
     let sr = RealtimeSrResources::new();
     assert!(!sr.is_compiled(WgpuUpscaleMethod::Cunny3x12Soft));
     assert!(!sr.is_compiled(WgpuUpscaleMethod::CunnyFastSoft));
-    assert!(sr.is_compiled(WgpuUpscaleMethod::WgslAnime4kV32CnnX2M));
+    assert!(!sr.is_compiled(WgpuUpscaleMethod::WgslAnime4kV32CnnX2M));
+    assert!(!sr.is_compiled(WgpuUpscaleMethod::WgslAcnetF8B4Luma));
     assert!(sr.is_compiled(WgpuUpscaleMethod::WgslFsr1EasuRcas));
 }
 
 #[test]
-#[ignore = "requires a local WGPU adapter; compiles CuNNy pipelines"]
-fn cunny_pipelines_compile_off_the_paint_thread() {
+#[ignore = "requires a local WGPU adapter; compiles upscaler pipelines"]
+fn upscaler_pipelines_compile_off_the_paint_thread() {
+    for method in [
+        WgpuUpscaleMethod::CunnyFastSoft,
+        WgpuUpscaleMethod::WgslAnime4kV32CnnX2S,
+        WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM,
+        WgpuUpscaleMethod::WgslAcnetF8B4BoxLuma,
+    ] {
+        compiles_off_the_paint_thread(method);
+    }
+}
+
+fn compiles_off_the_paint_thread(method: WgpuUpscaleMethod) {
     pollster::block_on(async {
         // CuNNy needs storage textures, so use the app's default limits rather
         // than the smoke device's WebGL2 ones.
@@ -198,7 +216,6 @@ fn cunny_pipelines_compile_off_the_paint_thread() {
             })
             .await
             .expect("WGPU device with default limits");
-        let method = WgpuUpscaleMethod::CunnyFastSoft;
         let size = [64usize, 64];
         let source = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("suisuiview-cunny-compile-test-source"),
@@ -229,7 +246,8 @@ fn cunny_pipelines_compile_off_the_paint_thread() {
         while !sr.is_compiled(method) {
             assert!(
                 std::time::Instant::now() < deadline,
-                "CuNNy pipelines never arrived"
+                "{} pipelines never arrived",
+                method.token()
             );
             sr.warm_up_async(method, &device);
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -237,7 +255,7 @@ fn cunny_pipelines_compile_off_the_paint_thread() {
         assert!(!sr.has_pending_async_work(method));
         let output = sr
             .render(method, 0, &device, &mut encoder, &source_view, size)
-            .expect("compiled CuNNy renders");
+            .expect("a compiled upscaler renders");
         assert_eq!(output.size, [size[0] * 2, size[1] * 2]);
         queue.submit(Some(encoder.finish()));
         device.poll(wgpu::PollType::Wait).unwrap();
@@ -1016,6 +1034,10 @@ fn intermediates_survive_a_frame_whose_egui_encoder_is_dropped() {
             },
             rect: egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(512.0, 512.0)),
             target_format: wgpu::TextureFormat::Rgba8Unorm,
+            shader: Some(EffectShader::built(
+                &device,
+                wgpu::TextureFormat::Rgba8Unorm,
+            )),
             draw_id,
             ctx: egui::Context::default(),
         };

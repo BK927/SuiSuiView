@@ -57,6 +57,10 @@ impl WgpuSurface {
         Ok(painter)
     }
 
+    pub(super) fn device(&self) -> &wgpu::Device {
+        &self.render_state.device
+    }
+
     pub(super) fn target_format(&self) -> wgpu::TextureFormat {
         self.render_state.target_format
     }

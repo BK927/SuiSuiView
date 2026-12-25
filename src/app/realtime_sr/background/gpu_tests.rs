@@ -172,6 +172,21 @@ fn every_cunny_variant_renders_the_same_at_once_and_in_rows() {
     drop(source);
 }
 
+/// Models compile on a thread. The reference must be the real model, not what is
+/// drawn until then.
+fn wait_until_compiled(
+    device: &wgpu::Device,
+    realtime: &mut super::super::RealtimeSrResources,
+    method: WgpuUpscaleMethod,
+) {
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while !realtime.is_compiled(method) {
+        assert!(Instant::now() < deadline, "pipelines never compiled");
+        realtime.warm_up_async(method, device);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Renders `method` at once and through its row-batched background graph,
 /// checks the two agree, and returns the image.
 fn assert_rows_match_synchronous(
@@ -182,17 +197,7 @@ fn assert_rows_match_synchronous(
     view: &wgpu::TextureView,
     size: [usize; 2],
 ) -> Vec<u8> {
-    // CuNNy compiles its pipelines on a worker thread; wait for them so
-    // the reference render below is the real model, not the fallback.
-    let compile_deadline = Instant::now() + Duration::from_secs(600);
-    while !realtime.is_compiled(method) {
-        assert!(
-            Instant::now() < compile_deadline,
-            "pipelines never compiled"
-        );
-        realtime.warm_up_async(method, device);
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_until_compiled(device, realtime, method);
     let mut encoder = device.create_command_encoder(&Default::default());
     let reference = realtime
         .render(method, 1, device, &mut encoder, view, size)
@@ -244,6 +249,7 @@ fn the_second_2x_pass_does_not_restore_again() {
     let restore = WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM;
     let mut realtime = super::super::RealtimeSrResources::new();
     let mut render = |method, view: &wgpu::TextureView, size| {
+        wait_until_compiled(&device, &mut realtime, method);
         let mut encoder = device.create_command_encoder(&Default::default());
         let output = realtime
             .render(method, 1, &device, &mut encoder, view, size)

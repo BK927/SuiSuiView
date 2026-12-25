@@ -1,6 +1,7 @@
 use super::glow_window::{create_plain_window, reveal_main_window};
 use super::SuiSuiViewApp;
 use super::{elapsed_ms, HostFailureStage, HostStartFailure, Stage, WinitHostApp};
+use crate::app::gpu_paint::EffectShader;
 use crate::app::runtime::{AppRuntime, StartupReveal};
 use egui::ViewportId;
 use egui_wgpu::winit::Painter;
@@ -83,9 +84,9 @@ impl WinitHostApp {
         }
         self.metrics.wgpu_set_window_ms = Some(elapsed_ms(set_window_started.elapsed()));
 
-        let target_format = painter
+        let (target_format, device) = painter
             .render_state()
-            .map(|state| state.target_format)
+            .map(|state| (state.target_format, state.device.clone()))
             .ok_or_else(|| {
                 HostStartFailure::new(
                     HostFailureStage::WgpuRenderState,
@@ -93,6 +94,9 @@ impl WinitHostApp {
                 )
             })?;
 
+        // Before the app reads its state and the first page: the driver may need
+        // seconds for it.
+        let effect_shader = EffectShader::start(device, target_format, egui_ctx.clone());
         let mut egui_state = egui_winit::State::new(
             egui_ctx.clone(),
             ViewportId::ROOT,
@@ -117,6 +121,7 @@ impl WinitHostApp {
         );
         app.gpu_effects_available = true;
         app.gpu_target_format = Some(target_format);
+        app.effect_shader = Some(effect_shader);
 
         window.request_redraw();
         self.stage = Some(Stage::Wgpu {

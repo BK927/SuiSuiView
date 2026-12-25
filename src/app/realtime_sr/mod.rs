@@ -33,11 +33,66 @@ struct CunnyParams {
 
 pub(super) struct RealtimeSrResources {
     cunny: Option<CunnyRenderer>,
-    anime4k_s: Option<Anime4kSRenderer>,
-    anime4k_m: Option<Anime4kMRenderer>,
-    anime4k_restore: Option<Anime4kMRenderer>,
+    anime4k_s: Built<Anime4kSRenderer>,
+    anime4k_m: Built<Anime4kMRenderer>,
+    anime4k_restore: Built<Anime4kMRenderer>,
     artcnn: Option<ArtcnnRenderer>,
-    acnet: Option<AcnetRenderer>,
+    /// Only the models that were asked for.
+    acnet: Vec<(WgpuUpscaleMethod, Built<AcnetRenderer>)>,
+}
+
+/// A model built on a thread of its own, as CuNNy's and ArtCNN's are: the
+/// driver of an integrated GPU can need seconds for the shaders. Until it is
+/// ready the paint path draws its fallback and asks for a repaint.
+enum Built<T> {
+    NotStarted,
+    Building(Receiver<T>),
+    Ready(T),
+    /// The thread ended without a result (it panicked). The fallback stays.
+    Failed,
+}
+
+impl<T: Send + 'static> Built<T> {
+    /// Starts building or collects the result. `None` until it is ready.
+    fn prepare<F>(&mut self, device: &wgpu::Device, build: F) -> Option<&T>
+    where
+        F: FnOnce(&wgpu::Device) -> T + Clone + Send + 'static,
+    {
+        if let Self::Building(receiver) = self {
+            let next = match receiver.try_recv() {
+                Ok(built) => Self::Ready(built),
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => Self::Failed,
+            };
+            *self = next;
+        }
+        if matches!(self, Self::NotStarted) {
+            let (sender, receiver) = bounded(1);
+            let (worker_device, worker_build) = (device.clone(), build.clone());
+            let spawned = thread::Builder::new()
+                .name("suisuiview-upscaler-compile".to_owned())
+                .spawn(move || {
+                    let _ = sender.send(worker_build(&worker_device));
+                });
+            *self = match spawned {
+                Ok(_) => Self::Building(receiver),
+                // No thread available: compile here, as before the worker.
+                Err(_) => Self::Ready(build(device)),
+            };
+        }
+        match self {
+            Self::Ready(built) => Some(built),
+            _ => None,
+        }
+    }
+
+    fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready(_))
+    }
+
+    fn is_building(&self) -> bool {
+        matches!(self, Self::Building(_))
+    }
 }
 
 pub(super) struct RealtimeSrOutput {
@@ -51,11 +106,11 @@ impl RealtimeSrResources {
     pub(super) fn new() -> Self {
         Self {
             cunny: None,
-            anime4k_s: None,
-            anime4k_m: None,
-            anime4k_restore: None,
+            anime4k_s: Built::NotStarted,
+            anime4k_m: Built::NotStarted,
+            anime4k_restore: Built::NotStarted,
             artcnn: None,
-            acnet: None,
+            acnet: Vec::new(),
         }
     }
 
@@ -150,21 +205,18 @@ impl RealtimeSrResources {
                 .cunny
                 .get_or_insert_with(|| CunnyRenderer::new(device))
                 .render(method, device, encoder, source_view, source_size),
-            WgpuUpscaleMethod::WgslAnime4kV32CnnX2S => Some(
-                self.anime4k_s
-                    .get_or_insert_with(|| Anime4kSRenderer::new(device))
-                    .render(device, encoder, source_view, source_size),
-            ),
-            WgpuUpscaleMethod::WgslAnime4kV32CnnX2M => Some(
-                self.anime4k_m
-                    .get_or_insert_with(|| Anime4kMRenderer::new(device, false))
-                    .render(device, encoder, source_view, source_size),
-            ),
-            WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM => Some(
-                self.anime4k_restore
-                    .get_or_insert_with(|| Anime4kMRenderer::new(device, true))
-                    .render(device, encoder, source_view, source_size),
-            ),
+            WgpuUpscaleMethod::WgslAnime4kV32CnnX2S => self
+                .anime4k_s
+                .prepare(device, Anime4kSRenderer::new)
+                .map(|model| model.render(device, encoder, source_view, source_size)),
+            WgpuUpscaleMethod::WgslAnime4kV32CnnX2M => self
+                .anime4k_m
+                .prepare(device, |device| Anime4kMRenderer::new(device, false))
+                .map(|model| model.render(device, encoder, source_view, source_size)),
+            WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM => self
+                .anime4k_restore
+                .prepare(device, |device| Anime4kMRenderer::new(device, true))
+                .map(|model| model.render(device, encoder, source_view, source_size)),
             method if method.is_artcnn() => self
                 .artcnn
                 .get_or_insert_with(ArtcnnRenderer::new)
@@ -173,22 +225,51 @@ impl RealtimeSrResources {
             | WgpuUpscaleMethod::WgslAcnetF8B4BoxLuma
             | WgpuUpscaleMethod::WgslAcnetF8B4HdnLuma
             | WgpuUpscaleMethod::WgslAcnetF8B4BoxHdnLuma => self
-                .acnet
-                .get_or_insert_with(|| AcnetRenderer::new(device))
-                .render(method, device, encoder, source_view, source_size),
+                .acnet_model(method, device)?
+                .render(device, encoder, source_view, source_size),
             _ => None,
         }
     }
 
     pub(super) fn is_compiled(&self, method: WgpuUpscaleMethod) -> bool {
-        if !method.is_cunny() {
-            return true;
+        match method {
+            WgpuUpscaleMethod::WgslAnime4kV32CnnX2S => self.anime4k_s.is_ready(),
+            WgpuUpscaleMethod::WgslAnime4kV32CnnX2M => self.anime4k_m.is_ready(),
+            WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM => self.anime4k_restore.is_ready(),
+            method if acnet::is_variant(method) => self.acnet_state(method, Built::is_ready),
+            method if method.is_cunny() => self.cunny.as_ref().is_some_and(|cunny| {
+                cunny.variants.iter().any(|variant| {
+                    variant.method == method
+                        && matches!(variant.pipelines, CunnyPipelines::Ready(_))
+                })
+            }),
+            _ => true,
         }
-        self.cunny.as_ref().is_some_and(|cunny| {
-            cunny.variants.iter().any(|variant| {
-                variant.method == method && matches!(variant.pipelines, CunnyPipelines::Ready(_))
-            })
-        })
+    }
+
+    fn acnet_state(
+        &self,
+        method: WgpuUpscaleMethod,
+        is: impl Fn(&Built<AcnetRenderer>) -> bool,
+    ) -> bool {
+        self.acnet
+            .iter()
+            .any(|(known, model)| *known == method && is(model))
+    }
+
+    fn acnet_model(
+        &mut self,
+        method: WgpuUpscaleMethod,
+        device: &wgpu::Device,
+    ) -> Option<&AcnetRenderer> {
+        let known = self.acnet.iter().position(|(known, _)| *known == method);
+        let index = known.unwrap_or_else(|| {
+            self.acnet.push((method, Built::NotStarted));
+            self.acnet.len() - 1
+        });
+        self.acnet[index]
+            .1
+            .prepare(device, move |device| AcnetRenderer::new(device, method))
     }
 
     pub(super) fn has_pending_async_work(&self, method: WgpuUpscaleMethod) -> bool {
@@ -200,6 +281,10 @@ impl RealtimeSrResources {
                 .cunny
                 .as_ref()
                 .is_some_and(|cunny| cunny.is_compiling(method)),
+            WgpuUpscaleMethod::WgslAnime4kV32CnnX2S => self.anime4k_s.is_building(),
+            WgpuUpscaleMethod::WgslAnime4kV32CnnX2M => self.anime4k_m.is_building(),
+            WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM => self.anime4k_restore.is_building(),
+            method if acnet::is_variant(method) => self.acnet_state(method, Built::is_building),
             _ => false,
         }
     }
@@ -214,6 +299,23 @@ impl RealtimeSrResources {
             self.cunny
                 .get_or_insert_with(|| CunnyRenderer::new(device))
                 .prepare_pipelines(method, device);
+        }
+        match method {
+            WgpuUpscaleMethod::WgslAnime4kV32CnnX2S => {
+                self.anime4k_s.prepare(device, Anime4kSRenderer::new);
+            }
+            WgpuUpscaleMethod::WgslAnime4kV32CnnX2M => {
+                self.anime4k_m
+                    .prepare(device, |device| Anime4kMRenderer::new(device, false));
+            }
+            WgpuUpscaleMethod::WgslAnime4kRestoreUpscaleM => {
+                self.anime4k_restore
+                    .prepare(device, |device| Anime4kMRenderer::new(device, true));
+            }
+            method if acnet::is_variant(method) => {
+                self.acnet_model(method, device);
+            }
+            _ => {}
         }
     }
 }

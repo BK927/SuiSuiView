@@ -20,11 +20,10 @@ struct AcnetParams {
 
 pub(super) struct AcnetRenderer {
     bind_group_layout: wgpu::BindGroupLayout,
-    variants: Vec<AcnetVariant>,
+    variant: AcnetVariant,
 }
 
 struct AcnetVariant {
-    method: WgpuUpscaleMethod,
     name: &'static str,
     entry_points: &'static [&'static str],
     body_blocks: usize,
@@ -32,7 +31,8 @@ struct AcnetVariant {
 }
 
 impl AcnetRenderer {
-    pub(super) fn new(device: &wgpu::Device) -> Self {
+    /// Builds `method`, which must be a variant, and none of the others.
+    pub(super) fn new(device: &wgpu::Device, method: WgpuUpscaleMethod) -> Self {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("suisuiview-realtime-acnet-bind-group-layout"),
             entries: &[
@@ -58,54 +58,44 @@ impl AcnetRenderer {
             bind_group_layouts: &[&bind_group_layout],
             push_constant_ranges: &[],
         });
-        let variants = ACNET_VARIANTS
+        let variant = source_of(method).expect("an ACNet variant");
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(variant.name),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(variant.shader)),
+        });
+        let pipelines = variant
+            .entry_points
             .iter()
-            .map(|variant| {
-                let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some(variant.name),
-                    source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(variant.shader)),
-                });
-                let pipelines = variant
-                    .entry_points
-                    .iter()
-                    .map(|entry_point| {
-                        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                            label: Some(entry_point),
-                            layout: Some(&pipeline_layout),
-                            module: &shader,
-                            entry_point: Some(entry_point),
-                            compilation_options: Default::default(),
-                            cache: None,
-                        })
-                    })
-                    .collect();
-                AcnetVariant {
-                    method: variant.method,
-                    name: variant.name,
-                    entry_points: variant.entry_points,
-                    body_blocks: variant.body_blocks,
-                    pipelines,
-                }
+            .map(|entry_point| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(entry_point),
+                    layout: Some(&pipeline_layout),
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
             })
             .collect();
         Self {
             bind_group_layout,
-            variants,
+            variant: AcnetVariant {
+                name: variant.name,
+                entry_points: variant.entry_points,
+                body_blocks: variant.body_blocks,
+                pipelines,
+            },
         }
     }
 
     pub(super) fn render(
         &self,
-        method: WgpuUpscaleMethod,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         source_view: &wgpu::TextureView,
         source_size: [usize; 2],
     ) -> Option<RealtimeSrOutput> {
-        let variant = self
-            .variants
-            .iter()
-            .find(|variant| variant.method == method)?;
+        let variant = &self.variant;
         let output_size = [
             source_size[0].saturating_mul(2),
             source_size[1].saturating_mul(2),
@@ -229,12 +219,12 @@ impl AcnetRenderer {
         }
 
         let upscale_pipeline_index = 2 + variant.body_blocks * 2;
-        let upscale_out = if variant.body_blocks % 2 == 0 {
+        let upscale_out = if variant.body_blocks.is_multiple_of(2) {
             &tmp2_0_view
         } else {
             &tmp1_0_view
         };
-        let pixel_shuffle_scratch = if variant.body_blocks % 2 == 0 {
+        let pixel_shuffle_scratch = if variant.body_blocks.is_multiple_of(2) {
             &tmp2_1_view
         } else {
             &tmp1_1_view
@@ -340,7 +330,7 @@ struct AcnetVariantSource {
     body_blocks: usize,
 }
 
-const ACNET_VARIANTS: [AcnetVariantSource; 4] = [
+static ACNET_VARIANTS: [AcnetVariantSource; 4] = [
     AcnetVariantSource {
         method: WgpuUpscaleMethod::WgslAcnetF8B4Luma,
         name: "ACNet F8B4 Luma",
@@ -372,8 +362,17 @@ const ACNET_VARIANTS: [AcnetVariantSource; 4] = [
 ];
 
 pub(super) fn background_source(method: WgpuUpscaleMethod) -> Option<(&'static str, &'static [&'static str], usize)> {
-    ACNET_VARIANTS.iter().find(|variant| variant.method == method)
-        .map(|variant| (variant.shader, variant.entry_points, variant.body_blocks))
+    source_of(method).map(|variant| (variant.shader, variant.entry_points, variant.body_blocks))
+}
+
+fn source_of(method: WgpuUpscaleMethod) -> Option<&'static AcnetVariantSource> {
+    ACNET_VARIANTS
+        .iter()
+        .find(|variant| variant.method == method)
+}
+
+pub(super) fn is_variant(method: WgpuUpscaleMethod) -> bool {
+    source_of(method).is_some()
 }
 
 const F8B4_ENTRY_POINTS: [&str; 12] = [

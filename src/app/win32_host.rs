@@ -25,6 +25,7 @@ pub(crate) mod trace;
 mod wgpu_surface;
 mod window;
 
+use super::gpu_paint::EffectShader;
 use super::monitor_color::{self, MonitorColor, PaintOutcome};
 use super::runtime::{AppRuntime, StartupReveal};
 use super::winit_host::prewarm::{recv_prewarm_report, run_wgpu_prewarm, PrewarmReport};
@@ -149,6 +150,16 @@ pub(crate) fn run(options: WinitHostOptions, wgpu_direct: bool) -> Result<(), Ho
     })?;
     trace::stage("renderer_created", format_args!(""));
     shared.set_max_texture_side(renderer.max_texture_side());
+    // Before the app reads its state and the first page: the driver may need
+    // seconds for it.
+    let effect_shader = match &renderer {
+        Renderer::Wgpu { surface, .. } => Some(EffectShader::start(
+            surface.device().clone(),
+            surface.target_format(),
+            egui_ctx.clone(),
+        )),
+        Renderer::Glow { .. } => None,
+    };
 
     let mut app = SuiSuiViewApp::new(
         AppRuntime::new(egui_ctx.clone(), StartupReveal::HostManaged),
@@ -161,6 +172,7 @@ pub(crate) fn run(options: WinitHostOptions, wgpu_direct: bool) -> Result<(), Ho
         app.gpu_effects_available = true;
         app.gpu_target_format = Some(surface.target_format());
     }
+    app.effect_shader = effect_shader;
     trace::stage("app_created", format_args!(""));
 
     let runtime = Rc::new(RefCell::new(Runtime {
