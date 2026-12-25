@@ -109,7 +109,7 @@ image-webp = "0.2"
 jpeg-decoder = { version = "0.3", default-features = false }
 kamadak-exif = "0.6"
 lcms2 = "6.1"
-lru = "0.12"
+lru = "0.19"
 png = "0.18"
 pollster = "0.4"
 pdfium-render = { version = "0.9", default-features = false, features = ["pdfium_latest", "image_025", "thread_safe"] }

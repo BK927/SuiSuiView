@@ -65,10 +65,6 @@ alloc-stdlib 0.2.4
 License: BSD-3-Clause
 Source: https://github.com/dropbox/rust-alloc-no-stdlib
 
-allocator-api2 0.2.21
-License: MIT OR Apache-2.0
-Source: https://github.com/zakarumych/allocator-api2
-
 arboard 3.6.1
 License: MIT OR Apache-2.0
 Source: https://github.com/1Password/arboard
@@ -678,7 +674,7 @@ log 0.4.29
 License: MIT OR Apache-2.0
 Source: https://github.com/rust-lang/log
 
-lru 0.12.5
+lru 0.19.2
 License: MIT
 Source: https://github.com/jeromefroe/lru-rs.git
 
@@ -894,7 +890,7 @@ serde_derive 1.0.228
 License: MIT OR Apache-2.0
 Source: https://github.com/serde-rs/serde
 
-serde_json 1.0.149
+serde_json 1.0.157
 License: MIT OR Apache-2.0
 Source: https://github.com/serde-rs/json
 
