@@ -7,7 +7,7 @@ use std::time::Instant;
 
 impl SuiSuiViewApp {
     pub(in crate::app) fn update_frame(&mut self, ctx: &egui::Context) {
-        if self.settings.background_refine {
+        if self.background_refine_active() {
             super::gpu_paint::refine::note_input(ctx);
         }
         let _stall_scope =

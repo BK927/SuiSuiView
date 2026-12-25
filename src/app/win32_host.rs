@@ -160,6 +160,7 @@ pub(crate) fn run(options: WinitHostOptions, wgpu_direct: bool) -> Result<(), Ho
     if let Renderer::Wgpu { surface, .. } = &renderer {
         app.gpu_effects_available = true;
         app.gpu_target_format = Some(surface.target_format());
+        app.gpu_is_integrated = surface.is_integrated_gpu();
     }
     trace::stage("app_created", format_args!(""));
 

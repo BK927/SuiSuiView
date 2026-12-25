@@ -19,6 +19,7 @@ use worker::run_worker;
 
 pub(in crate::app) const INPUT_QUIET: Duration = Duration::from_millis(150);
 pub(in crate::app) const MAX_REQUESTS: usize = 8;
+const BATCH_POLL: Duration = Duration::from_micros(500);
 
 #[derive(Clone)]
 pub(in crate::app) struct RefineRequest {
@@ -46,6 +47,7 @@ pub(in crate::app) struct RefineSnapshot {
     pub quiet_until: Instant,
     /// Shared allowance for pinned inputs, complete outputs and the one active
     /// full feature graph. The caller excludes unrelated foreground allocations.
+    /// At [`needed_bytes`] or above, no request is skipped for memory.
     pub budget_bytes: usize,
 }
 
@@ -200,6 +202,9 @@ impl Graph {
     ) -> bool {
         self.0.encode_next(queue, encoder)
     }
+    fn pace(&mut self, took: Duration) {
+        self.0.pace(took);
+    }
     fn output(&self) -> Arc<RealtimeSrOutput> {
         self.0.output.clone()
     }
@@ -225,35 +230,57 @@ fn output_bytes(request: &RefineRequest) -> Option<usize> {
         .checked_mul(4)
 }
 
+/// The most one request's graphs hold at once, its input aside. A stacked graph
+/// keeps its full 2x picture while the 4x model runs.
+fn peak_bytes(method: WgpuUpscaleMethod, size: [usize; 2], stack_passes: usize) -> Option<usize> {
+    let first = programs::graph_bytes(method, size)?;
+    if stack_passes != 2 {
+        return Some(first);
+    }
+    let next = [size[0].checked_mul(2)?, size[1].checked_mul(2)?];
+    let second = programs::graph_bytes(method.second_2x_pass(), next)?
+        .checked_add(next[0].checked_mul(next[1])?.checked_mul(4)?)?;
+    Some(first.max(second))
+}
+
+/// The smallest budget with which every request of the set finishes.
+pub(in crate::app) fn needed_bytes(requests: &[RefineRequest]) -> Option<usize> {
+    let footprints = footprints(requests)?;
+    requests.iter().try_fold(0usize, |most, request| {
+        let peak = peak_bytes(request.method, request.source_size, request.stack_passes)?;
+        Some(most.max(reserved_bytes(request.key, &footprints)?.checked_add(peak)?))
+    })
+}
+
+/// Result key, input key, input bytes and output bytes of one request.
+type Footprint = (u64, u64, usize, usize);
+
+fn footprints(requests: &[RefineRequest]) -> Option<Vec<Footprint>> {
+    requests
+        .iter()
+        .map(|item| {
+            Some((
+                item.key,
+                item.source_key,
+                item.source_byte_size,
+                output_bytes(item)?,
+            ))
+        })
+        .collect()
+}
+
 /// Reserve all active final outputs before starting any member of a spread.
 /// That prevents a completed first page from starving the second page forever.
 fn graph_allowance(snapshot: &RefineSnapshot, request: &RefineRequest) -> Option<usize> {
-    reserved_allowance(
-        snapshot.budget_bytes,
-        request.key,
-        snapshot
-            .requests
-            .iter()
-            .map(|item| {
-                Some((
-                    item.key,
-                    item.source_key,
-                    item.source_byte_size,
-                    output_bytes(item)?,
-                ))
-            })
-            .collect::<Option<Vec<_>>>()?,
-    )
+    let reserved = reserved_bytes(request.key, &footprints(&snapshot.requests)?)?;
+    snapshot.budget_bytes.checked_sub(reserved)
 }
 
-fn reserved_allowance(
-    budget: usize,
-    key: u64,
-    footprints: Vec<(u64, u64, usize, usize)>,
-) -> Option<usize> {
+/// Every input once, and every output but that of `key`.
+fn reserved_bytes(key: u64, footprints: &[Footprint]) -> Option<usize> {
     let mut inputs = HashSet::new();
     let mut reserved = 0usize;
-    for (output_key, input_key, input_bytes, output_bytes) in footprints {
+    for &(output_key, input_key, input_bytes, output_bytes) in footprints {
         if inputs.insert(input_key) {
             reserved = reserved.checked_add(input_bytes)?;
         }
@@ -261,7 +288,7 @@ fn reserved_allowance(
             reserved = reserved.checked_add(output_bytes)?;
         }
     }
-    budget.checked_sub(reserved)
+    Some(reserved)
 }
 
 fn can_start(shared: &Shared, generation: u64, now: Instant) -> bool {
@@ -332,17 +359,21 @@ mod tests {
     #[test]
     fn spread_reserves_both_outputs_and_shared_ab_input_once() {
         // A/B share a 100-byte source but have independent 400-byte outputs.
-        let footprints = vec![(10, 1, 100, 400), (20, 1, 100, 400)];
-        assert_eq!(reserved_allowance(1000, 10, footprints.clone()), Some(500));
-        assert_eq!(reserved_allowance(1000, 20, footprints), Some(500));
+        let footprints = [(10, 1, 100, 400), (20, 1, 100, 400)];
+        assert_eq!(reserved_bytes(10, &footprints), Some(500));
+        assert_eq!(reserved_bytes(20, &footprints), Some(500));
         // A distinct spread page must pin its own input as well.
-        assert_eq!(
-            reserved_allowance(1000, 10, vec![(10, 1, 100, 400), (20, 2, 200, 400)]),
-            Some(300)
-        );
-        assert_eq!(
-            reserved_allowance(250, 10, vec![(10, 1, 100, 400), (20, 2, 200, 400)]),
-            None
-        );
+        let footprints = [(10, 1, 100, 400), (20, 2, 200, 400)];
+        assert_eq!(reserved_bytes(10, &footprints), Some(700));
+    }
+    #[test]
+    fn stacked_peak_holds_the_first_picture_beside_the_second_graph() {
+        let method = WgpuUpscaleMethod::Cunny4x12Soft;
+        let size = [600, 850];
+        let single = programs::graph_bytes(method, size).unwrap();
+        assert_eq!(peak_bytes(method, size, 1), Some(single));
+        let second = programs::graph_bytes(method.second_2x_pass(), [1200, 1700]).unwrap();
+        assert_eq!(peak_bytes(method, size, 2), Some(second + 1200 * 1700 * 4));
+        assert_eq!(peak_bytes(method, [usize::MAX, 2], 1), None);
     }
 }

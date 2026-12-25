@@ -2,7 +2,8 @@
 //! then switch every affected draw together in egui's finish_prepare phase.
 use super::*;
 use crate::app::realtime_sr::background::{
-    BackgroundRefiner, RefineEvent, RefineRequest, RefineSnapshot, INPUT_QUIET, MAX_REQUESTS,
+    needed_bytes, BackgroundRefiner, RefineEvent, RefineRequest, RefineSnapshot, INPUT_QUIET,
+    MAX_REQUESTS,
 };
 use crate::app::realtime_sr::RealtimeSrOutput;
 use crate::app::SuiSuiViewApp;
@@ -190,6 +191,7 @@ impl GpuPaintResources {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         ctx: &egui::Context,
+        replaces_foreground: bool,
     ) {
         self.refine
             .begin_frame(ctx.cumulative_pass_nr(), queue, ctx);
@@ -315,10 +317,17 @@ impl GpuPaintResources {
             .saturating_add(accounting::intermediate_bytes());
         let unrelated_bytes =
             foreground_bytes.saturating_sub(input_bytes.saturating_add(output_bytes));
-        let budget_bytes = self
+        let mut budget_bytes = self
             .source_texture_budget_bytes
             .saturating_add(self.intermediate_texture_budget_bytes)
             .saturating_sub(unrelated_bytes);
+        if replaces_foreground {
+            // The frame would have built the graphs of all these pages at once,
+            // whatever the budget. Two ordinary comic pages exceed it, and they
+            // must not stay on the fast image for good.
+            budget_bytes =
+                budget_bytes.max(needed_bytes(&self.refine.requests).unwrap_or_default());
+        }
         let quiet_until = ctx
             .data(|data| data.get_temp::<Instant>(egui::Id::new("background-refine-input")))
             .unwrap_or_else(Instant::now)
@@ -352,9 +361,15 @@ impl GpuPaintResources {
                 .keys
                 .iter()
                 .all(|key| self.refine.outputs.contains_key(key));
-        if all_ready {
+        // A spread or comparison switches together. The vertical view switches
+        // page by page: otherwise each page that scrolls into view would send
+        // the finished ones back to the fast image.
+        if all_ready || replaces_foreground {
             for intent in std::mem::take(&mut self.refine.draws) {
-                let intermediate = self.refine.outputs[&intent.key].intermediate.clone();
+                let Some(output) = self.refine.outputs.get(&intent.key) else {
+                    continue;
+                };
+                let intermediate = output.intermediate.clone();
                 intermediate
                     .last_used_pass
                     .store(self.current_pass, Ordering::Relaxed);
@@ -406,6 +421,7 @@ impl GpuPaintResources {
 
 struct RefineFrameFinish {
     ctx: egui::Context,
+    replaces_foreground: bool,
 }
 impl CallbackTrait for RefineFrameFinish {
     fn finish_prepare(
@@ -424,7 +440,13 @@ impl CallbackTrait for RefineFrameFinish {
                     })
                     .unwrap_or(false)
             {
-                resources.finish_refine_frame(device, queue, encoder, &self.ctx);
+                resources.finish_refine_frame(
+                    device,
+                    queue,
+                    encoder,
+                    &self.ctx,
+                    self.replaces_foreground,
+                );
             }
         }
         Vec::new()
@@ -440,12 +462,12 @@ impl CallbackTrait for RefineFrameFinish {
 
 impl SuiSuiViewApp {
     pub(in crate::app) fn paint_refine_frame_finish(&self, painter: &egui::Painter, rect: Rect) {
-        let enabled = self.settings.background_refine;
+        let enabled = self.background_refine_active();
         let was_active_key = egui::Id::new("background-refine-was-active");
         let was_active = painter
             .ctx()
             .data(|data| data.get_temp::<bool>(was_active_key).unwrap_or(false));
-        // Default-off adds no GPU callback and never mutates egui temporary
+        // While inactive this adds no GPU callback and never mutates egui temporary
         // state. One final callback after disabling cancels the previous set.
         if !enabled && !was_active {
             return;
@@ -458,6 +480,7 @@ impl SuiSuiViewApp {
                 rect,
                 RefineFrameFinish {
                     ctx: painter.ctx().clone(),
+                    replaces_foreground: self.refine_replaces_foreground(),
                 },
             ));
         }

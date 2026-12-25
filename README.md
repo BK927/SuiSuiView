@@ -508,6 +508,9 @@ then replaces it after the selected model finishes. It resumes GPU batches after
 150 ms without input, keeps only the current requests, and replaces a two-page
 spread together. If the memory allowance is insufficient it keeps the fast image
 and reports the reason. Auto retains its existing first-display behavior.
+Vertical view on an integrated GPU always works this way, because enlarging whole
+pages before showing them froze the window there. It replaces each page as soon as
+that page is ready, and the memory allowance does not stop the pages in view.
 
 Optional **SDR monitor color management** uses the Windows default display-profile
 policy. WGPU applies an lcms2-derived LUT after the image, background and UI have

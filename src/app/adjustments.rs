@@ -260,7 +260,7 @@ impl SuiSuiViewApp {
                             response.on_hover_text(detail);
                         }
                     }
-                    if settings.background_refine {
+                    if settings.background_refine || self.background_refine_active() {
                         ui.small(self.refinement_status_text(ctx));
                     }
                 });
