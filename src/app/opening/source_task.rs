@@ -89,6 +89,9 @@ impl SuiSuiViewApp {
         failure_action: OpenFailureAction,
         sibling_direction: Option<isize>,
     ) {
+        // At the start, not when the book is there: a list opened again while a
+        // slow book loads is wanted.
+        self.leave_catalog();
         self.source_task_failure_action = failure_action;
         self.session.pending_delete_dialog = None;
         self.loader_generation = self.loader_generation.wrapping_add(1);

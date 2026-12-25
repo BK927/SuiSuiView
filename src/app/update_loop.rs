@@ -124,6 +124,10 @@ impl SuiSuiViewApp {
             .show(ctx, |ui| {
                 // A book list or the overview replaces the viewer, which is
                 // not painted while one is open.
+                if self.viewer_is_replaced() {
+                    // Nothing would draw it to its end, only repaint for it.
+                    self.session.transition = None;
+                }
                 if self.catalog_open() {
                     self.show_catalog(ui, ctx);
                 } else if self.session.overview.is_open() {

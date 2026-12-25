@@ -310,6 +310,12 @@ fn show_plugin_details(
             *changed = true;
             remove_in_background(ui.ctx(), plugin);
         }
+        if let Some((plugin_id, error)) = lock(&REMOVE_ERROR).clone() {
+            if plugin_id == id {
+                let text = i18n.with_vars("settings.plugins.remove_failed", &[("error", error)]);
+                ui.label(RichText::new(text).color(theme::TEXT_PRIMARY));
+            }
+        }
     });
 }
 
@@ -334,6 +340,9 @@ fn show_page_tool_details(
     ));
 }
 
+/// The plugin whose folder could not be removed last, and why.
+static REMOVE_ERROR: Mutex<Option<(String, String)>> = Mutex::new(None);
+
 /// The folder goes to the recycle bin: it may hold the user's own settings.
 fn remove_in_background(ctx: &egui::Context, plugin: &InstalledPlugin) {
     let (ctx, id, dir) = (ctx.clone(), plugin.id().to_owned(), plugin.dir.clone());
@@ -345,7 +354,9 @@ fn remove_in_background(ctx: &egui::Context, plugin: &InstalledPlugin) {
             if let Some(host) = host {
                 host.shutdown();
             }
-            let _ = trash::delete(&dir);
+            // Another window may be running it.
+            let error = trash::delete(&dir).err().map(|error| error.to_string());
+            *lock(&REMOVE_ERROR) = error.map(|error| (id, error));
             runtime::rescan();
             ctx.request_repaint();
         });

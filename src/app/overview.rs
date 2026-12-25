@@ -12,6 +12,7 @@
 
 mod cache;
 pub(in crate::app) mod card;
+pub(in crate::app) mod cover;
 pub(in crate::app) mod grid;
 pub(in crate::app) mod header;
 mod worker;
@@ -171,6 +172,7 @@ impl SuiSuiViewApp {
         if self.bookmark_popover_open {
             self.close_bookmark_popover();
         }
+        self.leave_catalog();
         self.session.edge_prompt = None;
         let current_page = self.session.current_page;
         let overview = &mut self.session.overview;
@@ -280,11 +282,19 @@ impl SuiSuiViewApp {
     }
 
     fn overview_keys(&self, ctx: &egui::Context) -> OverviewKeys {
+        // An open menu has its own arrows and Enter.
+        if egui::Popup::is_any_open(ctx) {
+            return OverviewKeys::default();
+        }
         ctx.input(|input| {
             let mut keys = OverviewKeys::default();
             for event in &input.events {
                 let egui::Event::Key {
-                    key, pressed: true, ..
+                    key,
+                    pressed: true,
+                    modifiers,
+                    repeat,
+                    ..
                 } = event
                 else {
                     continue;
@@ -298,7 +308,8 @@ impl SuiSuiViewApp {
                     egui::Key::PageDown => keys.step = Some(GridStep::PageDown),
                     egui::Key::Home => keys.step = Some(GridStep::First),
                     egui::Key::End => keys.step = Some(GridStep::Last),
-                    egui::Key::Enter => keys.activate = true,
+                    // Alt+Enter is a shortcut of its own.
+                    egui::Key::Enter if modifiers.is_none() && !repeat => keys.activate = true,
                     egui::Key::Tab => keys.switch_tab = true,
                     _ => {}
                 }
@@ -430,6 +441,11 @@ impl SuiSuiViewApp {
                     viewport.bottom(),
                     OVERSCAN_ROWS,
                 );
+                // All that is on the screen has room: with less, a large
+                // monitor would drop and decode the same pages forever.
+                let screen = visible.len() * worker::THUMB_LONG_EDGE.pow(2) * 4;
+                let budget = THUMB_CACHE_BUDGET_BYTES.max(screen);
+                self.session.overview.thumbs.set_budget(budget);
                 for index in visible {
                     let rect = layout.cell_rect(index).translate(origin.to_vec2());
                     let response = ui.interact(rect, ui.id().with(("cell", index)), Sense::CLICK);
@@ -494,8 +510,7 @@ impl SuiSuiViewApp {
             (OverviewTab::Books, "overview.tab.books"),
         ] {
             let active = self.session.overview.tab == tab;
-            let response = header.tab(&i18n.text(key), active, theme::ACCENT_HOVER);
-            if response.clicked() {
+            if header.tab(&i18n.text(key), active, theme::ACCENT_HOVER) {
                 clicked = Some(tab);
             }
         }

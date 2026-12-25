@@ -13,6 +13,7 @@ const TITLE_SIZE: f32 = 20.0;
 const TAB_SIZE: f32 = 14.5;
 const TAB_GAP: f32 = 26.0;
 const AFTER_TITLE: f32 = 34.0;
+const MAX_SEARCH_CHARS: usize = 200;
 const ICON_BUTTON: Vec2 = vec2(32.0, 30.0);
 
 /// Fills up from both sides. What finds no room is left out.
@@ -21,6 +22,30 @@ pub(in crate::app) struct Header<'a> {
     rect: Rect,
     left: f32,
     right: f32,
+    tabs: usize,
+}
+
+/// What was done with the search field in this frame.
+pub(in crate::app) struct SearchField {
+    response: Response,
+    /// Enter was pressed in it, or it was emptied with its button.
+    pub(in crate::app) submitted: bool,
+}
+
+impl SearchField {
+    /// Puts the keyboard into the field, with the earlier text selected so the
+    /// next search replaces it.
+    pub(in crate::app) fn enter(&self) {
+        let (ctx, id) = (&self.response.ctx, self.response.id);
+        self.response.request_focus();
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        let all = egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(MAX_SEARCH_CHARS),
+        );
+        state.cursor.set_char_range(Some(all));
+        state.store(ctx, id);
+    }
 }
 
 impl<'a> Header<'a> {
@@ -33,6 +58,7 @@ impl<'a> Header<'a> {
             right: rect.right() - MARGIN + 7.0,
             ui,
             rect,
+            tabs: 0,
         }
     }
 
@@ -93,6 +119,87 @@ impl<'a> Header<'a> {
         }
         paint_chip(self.ui, rect, &response, text, active);
         response
+    }
+
+    /// A search field from the right, with a button that empties it.
+    pub(in crate::app) fn search(
+        &mut self,
+        id: egui::Id,
+        text: &mut String,
+        hint: &str,
+    ) -> SearchField {
+        let width = ((self.right - self.left) * 0.28).clamp(150.0, 240.0);
+        let center = pos2(self.right - 8.0 - width * 0.5, self.rect.center().y);
+        let field = Rect::from_center_size(center, vec2(width, 32.0));
+        self.right = field.left() - 8.0;
+        // The whole field takes the click, not only the line of text.
+        let ground = self.ui.interact(field, id.with("ground"), Sense::CLICK);
+        if ground.clicked() {
+            self.ui.memory_mut(|memory| memory.request_focus(id));
+        }
+        let round = CornerRadius::same(8);
+        let painter = self.ui.painter();
+        painter.rect_filled(field, round, theme::CONTROL_FILL);
+        if self.ui.memory(|memory| memory.has_focus(id)) {
+            let line = theme::selected_stroke();
+            painter.rect_stroke(field, round, line, egui::StrokeKind::Inside);
+        }
+        painter.text(
+            pos2(field.left() + 17.0, center.y),
+            Align2::CENTER_CENTER,
+            icons::SEARCH,
+            icons::icon_font(icons::IconStyle::Regular, 15.0),
+            theme::TEXT_MUTED,
+        );
+        let line = Rect::from_min_max(
+            pos2(field.left() + 32.0, field.top()),
+            pos2(field.right() - 28.0, field.bottom()),
+        );
+        let mut ui = self.ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(line)
+                .layout(egui::Layout::left_to_right(Align::Center)),
+        );
+        let hint = egui::RichText::new(hint)
+            .font(fonts::text(13.0))
+            .color(theme::TEXT_MUTED);
+        let response = ui.add(
+            egui::TextEdit::singleline(text)
+                .id(id)
+                .font(fonts::text(13.0))
+                .text_color(theme::TEXT_PRIMARY)
+                .hint_text(hint)
+                .char_limit(MAX_SEARCH_CHARS)
+                .margin(egui::Margin::ZERO)
+                .desired_width(line.width())
+                .frame(false),
+        );
+        let enter = self.ui.input(|input| input.key_pressed(egui::Key::Enter));
+        let mut submitted = response.lost_focus() && enter;
+        if !text.is_empty() {
+            let button = Rect::from_min_max(pos2(line.right(), field.top()), field.max);
+            let clear = self.ui.interact(button, id.with("clear"), Sense::CLICK);
+            let color = if clear.hovered() {
+                theme::TEXT_PRIMARY
+            } else {
+                theme::TEXT_MUTED
+            };
+            self.ui.painter().text(
+                button.center(),
+                Align2::CENTER_CENTER,
+                icons::DISMISS,
+                icons::icon_font(icons::IconStyle::Regular, 13.0),
+                color,
+            );
+            if clear.clicked() {
+                text.clear();
+                submitted = true;
+            }
+        }
+        SearchField {
+            response,
+            submitted,
+        }
     }
 
     /// Room between groups of icons.
@@ -184,14 +291,22 @@ impl<'a> Header<'a> {
     }
 
     /// The next tab after the title, underlined in `accent` while it is open.
-    pub(in crate::app) fn tab(&mut self, text: &str, active: bool, accent: Color32) -> Response {
-        let width = self.tab_width(text);
+    /// Cut short if there is too little room, and left out if there is none.
+    /// Returns whether it was clicked.
+    pub(in crate::app) fn tab(&mut self, text: &str, active: bool, accent: Color32) -> bool {
+        let room = self.right - self.left - 8.0;
+        let width = self.tab_width(text).min(room);
+        if width < 24.0 {
+            return false;
+        }
         let text_rect = Rect::from_min_max(
             pos2(self.left, self.rect.top()),
             pos2(self.left + width, self.rect.bottom()),
         );
         self.left = text_rect.right() + TAB_GAP;
-        let id = self.ui.id().with(("header_tab", text));
+        // Not by its text: a plugin may name two tabs alike.
+        let id = self.ui.id().with(("header_tab", self.tabs));
+        self.tabs += 1;
         let hit = text_rect.expand2(vec2(TAB_GAP * 0.5, 0.0));
         let response = self.ui.interact(hit, id, Sense::CLICK);
         let (font, color) = if active {
@@ -201,17 +316,23 @@ impl<'a> Header<'a> {
         } else {
             (fonts::text(TAB_SIZE), theme::TEXT_MUTED)
         };
-        let center = text_rect.center();
-        let painter = self.ui.painter();
-        painter.text(center, Align2::CENTER_CENTER, text, font, color);
+        let line = Line {
+            font,
+            color,
+            rows: 1,
+            align: Align::Center,
+        };
+        let middle = Rect::from_center_size(text_rect.center(), vec2(width, TAB_SIZE * 1.36));
+        paint_text(self.ui, middle, text, line);
         if active {
+            let painter = self.ui.painter();
             let line = Rect::from_min_max(
                 pos2(text_rect.left(), text_rect.bottom() - 3.0),
                 text_rect.max,
             );
             painter.rect_filled(line, CornerRadius::same(1), accent);
         }
-        response
+        response.clicked()
     }
 }
 

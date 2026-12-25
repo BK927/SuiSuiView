@@ -501,6 +501,7 @@ impl SuiSuiViewApp {
                 .and_then(|key| self.best_page_key(key))
             {
                 let key = TextureCacheKey {
+                    picture: None,
                     page,
                     effects,
                     sampling: self.texture_sampling_for_page_key(page),
@@ -552,6 +553,7 @@ impl SuiSuiViewApp {
         let size = self.session.decoded_pages.peek(&page)?.image_size();
         let max_texture_side = self.egui_ctx.input(|input| input.max_texture_side);
         (!self.page_uses_wgsl_paint(size, max_texture_side)).then(|| TextureCacheKey {
+            picture: None,
             page,
             effects,
             sampling: self.texture_sampling_for_page_key(page),

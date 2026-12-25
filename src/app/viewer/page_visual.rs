@@ -36,6 +36,7 @@ impl SuiSuiViewApp {
         };
         let sampling = self.texture_sampling_for_page_key(best_key);
         let texture_key = TextureCacheKey {
+            picture: None,
             page: best_key,
             effects: self.display_effects(),
             sampling,
@@ -143,8 +144,8 @@ impl SuiSuiViewApp {
             // the size on screen is not redrawn by another upscaler.
             let picture = self.tool_picture(best_key, &page, max_side);
             let (source_key, image_size, pixels, wgpu_upscale_method) = match picture {
-                Some(picture) => (
-                    self.tool_paint_source_key(best_key),
+                Some((picture, serial)) => (
+                    self.tool_paint_source_key(best_key, serial),
                     picture.size,
                     picture.pixels,
                     crate::app::external_tool::PLAIN_ENLARGEMENT,
@@ -326,6 +327,7 @@ impl SuiSuiViewApp {
             return None;
         }
         let texture_key = TextureCacheKey {
+            picture: None,
             page: requested,
             effects: self.display_effects(),
             sampling: self.texture_sampling_for_page_key(requested),

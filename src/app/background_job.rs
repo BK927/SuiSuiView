@@ -99,6 +99,15 @@ impl<T: Send + 'static> BackgroundJob<T> {
         self.error = None;
     }
 
+    /// Cancels and gives the running work up to `limit` to end. Only for the end
+    /// of the app: the caller's thread stands still meanwhile.
+    pub(in crate::app) fn cancel_and_wait(&mut self, limit: std::time::Duration) {
+        self.cancel();
+        if let Some((_, result)) = self.running.take() {
+            let _ = result.recv_timeout(limit);
+        }
+    }
+
     pub(in crate::app) fn pending(&self) -> bool {
         self.queued.is_some()
             || self

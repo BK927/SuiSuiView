@@ -206,6 +206,46 @@ fn a_plugin_that_wraps_an_installed_tool_is_only_its_manifest() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// What a scan would refuse afterwards is known before anything is replaced.
+#[test]
+fn a_plugin_that_would_not_load_is_named_before_it_is_added() {
+    let root = temp_test_dir("install-problem");
+    let plugins = root.join("plugins");
+    let reader = |id: &str, folder: &std::path::Path, with_program: bool| {
+        let manifest = json!({
+            "id": id, "name": id, "version": "1", "protocol": "1", "command": "reader.exe",
+            "contributes": { "sources": [{ "id": "file", "extensions": ["synthbook"] }] }
+        });
+        let dir = folder.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+        if with_program {
+            fs::write(dir.join("reader.exe"), b"").unwrap();
+        }
+        read_candidate(&dir.join("plugin.json")).unwrap()
+    };
+    let downloads = root.join("downloads");
+    let unbuilt = reader("unbuilt", &downloads, false);
+    assert_eq!(
+        unbuilt.problem(&plugins),
+        Some(ProblemReason::MissingCommand)
+    );
+    let second = reader("second", &downloads, true);
+    assert_eq!(second.problem(&plugins), None);
+    second.install(&plugins).unwrap();
+    assert_eq!(second.problem(&plugins), None, "a new version of itself");
+    // By its name it would come first and push the other one out.
+    let first = reader("first", &downloads, true);
+    assert_eq!(
+        first.problem(&plugins),
+        Some(ProblemReason::Conflict {
+            claim: "extension synthbook".to_owned(),
+            owner: "second".to_owned(),
+        })
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_plugin_with_its_own_program_is_copied_as_a_folder() {
     let root = temp_test_dir("install-folder");

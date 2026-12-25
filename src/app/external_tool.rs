@@ -28,9 +28,10 @@ use crate::core::worker::{DecodeOptions, PagePixels, PreparedPage};
 use lru::LruCache;
 use runner::ToolRun;
 pub(in crate::app) use runner::{ToolError, ToolImage};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use suisuiview_foundation::limits::MAX_DECODED_IMAGE_BYTES;
@@ -53,6 +54,8 @@ const MAX_PICTURES: usize = 12;
 /// What enlarges a tool's picture further, and a page that waits for its picture
 /// while the GPU upscaler is off: nothing that redraws.
 pub(in crate::app) const PLAIN_ENLARGEMENT: WgpuUpscaleMethod = WgpuUpscaleMethod::WgslBilinear;
+/// How long the app waits for a run to end when it is closed.
+const EXIT_WAIT: Duration = Duration::from_secs(2);
 const WORK_DIR_NAME: &str = "external-tool";
 
 /// A page's own pixels: the display target is not part of it, because only
@@ -77,6 +80,22 @@ struct ToolPicture {
     source_size: [usize; 2],
     scale: u32,
     image: ToolImage,
+    /// Never the same for two pictures. The same page gets another picture when
+    /// the tool, its arguments or the scale change, and the textures made from
+    /// the earlier one must not stand in for it.
+    serial: u64,
+}
+
+impl ToolPicture {
+    fn new(source_size: [usize; 2], scale: u32, image: ToolImage) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            source_size,
+            scale,
+            image,
+            serial: NEXT.fetch_add(1, Ordering::Relaxed),
+        }
+    }
 }
 
 /// A page the tool can improve and the scale to ask for.
@@ -126,6 +145,16 @@ pub(in crate::app) struct ToolPages {
     /// The smallest scale the tool returned nothing usable for. The page is
     /// asked for a smaller one, if there is any, and never for this one again.
     refused: HashMap<ToolPageKey, u32>,
+    /// Pages of a run that failed. One of them, or too many at once for this
+    /// computer, may be the reason, so each gets a run of its own.
+    alone: HashSet<ToolPageKey>,
+}
+
+impl ToolPages {
+    fn forget_failures(&mut self) {
+        self.refused.clear();
+        self.alone.clear();
+    }
 }
 
 impl Default for ToolPages {
@@ -134,6 +163,7 @@ impl Default for ToolPages {
             made_by: None,
             pictures: LruCache::new(NonZeroUsize::new(MAX_PICTURES).unwrap()),
             refused: HashMap::new(),
+            alone: HashSet::new(),
         }
     }
 }
@@ -259,13 +289,24 @@ impl SuiSuiViewApp {
         fit_mode_allows_display_upscale(self.fit_mode) && !self.debug_compare.enabled
     }
 
-    /// The picture to paint instead of the decoded page.
+    /// The tool starts afresh, for example after it was added or tested again.
+    pub(in crate::app) fn restart_external_tool(&mut self) {
+        self.external_tool = ExternalTool::default();
+        self.session.tool_pages.forget_failures();
+    }
+
+    /// Ends a run before the app does: its folder holds the user's pages.
+    pub(in crate::app) fn stop_tool_before_exit(&mut self) {
+        self.external_tool.job.cancel_and_wait(EXIT_WAIT);
+    }
+
+    /// The picture to paint instead of the decoded page, and its serial.
     pub(in crate::app) fn tool_picture(
         &mut self,
         key: PageCacheKey,
         page: &PreparedPage,
         max_side: usize,
-    ) -> Option<ToolImage> {
+    ) -> Option<(ToolImage, u64)> {
         if self.session.tool_pages.pictures.is_empty()
             || self.adjustments.uncorrected
             || !self.view_allows_tool()
@@ -275,7 +316,8 @@ impl SuiSuiViewApp {
         }
         let picture = self.session.tool_pages.pictures.get(&key.into())?;
         let fits = max_side == 0 || picture.image.size.iter().all(|side| *side <= max_side);
-        (fits && picture.source_size == page.image_size()).then(|| picture.image.clone())
+        (fits && picture.source_size == page.image_size())
+            .then(|| (picture.image.clone(), picture.serial))
     }
 
     /// Once per frame, after the viewer was painted: which pages are shown
@@ -291,8 +333,7 @@ impl SuiSuiViewApp {
             if self.external_tool.tool.is_some() {
                 // Pictures stay with the book, so turning the tool off and on
                 // compares at once.
-                self.external_tool = ExternalTool::default();
-                self.session.tool_pages.refused.clear();
+                self.restart_external_tool();
             }
             return;
         };
@@ -329,14 +370,18 @@ impl SuiSuiViewApp {
             return;
         }
         // A run has one scale: that of the first page that needs a picture.
+        let alone = &self.session.tool_pages.alone;
         let missing = |pages: &[ToolPage]| -> Vec<ToolPage> {
             let mut pages: Vec<_> = pages
                 .iter()
                 .filter(|page| self.tool_picture_is_missing(page))
                 .cloned()
                 .collect();
-            if let Some(scale) = pages.first().map(|page| page.scale) {
-                pages.retain(|page| page.scale == scale);
+            if let Some(first) = pages.first().cloned() {
+                if alone.contains(&first.key) {
+                    return vec![first];
+                }
+                pages.retain(|page| page.scale == first.scale && !alone.contains(&page.key));
                 pages.truncate(MAX_RUN_PAGES);
             }
             pages
@@ -537,21 +582,23 @@ impl SuiSuiViewApp {
         }
         self.promote_wanted_pictures();
         let pages = &mut self.session.tool_pages;
+        let single = run.pages.len() == 1;
         match run.result {
             Ok(images) => {
                 self.external_tool.failures = 0;
                 for ((key, source_size), image) in run.pages.into_iter().zip(images) {
                     match image {
                         Ok(image) => {
-                            let picture = ToolPicture {
-                                source_size,
-                                scale: run.scale,
-                                image,
-                            };
+                            let picture = ToolPicture::new(source_size, run.scale, image);
                             pages.pictures.put(key, picture);
                         }
-                        Err(_) => {
+                        Err(_) if single => {
                             pages.refused.insert(key, run.scale);
+                        }
+                        // A program that gave up on one page made none of
+                        // those after it.
+                        Err(_) => {
+                            pages.alone.insert(key);
                         }
                     }
                 }
@@ -559,6 +606,9 @@ impl SuiSuiViewApp {
             }
             Err(ToolError::Cancelled) => {}
             Err(error @ (ToolError::Start(_) | ToolError::Files(_))) => self.rest_tool(error),
+            Err(ToolError::TimedOut | ToolError::NoPicture(_)) if !single => {
+                pages.alone.extend(run.pages.into_iter().map(|(key, _)| key));
+            }
             Err(error @ (ToolError::TimedOut | ToolError::NoPicture(_))) => {
                 // One page the tool cannot read must not cost the whole book,
                 // but a tool that fails on every page must stop trying.
@@ -685,7 +735,11 @@ pub(in crate::app) type TestResults = Vec<(u32, Result<u64, ToolError>)>;
 
 /// Runs every scale on its own, as pages would be, on a generated picture.
 /// Blocks, so it belongs on a background thread.
-pub(in crate::app) fn test_tool(tool: &PageToolContribution, program: &Path) -> TestResults {
+pub(in crate::app) fn test_tool(
+    tool: &PageToolContribution,
+    program: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> TestResults {
     let page = test_page();
     let mut results = Vec::new();
     for scale in &tool.scales {
@@ -698,7 +752,7 @@ pub(in crate::app) fn test_tool(tool: &PageToolContribution, program: &Path) -> 
                 work_root: &root,
                 timeout: RUN_TIMEOUT,
             }
-            .run(std::slice::from_ref(&page), &|| false)
+            .run(std::slice::from_ref(&page), cancelled)
         });
         let result = match result.map(|mut pages| pages.pop()) {
             Ok(Some(Ok(_))) => Ok(started.elapsed().as_millis() as u64),
@@ -706,8 +760,11 @@ pub(in crate::app) fn test_tool(tool: &PageToolContribution, program: &Path) -> 
             Ok(None) => Err(ToolError::NoPicture(String::new())),
             Err(error) => Err(error),
         };
-        // The other scales would only repeat it.
-        let hopeless = matches!(result, Err(ToolError::Start(_) | ToolError::Files(_)));
+        // The other scales would only repeat it, or nobody waits for them.
+        let hopeless = matches!(
+            result,
+            Err(ToolError::Start(_) | ToolError::Files(_) | ToolError::Cancelled)
+        );
         results.push((*scale, result));
         if hopeless {
             break;

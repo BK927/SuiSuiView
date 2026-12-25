@@ -33,8 +33,10 @@ impl SuiSuiViewApp {
 
     /// Whether the bar is always there, above the picture. In fullscreen it
     /// never is: like an unpinned bar it comes when the pointer goes to the top.
+    /// A book list and the overview have their own line there, which it would
+    /// cover, so it stands above them.
     pub(in crate::app) fn top_bar_takes_space(&self) -> bool {
-        self.settings.top_bar_pinned && !self.fullscreen
+        (self.settings.top_bar_pinned && !self.fullscreen) || self.viewer_is_replaced()
     }
 
     fn show_pinned_top_bar(&mut self, ctx: &egui::Context) {
@@ -255,6 +257,7 @@ impl SuiSuiViewApp {
             )
             .on_hover_text(i18n.text("topbar.previous_page"));
         if previous.clicked() {
+            self.leave_catalog();
             self.previous_page();
         }
 
@@ -282,6 +285,7 @@ impl SuiSuiViewApp {
             } else {
                 super::super::NavigationDirection::Backward
             };
+            self.leave_catalog();
             self.jump_to_page(target, direction);
         }
 
@@ -292,6 +296,7 @@ impl SuiSuiViewApp {
             )
             .on_hover_text(i18n.text("topbar.next_page"));
         if next.clicked() {
+            self.leave_catalog();
             self.next_page();
         }
 

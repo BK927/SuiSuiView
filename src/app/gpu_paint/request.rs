@@ -18,12 +18,18 @@ impl SuiSuiViewApp {
         hasher.finish()
     }
 
-    /// The source key of a picture an external tool made for `page`. The GPU
-    /// caches know a source only by this key, so the tool's pixels and the
-    /// page's own must never share one.
-    pub(in crate::app) fn tool_paint_source_key(&self, page: PageCacheKey) -> GpuPaintSourceKey {
+    /// The source key of the picture `serial` an external tool made for `page`.
+    /// The GPU caches know a source only by this key, so the tool's pixels, the
+    /// page's own and an earlier picture must never share one.
+    pub(in crate::app) fn tool_paint_source_key(
+        &self,
+        page: PageCacheKey,
+        serial: u64,
+    ) -> GpuPaintSourceKey {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (self.gpu_paint_book_key(), "tool picture", serial).hash(&mut hasher);
         GpuPaintSourceKey {
-            book: self.gpu_paint_book_key() ^ 0x746f_6f6c_7069_6373,
+            book: hasher.finish(),
             page,
         }
     }

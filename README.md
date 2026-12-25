@@ -494,7 +494,8 @@ in that menu. One window shows what it is and which program it starts;
   by name in the toolbar's plugin menu and in the right-click menu, and fill the
   window with covers, or with rows if you prefer. Books you started show how far
   you read. Click one to open it, or use the arrow keys and Enter; Escape goes
-  back to the book you were reading.
+  back to the book you were reading. If the plugin offers a search, `/` or
+  `Ctrl+F` goes to it, and Enter searches.
 - While a book from a list is open, a button beside Open returns to the list,
   which is still where you left it.
 - More is loaded as you scroll. After three pages in a row with nothing to show,
@@ -505,9 +506,10 @@ in that menu. One window shows what it is and which program it starts;
   hidden (and are not even downloaded) until you tick Show thumbnails, for the
   current session.
 - `suisuiview-cli --plugin-check <plugin-dir> [--open <source-id> <locator>]
-  [--pages <count>] [--catalog <catalog-id>]` validates a plugin folder, runs
-  its handshake, and optionally opens one book or lists the first page of a
-  catalog. It reports page and thumbnail sizes and formats only.
+  [--pages <count>] [--catalog <catalog-id>] [--search <text>]` validates a
+  plugin folder, runs its handshake, and optionally opens one book or lists the
+  first page of a catalog, or of a search in it. It reports page and thumbnail
+  sizes and formats only.
 
 ## Comparison And Output Quality
 

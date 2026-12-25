@@ -3,6 +3,7 @@
 //! it reads archives through an independent reader when the open source
 //! serializes its reads.
 
+use super::cover::decode_cover;
 use super::ThumbKey;
 use crate::app::sibling_books::sibling_book_list;
 use crate::core::source::{open_source_from_path_for_preview, SharedSource};
@@ -249,7 +250,8 @@ fn load_thumbnail(
             if page >= book.page_count() {
                 return None;
             }
-            book.read_page(page).ok()?
+            let bytes = book.read_page(page).ok()?;
+            return decode_cover(&bytes, THUMB_LONG_EDGE, decode).ok();
         }
     };
     let page = prepare_image_with_options(&bytes, PREVIEW_TARGET_LONG_EDGE, decode).ok()?;

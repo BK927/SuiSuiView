@@ -1,4 +1,5 @@
 use super::temp_test_dir;
+use crate::plugin::host::PluginStatus;
 use crate::plugin::registry::PluginRegistry;
 use crate::plugin::runtime::{self, image_media_types, PluginRuntime};
 use crate::plugin::settings;
@@ -139,8 +140,16 @@ fn a_successor_keeps_hosts_that_stay_valid_and_retires_the_rest() {
     assert!(third.existing_host("synth").is_none());
     assert_eq!(retired.len(), 1);
 
-    let _host = third.host("synth").unwrap();
-    let (_, retired) = third.successor(None, enabled(&["synth"]), Language::KoKr);
+    // One that was shut down to replace its folder would refuse for good.
+    third.host("synth").unwrap().shutdown();
+    let (fourth, retired) = third.successor(None, enabled(&["synth"]), Language::EnUs);
+    assert_eq!(retired.len(), 1);
+    assert_ne!(
+        fourth.host("synth").unwrap().status(),
+        PluginStatus::Stopped
+    );
+
+    let (_, retired) = fourth.successor(None, enabled(&["synth"]), Language::KoKr);
     assert_eq!(retired.len(), 1);
     let _ = fs::remove_dir_all(&root);
 }

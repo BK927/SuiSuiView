@@ -112,11 +112,13 @@ impl AddPlugin {
         };
         let tools = self.candidate.manifest.contributes.page_tools.clone();
         self.step = Step::Testing;
-        self.job.request(ctx, move || {
+        // Closing the window ends the program.
+        self.job.request_cancellable(ctx, move |cancellation| {
+            let cancelled = || cancellation.cancelled();
             Done::Tested(
                 tools
                     .iter()
-                    .flat_map(|tool| test_tool(tool, &program))
+                    .flat_map(|tool| test_tool(tool, &program, &cancelled))
                     .collect(),
             )
         });
@@ -132,7 +134,7 @@ impl AddPlugin {
             .request(ctx, move || Done::SetUp(run_setup(&program, &arguments)));
     }
 
-    fn start_install(&mut self, ctx: &egui::Context, tested: TestResults) {
+    fn start_install(&mut self, ctx: &egui::Context, tested: TestResults, i18n: I18n) {
         let Some(plugins_dir) = self.plugins_dir.clone() else {
             self.step = Step::Failed("no profile folder".to_owned());
             return;
@@ -140,6 +142,10 @@ impl AddPlugin {
         let candidate = self.candidate.clone();
         self.step = Step::Installing(tested);
         self.job.request(ctx, move || {
+            // Better now than a plugin that is on and does nothing.
+            if let Some(problem) = candidate.problem(&plugins_dir) {
+                return Done::Installed(Err(problem_text(&problem, i18n)));
+            }
             // A running program keeps Windows from replacing its folder.
             let running = runtime::current()
                 .and_then(|runtime| runtime.existing_host(&candidate.manifest.id));
@@ -147,8 +153,10 @@ impl AddPlugin {
                 host.shutdown();
             }
             let installed = candidate.install(&plugins_dir);
-            // Tests read their own folder; the runtime is the whole process's.
-            if installed.is_ok() && !cfg!(test) {
+            // Also after an error: the earlier version is still there, and its
+            // program was stopped. Tests read their own folder; the runtime is
+            // the whole process's.
+            if !cfg!(test) {
                 runtime::rescan();
             }
             Done::Installed(installed.map_err(|error| error.to_string()))
@@ -169,11 +177,12 @@ fn run_setup(program: &Path, arguments: &[String]) -> Result<(), String> {
         const CREATE_NEW_CONSOLE: u32 = 0x10;
         command.creation_flags(CREATE_NEW_CONSOLE);
     }
-    match command.status() {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(status.to_string()),
-        Err(error) => Err(error.to_string()),
-    }
+    // Whether it helped shows the test, not the exit code: a console that the
+    // user closes when everything is done also ends with an error.
+    command
+        .status()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 impl SuiSuiViewApp {
@@ -270,7 +279,8 @@ impl SuiSuiViewApp {
                 add.step = Step::Ready;
             }
             Done::Tested(results) if results.iter().any(|(_, result)| result.is_ok()) => {
-                add.start_install(ctx, results);
+                let i18n = self.i18n();
+                add.start_install(ctx, results, i18n);
             }
             Done::Tested(results) => add.step = Step::TestFailed(results),
             Done::SetUp(Ok(())) => add.start_test(ctx),
@@ -305,8 +315,8 @@ impl SuiSuiViewApp {
             settings.upscale_tool = tool_key(&manifest.id, &tool.id);
         }
         self.apply_settings(ctx, settings);
-        // A tool that rested after errors starts afresh.
-        self.external_tool = Default::default();
+        // A tool that rested after errors, or gave up on pages, starts afresh.
+        self.restart_external_tool();
 
         let i18n = self.i18n();
         let name = manifest.name.resolve(plugin_locale(i18n)).to_owned();
@@ -341,7 +351,7 @@ fn press_in_window(ctx: &egui::Context, add: &mut AddPlugin, press: Press, i18n:
     match press {
         Press::Cancel => {}
         Press::Confirm if add.tests_first() => add.start_test(ctx),
-        Press::Confirm => add.start_install(ctx, Vec::new()),
+        Press::Confirm => add.start_install(ctx, Vec::new(), i18n),
         Press::Setup => add.start_setup(ctx),
         Press::Homepage => {
             if let Some(homepage) = &add.candidate.manifest.homepage {

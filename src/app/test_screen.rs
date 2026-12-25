@@ -79,6 +79,30 @@ impl Screen {
         found.map(|(_, position)| *position)
     }
 
+    pub(in crate::app) fn press(&mut self, key: egui::Key) {
+        // The keyboard sends what a key writes along with it.
+        let text = match key {
+            egui::Key::Slash => Some("/"),
+            _ => None,
+        };
+        let key = |pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let text = text.map(|text| egui::Event::Text(text.to_owned()));
+        self.frame([key(true)].into_iter().chain(text).collect());
+        self.frame(vec![key(false)]);
+        self.settle();
+    }
+
+    pub(in crate::app) fn write(&mut self, text: &str) {
+        self.frame(vec![egui::Event::Text(text.to_owned())]);
+        self.settle();
+    }
+
     pub(in crate::app) fn click(&mut self, text: &str) {
         let Some(pos) = self.position(text) else {
             let shown: Vec<&str> = self.texts.iter().map(|(shown, _)| shown.as_str()).collect();

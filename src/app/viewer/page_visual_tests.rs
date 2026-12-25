@@ -202,6 +202,7 @@ fn oversized_page_with_wgsl_effects_adjusts_on_the_cpu_worker() {
     let target = app.session.target_long_edge;
     let key = app.page_key_at(0, target).expect("page key");
     let texture_key = |app: &SuiSuiViewApp| TextureCacheKey {
+        picture: None,
         page: key,
         effects: app.display_effects(),
         sampling: app.texture_sampling_for_page_key(key),
@@ -332,6 +333,7 @@ fn corrected_texture(app: &SuiSuiViewApp, index: usize) -> bool {
         .page_key_at(index, app.session.target_long_edge)
         .unwrap();
     let key = TextureCacheKey {
+        picture: None,
         page,
         effects: app.display_effects(),
         sampling: app.texture_sampling_for_page_key(page),

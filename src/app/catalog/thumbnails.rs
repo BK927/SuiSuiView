@@ -5,9 +5,10 @@
 //! Thumbnails of a content-warning plugin are not even requested until the
 //! user shows them.
 
+use crate::app::overview::cover::decode_cover;
 use crate::core::plugin::catalog::read_thumbnail;
 use crate::core::plugin::runtime;
-use crate::core::worker::{prepare_image_with_options, DecodeOptions};
+use crate::core::worker::DecodeOptions;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use lru::LruCache;
@@ -17,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// Decode size; about twice the drawn cover, for high-DPI displays.
-const THUMBNAIL_LONG_EDGE: u32 = 420;
+const THUMBNAIL_LONG_EDGE: usize = 420;
 /// About 60 MB of covers.
 const TEXTURE_CACHE_LIMIT: usize = 120;
 /// What stays while the list is closed: about one screen.
@@ -80,6 +81,16 @@ impl Default for ThumbnailCache {
 }
 
 impl ThumbnailCache {
+    /// Lets the cache hold everything that is on the screen: smaller, it would
+    /// drop and fetch the same covers forever on a large monitor.
+    pub(super) fn make_room(&mut self, on_screen: usize) {
+        let limit = TEXTURE_CACHE_LIMIT.max(on_screen + on_screen / 4);
+        if self.entries.cap().get() != limit {
+            self.entries
+                .resize(NonZeroUsize::new(limit).expect("nonzero"));
+        }
+    }
+
     /// The thumbnail for `key`, requesting it when it is neither cached nor
     /// in flight.
     pub(super) fn get(
@@ -222,6 +233,21 @@ fn load(key: &ThumbnailKey, decode: DecodeOptions) -> Result<ColorImage, String>
         .and_then(|runtime| runtime.host(&key.plugin_id))
         .ok_or("plugin is not enabled")?;
     let attachment = read_thumbnail(&host, &key.thumbnail).map_err(|error| error.to_string())?;
-    let page = prepare_image_with_options(&attachment.bytes, THUMBNAIL_LONG_EDGE, decode)?;
-    Ok(page.color_image())
+    decode_cover(&attachment.bytes, THUMBNAIL_LONG_EDGE, decode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_monitor_gets_room_for_everything_it_shows() {
+        let mut cache = ThumbnailCache::default();
+        cache.make_room(40);
+        assert_eq!(cache.entries.cap().get(), TEXTURE_CACHE_LIMIT);
+        cache.make_room(200);
+        assert_eq!(cache.entries.cap().get(), 250);
+        cache.make_room(40);
+        assert_eq!(cache.entries.cap().get(), TEXTURE_CACHE_LIMIT);
+    }
 }

@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use suisuiview_foundation::limits::{MAX_DECODED_IMAGE_BYTES, MAX_DECODE_DIMENSION};
 
+const MISSING: &str = "no picture came back";
 const RUN_PREFIX: &str = "run-";
 /// No run lasts this long, so an older folder belongs to a process that died.
 const STALE_AFTER: Duration = Duration::from_secs(10 * 60);
@@ -89,9 +90,13 @@ impl ToolRun<'_> {
             .map(|(index, page)| read_page(&output, &page_stem(index), page, self.scale))
             .collect();
         if results.iter().all(Result::is_err) {
-            let reason = last_line
-                .or_else(|| results.into_iter().find_map(Result::err))
-                .unwrap_or_default();
+            // What is wrong with a picture says more than the program's last
+            // words, which are often only its progress.
+            let wrong = results
+                .into_iter()
+                .filter_map(Result::err)
+                .find(|error| error != MISSING);
+            let reason = wrong.or(last_line).unwrap_or_else(|| MISSING.to_owned());
             return Err(ToolError::NoPicture(reason));
         }
         Ok(results)
@@ -251,7 +256,7 @@ fn read_page(folder: &Path, stem: &str, page: &ToolImage, scale: u32) -> Result<
         .flatten()
         .map(|entry| entry.path())
         .find(|path| path.is_file() && path.file_stem().is_some_and(|name| name == stem))
-        .ok_or_else(|| "no picture came back".to_owned())?;
+        .ok_or_else(|| MISSING.to_owned())?;
     let mut reader = image::ImageReader::open(path)
         .and_then(image::ImageReader::with_guessed_format)
         .map_err(|error| error.to_string())?;

@@ -1,3 +1,4 @@
+use super::catalog::search_field_id;
 use super::commands::{collect_keyboard_actions, AppCommand, KeyboardAction, NavigationRelease};
 use super::edge_prompt::TurnInput;
 use super::{platform, SuiSuiViewApp, ViewMode};
@@ -37,7 +38,8 @@ impl SuiSuiViewApp {
         if matches!(layer, KeyboardLayer::Overview | KeyboardLayer::Catalog) {
             // Enter activates the grid's selection, so no focused button
             // (Tab moves focus into the top bar) may take it as a click too.
-            if let Some(focused) = ctx.memory(|memory| memory.focused()) {
+            let focused = ctx.memory(|memory| memory.focused());
+            if let Some(focused) = focused.filter(|id| *id != search_field_id()) {
                 ctx.memory_mut(|memory| memory.surrender_focus(focused));
             }
         }
@@ -57,6 +59,14 @@ impl SuiSuiViewApp {
             enter_pressed,
             ctx.wants_keyboard_input(),
         );
+        // Under a window or popover over a list or the overview is no book that
+        // could be seen, so its shortcuts, Delete among them, must not reach it.
+        let route = match route {
+            KeyboardRoute::PassToViewer if self.viewer_is_replaced() => {
+                KeyboardRoute::PassToBookmarkPopover
+            }
+            route => route,
+        };
         match route {
             KeyboardRoute::Block | KeyboardRoute::DelegateToOverlay => (),
             KeyboardRoute::DismissOverlay => match layer {
@@ -354,8 +364,8 @@ pub(super) fn keyboard_layer_for(
 /// the app for someone who only wanted out of a menu.
 fn escape_closes_a_widget(layer: KeyboardLayer, menu_open: bool, was_typing: bool) -> bool {
     match layer {
-        KeyboardLayer::Viewer => menu_open || was_typing,
-        KeyboardLayer::AuxiliaryWindow | KeyboardLayer::Catalog => menu_open,
+        KeyboardLayer::Viewer | KeyboardLayer::Catalog => menu_open || was_typing,
+        KeyboardLayer::AuxiliaryWindow => menu_open,
         _ => false,
     }
 }

@@ -8,15 +8,15 @@
 
 use super::thumbnails::{Thumbnail, ThumbnailCache, ThumbnailKey};
 use super::{
-    entry_label, muted, plugin_locale, select_catalog, CatalogPanel, CatalogView, Progress,
-    MAX_EMPTY_AUTO_PAGES,
+    badges, entry_label, muted, plugin_locale, search_field_id, select_catalog, CatalogPanel,
+    CatalogView, Progress, MAX_EMPTY_AUTO_PAGES,
 };
 use crate::app::overview::card::{self, CardLook, Fit, Line, PICTURE_RATIO};
 use crate::app::overview::grid::{GridLayout, GridStep};
 use crate::app::overview::header::{self, Header, CHIP_HEIGHT, HEADER_HEIGHT, MARGIN};
 use crate::app::ui::{fonts, icons, theme};
 use crate::core::i18n::I18n;
-use crate::core::plugin::catalog::{CatalogItem, FilterGroup};
+use crate::core::plugin::catalog::{CatalogItem, FilterGroup, FilterStyle};
 use crate::core::plugin::runtime::CatalogEntry;
 use crate::core::worker::DecodeOptions;
 use egui::{
@@ -36,6 +36,8 @@ const ROW_WIDTH: f32 = 460.0;
 const ROW_HEIGHT: f32 = 92.0;
 const ROW_GAP: f32 = 14.0;
 const FOOTER_HEIGHT: f32 = 48.0;
+/// A line of text with a button.
+const STATUS_HEIGHT: f32 = 29.0;
 /// Room above the first row for the marks around a card.
 const TOP_ROOM: f32 = 10.0;
 /// Rows laid out beyond the viewport, so short scrolls find them ready.
@@ -53,6 +55,8 @@ pub(super) struct Look {
 pub(super) struct Keys {
     pub(super) step: Option<GridStep>,
     pub(super) activate: bool,
+    /// Go to the search field.
+    pub(super) search: bool,
 }
 
 impl Keys {
@@ -61,7 +65,11 @@ impl Keys {
             let mut keys = Self::default();
             for event in &input.events {
                 let egui::Event::Key {
-                    key, pressed: true, ..
+                    key,
+                    pressed: true,
+                    modifiers,
+                    repeat,
+                    ..
                 } = event
                 else {
                     continue;
@@ -75,7 +83,10 @@ impl Keys {
                     egui::Key::PageDown => keys.step = Some(GridStep::PageDown),
                     egui::Key::Home => keys.step = Some(GridStep::First),
                     egui::Key::End => keys.step = Some(GridStep::Last),
-                    egui::Key::Enter => keys.activate = true,
+                    // Alt+Enter is a shortcut of its own.
+                    egui::Key::Enter if modifiers.is_none() && !repeat => keys.activate = true,
+                    egui::Key::Slash => keys.search = true,
+                    egui::Key::F if modifiers.command => keys.search = true,
                     _ => {}
                 }
             }
@@ -106,7 +117,7 @@ impl CatalogPanel {
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, theme::VIEWER_BG);
         let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER_HEIGHT));
-        let outcome = show_header(Header::new(ui, header), ctx, self, look);
+        let (outcome, tab_group) = show_header(Header::new(ui, header), ctx, self, look, keys);
         let body = Rect::from_min_max(
             pos2(full.left() + MARGIN, header.bottom() + 13.0),
             // The scroll bar stands in the margin.
@@ -121,7 +132,7 @@ impl CatalogPanel {
         let Some(view) = self.view.as_mut() else {
             return outcome;
         };
-        show_filters(&mut ui, ctx, view, &mut self.thumbnails);
+        show_filters(&mut ui, ctx, view, &mut self.thumbnails, tab_group);
         show_status(&mut ui, ctx, view, &mut self.thumbnails, look.i18n);
         let mut painter = ItemPainter {
             ctx,
@@ -138,14 +149,15 @@ impl CatalogPanel {
     }
 }
 
-/// The plugin with its lists as tabs, and on the right what changes how they are
-/// shown.
+/// The plugin with its tabs, and on the right the search and what changes how
+/// the list is shown. Also returns the filter group that became the tabs.
 fn show_header(
     mut header: Header<'_>,
     ctx: &egui::Context,
     panel: &mut CatalogPanel,
     look: Look,
-) -> Option<Outcome> {
+    keys: Keys,
+) -> (Option<Outcome>, Option<usize>) {
     let i18n = look.i18n;
     let mut outcome = None;
     let close = header.icon(icons::DISMISS, &i18n.text("common.close"), false, true);
@@ -162,7 +174,9 @@ fn show_header(
             outcome = Some(Outcome::ShowAsList(as_list));
         }
     }
-    let view = panel.view.as_mut()?;
+    let Some(view) = panel.view.as_mut() else {
+        return (outcome, None);
+    };
     let refresh = i18n.text("catalog.refresh");
     let refresh = header.icon(icons::ARROW_CLOCKWISE, &refresh, false, !view.loading());
     if refresh.clicked() {
@@ -183,21 +197,84 @@ fn show_header(
             }
         }
     }
+    let search = view.description.as_ref().and_then(|it| it.search.clone());
+    if let Some(search) = search {
+        let hint = search
+            .placeholder
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| i18n.text("common.search"));
+        let field = header.search(search_field_id(), &mut view.typed, &hint);
+        if field.submitted {
+            panel.thumbnails.invalidate_pending();
+            view.start_search(ctx);
+        }
+        // After the field was drawn, so it does not take the "/" as text.
+        if keys.search {
+            field.enter();
+        }
+    }
     let current = view.entry.clone();
-    if let Some(entry) = show_lists(&mut header, &panel.entries, &current, i18n) {
+    let (picked, lists_are_tabs) = show_lists(&mut header, &panel.entries, &current, i18n);
+    let mut tab_group = None;
+    if !lists_are_tabs {
+        tab_group = show_filter_tabs(&mut header, ctx, view, &mut panel.thumbnails);
+    }
+    if let Some(entry) = picked {
         select_catalog(panel, ctx, entry);
     }
-    outcome
+    (outcome, tab_group)
+}
+
+/// The filter group the plugin wants as tabs, if there is room. Returns which.
+fn show_filter_tabs(
+    header: &mut Header<'_>,
+    ctx: &egui::Context,
+    view: &mut CatalogView,
+    thumbnails: &mut ThumbnailCache,
+) -> Option<usize> {
+    let groups = &view.description.as_ref()?.filters;
+    let index = groups
+        .iter()
+        .position(|group| group.style == FilterStyle::Tabs)?;
+    let group = &groups[index];
+    if !header.fits(group.options.iter().map(|option| option.label.as_str())) {
+        return None;
+    }
+    let current = view.query.filters.get(&group.id);
+    let mut picked = None;
+    for option in &group.options {
+        let active = current == Some(&option.id);
+        if header.tab(&option.label, active, theme::SELECT_STROKE) && !active {
+            picked = Some((group.id.clone(), option.id.clone()));
+        }
+    }
+    if let Some((group, option)) = picked {
+        choose(ctx, view, thumbnails, group, option);
+    }
+    Some(index)
+}
+
+fn choose(
+    ctx: &egui::Context,
+    view: &mut CatalogView,
+    thumbnails: &mut ThumbnailCache,
+    group: String,
+    option: String,
+) {
+    view.query.filters.insert(group, option);
+    thumbnails.invalidate_pending();
+    view.start_list(ctx, false);
 }
 
 /// The lists of the plugin as tabs, and all lists behind its name when tabs
-/// cannot show them. Returns the list that was picked instead of `current`.
+/// cannot show them. Returns the list that was picked instead of `current`, and
+/// whether there are tabs.
 fn show_lists(
     header: &mut Header<'_>,
     entries: &[CatalogEntry],
     current: &CatalogEntry,
     i18n: I18n,
-) -> Option<CatalogEntry> {
+) -> (Option<CatalogEntry>, bool) {
     let locale = plugin_locale(i18n);
     let siblings: Vec<(&CatalogEntry, &str)> = entries
         .iter()
@@ -224,25 +301,36 @@ fn show_lists(
         let all = header.fits(titles());
         for (entry, title) in siblings {
             let active = entry == current;
-            if (all || active) && header.tab(title, active, theme::SELECT_STROKE).clicked() {
+            if (all || active) && header.tab(title, active, theme::SELECT_STROKE) {
                 picked = Some(entry.clone());
             }
         }
     }
-    picked.filter(|entry| entry != current)
+    (picked.filter(|entry| entry != current), tabs)
 }
 
-/// All groups in one line, as long as they fit.
+/// All groups in one line, as long as they fit, except the one that is already
+/// shown as tabs.
 fn show_filters(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
     view: &mut CatalogView,
     thumbnails: &mut ThumbnailCache,
+    tab_group: Option<usize>,
 ) {
-    let groups = match view.description.as_ref() {
-        Some(description) if !description.filters.is_empty() => &description.filters,
-        _ => return,
+    let Some(description) = view.description.as_ref() else {
+        return;
     };
+    let groups: Vec<&FilterGroup> = description
+        .filters
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| Some(*index) != tab_group)
+        .map(|(_, group)| group)
+        .collect();
+    if groups.is_empty() {
+        return;
+    }
     let mut chosen: Option<(String, String)> = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(2.0, 6.0);
@@ -250,16 +338,19 @@ fn show_filters(
             if index > 0 {
                 ui.add_space(20.0);
             }
-            let current = view.filters.get(&group.id).cloned().unwrap_or_default();
+            let current = view
+                .query
+                .filters
+                .get(&group.id)
+                .cloned()
+                .unwrap_or_default();
             if let Some(option) = show_filter_group(ui, group, &current) {
                 chosen = Some((group.id.clone(), option));
             }
         }
     });
     if let Some((group, option)) = chosen {
-        view.filters.insert(group, option);
-        thumbnails.invalidate_pending();
-        view.start_list(ctx, false);
+        choose(ctx, view, thumbnails, group, option);
     }
 }
 
@@ -306,6 +397,7 @@ fn show_status(
 ) {
     if let Some(error) = view.error.clone() {
         ui.horizontal_wrapped(|ui| {
+            ui.set_min_height(STATUS_HEIGHT);
             ui.label(
                 RichText::new(i18n.with_vars("catalog.failed", &[("error", error)]))
                     .color(theme::TEXT_PRIMARY),
@@ -323,7 +415,22 @@ fn show_status(
             ui.label(muted(i18n.text("catalog.loading")));
         });
     } else if view.items.is_empty() && !view.list.pending() {
-        ui.label(muted(i18n.text("catalog.empty")));
+        if view.query.search.is_empty() {
+            ui.label(muted(i18n.text("catalog.empty")));
+            return;
+        }
+        ui.horizontal(|ui| {
+            // As tall as the button, or the text before it stands too high.
+            ui.set_min_height(STATUS_HEIGHT);
+            let query = view.query.search.clone();
+            ui.label(muted(
+                i18n.with_vars("catalog.nothing_found", &[("query", query)]),
+            ));
+            if ui.button(i18n.text("catalog.clear_search")).clicked() {
+                view.typed.clear();
+                view.start_search(ctx);
+            }
+        });
     }
 }
 
@@ -384,6 +491,7 @@ fn show_items(
             }
             let visible =
                 layout.visible_items(count, viewport.top(), viewport.bottom(), OVERSCAN_ROWS);
+            painter.thumbnails.make_room(visible.len());
             for index in visible {
                 let item = &view.items[index];
                 let rect = layout.cell_rect(index).translate(origin);
@@ -489,9 +597,20 @@ impl ItemPainter<'_> {
         let texture = picture.as_ref().ok();
         card::paint_picture(ui, place, texture, Fit::Cover, 8, state.card);
         paint_note(ui, place, &picture);
+        let mut badges = Rect::from_min_max(
+            pos2(place.left() + 8.0, place.bottom() - 8.0 - badges::HEIGHT),
+            place.max - vec2(8.0, 0.0),
+        );
         if let Some(progress) = state.progress {
             paint_progress(ui, place, 8.0, progress);
+            if progress.finished() {
+                badges.max.x -= 26.0;
+            } else {
+                badges.min.y -= 13.0;
+            }
         }
+        let ground = Color32::from_black_alpha(200);
+        badges::paint(ui, badges.min, badges.width(), &item.badges, ground);
         let mut below = Rect::from_min_max(place.left_bottom() + vec2(0.0, 10.0), rect.max);
         let title = line(fonts::bold(13.5), theme::TEXT_PRIMARY, 2);
         below.min.y += card::paint_text(ui, below, &item.title, title).y + 3.0;
@@ -540,7 +659,20 @@ impl ItemPainter<'_> {
             rect.max - vec2(16.0, 0.0),
         );
         let title = line(fonts::bold(14.0), theme::TEXT_PRIMARY, 1);
-        text.min.y += card::paint_text(ui, text, &item.title, title).y + 3.0;
+        // The badges follow the title, which makes room for them.
+        let mut title_room = text;
+        if !item.badges.is_empty() {
+            let wanted = badges::width(ui, &item.badges) + 10.0;
+            title_room.max.x -= wanted.min(text.width() * 0.5);
+        }
+        let taken = card::paint_text(ui, title_room, &item.title, title);
+        let after = pos2(
+            text.left() + taken.x + 10.0,
+            text.top() + (taken.y - badges::HEIGHT) * 0.5,
+        );
+        let room = text.right() - after.x;
+        badges::paint(ui, after, room, &item.badges, theme::CONTROL_FILL_HOVER);
+        text.min.y += taken.y + 3.0;
         let muted = || line(fonts::text(12.5), theme::TEXT_MUTED, 1);
         let mut details = item_details(item, state.progress.is_none(), i18n);
         if let Some(progress) = state.progress {

@@ -2,6 +2,7 @@
 //! item as a book. Every plugin call runs on a background job; this module
 //! starts and polls them, `browse` draws.
 
+mod badges;
 mod browse;
 #[cfg(test)]
 pub(in crate::app) mod tests;
@@ -15,7 +16,9 @@ use super::settings_plugins::plugin_locale;
 use super::ui::theme;
 use super::SuiSuiViewApp;
 use crate::core::i18n::I18n;
-use crate::core::plugin::catalog::{self, CatalogDescription, CatalogItem, CatalogPage};
+use crate::core::plugin::catalog::{
+    self, CatalogDescription, CatalogItem, CatalogPage, CatalogQuery,
+};
 use crate::core::plugin::locator::RemoteBookLocation;
 use crate::core::plugin::manifest::SourceKind;
 use crate::core::plugin::runtime::{self, CatalogEntry};
@@ -45,7 +48,10 @@ pub(in crate::app) struct CatalogPanel {
 struct CatalogView {
     entry: CatalogEntry,
     description: Option<CatalogDescription>,
-    filters: BTreeMap<String, String>,
+    /// What the items answer: the chosen filters and the search.
+    query: CatalogQuery,
+    /// What is written in the search field, searched for with Enter.
+    typed: String,
     items: Vec<CatalogItem>,
     next_cursor: Option<Value>,
     error: Option<String>,
@@ -53,6 +59,8 @@ struct CatalogView {
     list: BackgroundJob<Result<CatalogPage, String>>,
     /// Whether the running list job appends a page or replaces the items.
     appending: bool,
+    /// The last thing that failed was asking what can be chosen.
+    describe_failed: bool,
     /// Consecutive pages that added no item. Automatic loading stops after
     /// `MAX_EMPTY_AUTO_PAGES` so a filter that matches nothing cannot walk
     /// the whole board; the footer then offers a button.
@@ -69,13 +77,15 @@ impl CatalogView {
         Self {
             entry,
             description: None,
-            filters: BTreeMap::new(),
+            query: CatalogQuery::default(),
+            typed: String::new(),
             items: Vec::new(),
             next_cursor: None,
             error: None,
             describe: BackgroundJob::default(),
             list: BackgroundJob::default(),
             appending: false,
+            describe_failed: false,
             empty_pages: 0,
             selection: 0,
             selection_shown: false,
@@ -89,6 +99,7 @@ impl CatalogView {
 
     fn start_describe(&mut self, ctx: &egui::Context) {
         self.error = None;
+        self.describe_failed = false;
         let plugin_id = self.entry.plugin_id.clone();
         let catalog_id = self.entry.catalog_id.clone();
         self.describe.request(ctx, move || {
@@ -114,23 +125,40 @@ impl CatalogView {
         }
         let plugin_id = self.entry.plugin_id.clone();
         let catalog_id = self.entry.catalog_id.clone();
-        let filters = self.filters.clone();
+        let query = self.query.clone();
         self.list.request(ctx, move || {
             let host = enabled_host(&plugin_id)?;
-            catalog::list(&host, &catalog_id, &filters, cursor.as_ref())
+            catalog::list(&host, &catalog_id, &query, cursor.as_ref())
                 .map_err(|error| error.to_string())
         });
+    }
+
+    /// Lists what the search field asks for, if that is something else.
+    fn start_search(&mut self, ctx: &egui::Context) {
+        let wanted = self.typed.trim();
+        if wanted == self.query.search && self.error.is_none() {
+            return;
+        }
+        self.query.search = wanted.to_owned();
+        self.start_list(ctx, false);
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
         if let Some(result) = self.describe.poll() {
             match result.and_then(|result| result) {
                 Ok(description) => {
-                    self.filters = kept_filters(&description, &self.filters);
+                    self.query.filters = kept_filters(&description, &self.query.filters);
+                    if description.search.is_none() {
+                        self.query.search.clear();
+                        self.typed.clear();
+                    }
                     self.description = Some(description);
                     self.start_list(ctx, false);
                 }
-                Err(error) => self.error = Some(error),
+                Err(error) => {
+                    self.error = Some(error);
+                    self.describe_failed = true;
+                }
             }
         }
         if let Some(result) = self.list.poll() {
@@ -153,10 +181,10 @@ impl CatalogView {
     }
 
     fn retry(&mut self, ctx: &egui::Context) {
-        if self.description.is_none() {
+        if self.description.is_none() || self.describe_failed {
             self.start_describe(ctx);
         } else {
-            let append = self.appending && !self.items.is_empty();
+            let append = self.appending && self.next_cursor.is_some();
             self.start_list(ctx, append);
         }
     }
@@ -238,6 +266,12 @@ impl Progress {
     }
 }
 
+/// The search field keeps the keyboard while the list is open; every other
+/// focus is taken away, so Enter means the chosen book.
+pub(in crate::app) fn search_field_id() -> egui::Id {
+    egui::Id::new("catalog_search")
+}
+
 /// Books looked at for reading positions when the list opens.
 const PROGRESS_BOOKS: usize = 300;
 
@@ -264,13 +298,21 @@ impl SuiSuiViewApp {
             .source
             .as_ref()
             .map(|source| source.source_path().to_path_buf());
-        self.catalog.open(ctx, self.plugin_catalogs());
+        self.catalog.open(ctx, self.plugin_catalogs(), wanted);
         self.catalog.opened_pass = Some(ctx.cumulative_pass_nr());
-        let shown = self.catalog.view.as_ref().map(|view| &view.entry);
-        if let Some(wanted) = wanted.filter(|wanted| shown != Some(wanted)) {
-            select_catalog(&mut self.catalog, ctx, wanted);
-        }
         ctx.request_repaint();
+    }
+
+    /// For what shows the book: a page or another book was asked for.
+    pub(in crate::app) fn leave_catalog(&mut self) {
+        if self.catalog.open {
+            self.close_catalog();
+        }
+    }
+
+    /// Whether a book list or the overview is drawn in place of the viewer.
+    pub(in crate::app) fn viewer_is_replaced(&self) -> bool {
+        self.catalog.open || self.session.overview.is_open()
     }
 
     pub(in crate::app) fn close_catalog(&mut self) {
@@ -325,9 +367,19 @@ impl SuiSuiViewApp {
             decode: self.decode_options(),
             as_list: self.settings.catalog_as_list,
         };
-        // The keys of the pass that opened it were meant for the viewer.
+        // The keys of the pass that opened it were meant for the viewer, and
+        // those pressed in the search field for the text.
         let just_opened = self.catalog.opened_pass == Some(ctx.cumulative_pass_nr());
-        let keys = if self.keyboard_layer() == KeyboardLayer::Catalog && !just_opened {
+        let typing = ctx.memory(|memory| memory.has_focus(search_field_id()));
+        // An open menu has its own arrows and Enter.
+        let list_keys =
+            self.keyboard_layer() == KeyboardLayer::Catalog && !egui::Popup::is_any_open(ctx);
+        // The settings can be open over the list.
+        let entries = self.plugin_catalogs();
+        if entries != self.catalog.entries {
+            self.catalog.open(ctx, entries, None);
+        }
+        let keys = if list_keys && !just_opened && !typing {
             Keys::read(ctx)
         } else {
             Keys::default()
@@ -349,20 +401,29 @@ impl SuiSuiViewApp {
 }
 
 impl CatalogPanel {
-    fn open(&mut self, ctx: &egui::Context, entries: Vec<CatalogEntry>) {
+    /// Shows `wanted`, else the list that was open before, else the first one.
+    /// Only that plugin is asked.
+    fn open(
+        &mut self,
+        ctx: &egui::Context,
+        entries: Vec<CatalogEntry>,
+        wanted: Option<CatalogEntry>,
+    ) {
         self.open = true;
-        let still_listed = self
-            .view
-            .as_ref()
-            .is_some_and(|view| entries.contains(&view.entry));
-        if !still_listed {
-            self.view = None;
-            self.thumbnails.invalidate_pending();
-        }
         self.entries = entries;
-        if self.view.is_none() {
-            if let Some(entry) = self.entries.first().cloned() {
-                select_catalog(self, ctx, entry);
+        let shown = self.view.as_ref().map(|view| &view.entry);
+        let kept = shown.filter(|entry| self.entries.contains(entry));
+        let next = wanted
+            .as_ref()
+            .or(kept)
+            .or_else(|| self.entries.first())
+            .cloned();
+        match next {
+            Some(next) if shown != Some(&next) => select_catalog(self, ctx, next),
+            Some(_) => {}
+            None => {
+                self.view = None;
+                self.thumbnails.invalidate_pending();
             }
         }
     }

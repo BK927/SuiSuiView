@@ -44,6 +44,8 @@ pub(in crate::app) struct PageCacheKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(in crate::app) struct TextureCacheKey {
     pub(in crate::app) page: PageCacheKey,
+    /// Which picture an external tool made for the page; `None` is the page.
+    pub(in crate::app) picture: Option<u64>,
     pub(in crate::app) effects: ViewEffects,
     pub(in crate::app) sampling: TextureSampling,
 }

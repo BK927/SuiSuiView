@@ -8,7 +8,7 @@ use crate::app::overview::grid::GridStep;
 use crate::app::test_plugin_fake::fake;
 use crate::app::test_screen::Screen;
 use crate::core::i18n::{I18n, Language};
-use crate::core::plugin::host::{HostConfig, PluginHost};
+use crate::core::plugin::host::{HostConfig, PluginHost, PluginStatus};
 use crate::core::plugin::locator::RemoteBookLocation;
 use crate::core::plugin::protocol::{method, InitializeParams};
 use crate::core::plugin::registry::PluginRegistry;
@@ -17,7 +17,7 @@ use crate::core::worker::DecodeOptions;
 use fake::{serve, FakeIo, FakeLauncher, FakeStats};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -224,7 +224,7 @@ fn empty_pages_stop_automatic_loading() {
     let (root, stats) = install_runtime_with(endless_empty_catalog);
     let ctx = context_with_fonts();
     let mut panel = CatalogPanel::default();
-    panel.open(&ctx, runtime::current().unwrap().catalogs());
+    panel.open(&ctx, runtime::current().unwrap().catalogs(), None);
     let stopped = run_frames(&ctx, &mut panel, Duration::from_secs(5), |panel| {
         panel
             .view
@@ -252,7 +252,10 @@ fn the_catalog_view_loads_pages_filters_and_thumbnails_through_the_runtime() {
 
     view.start_describe(&ctx);
     settle(&ctx, &mut view);
-    assert_eq!(view.filters.get("order").map(String::as_str), Some("name"));
+    assert_eq!(
+        view.query.filters.get("order").map(String::as_str),
+        Some("name")
+    );
     assert_eq!(titles(&view), ["red", "green"]);
     assert_eq!(view.next_cursor, Some(json!(2)));
 
@@ -261,7 +264,7 @@ fn the_catalog_view_loads_pages_filters_and_thumbnails_through_the_runtime() {
     assert_eq!(titles(&view), NAMES);
     assert_eq!(view.next_cursor, None);
 
-    view.filters.insert("order".into(), "reverse".into());
+    view.query.filters.insert("order".into(), "reverse".into());
     view.start_list(&ctx, false);
     settle(&ctx, &mut view);
     assert_eq!(titles(&view), ["gray", "blue"]);
@@ -322,7 +325,7 @@ fn the_catalog_view_loads_pages_filters_and_thumbnails_through_the_runtime() {
     // The whole window renders headlessly and keeps content-warning
     // thumbnails unrequested until the user shows them.
     let mut panel = CatalogPanel::default();
-    panel.open(&ctx, runtime::current().unwrap().catalogs());
+    panel.open(&ctx, runtime::current().unwrap().catalogs(), None);
     let thumbnail_requests = || stats.received_method(method::CATALOG_READ_THUMBNAIL).len();
     let before = thumbnail_requests();
     // Pages hold two items; the last row is visible, so the window keeps
@@ -353,7 +356,7 @@ fn a_book_is_picked_with_the_keys_and_the_list_is_kept_for_the_way_back() {
     let (root, stats) = install_runtime();
     let ctx = context_with_fonts();
     let mut panel = CatalogPanel::default();
-    panel.open(&ctx, runtime::current().unwrap().catalogs());
+    panel.open(&ctx, runtime::current().unwrap().catalogs(), None);
     let loaded = run_frames(&ctx, &mut panel, Duration::from_secs(5), |panel| {
         panel.view.as_ref().is_some_and(|view| {
             !view.loading() && view.items.len() == NAMES.len() && view.next_cursor.is_none()
@@ -389,7 +392,7 @@ fn a_book_is_picked_with_the_keys_and_the_list_is_kept_for_the_way_back() {
         Progress::new(11, 36).unwrap(),
     )]
     .into();
-    panel.open(&ctx, runtime::current().unwrap().catalogs());
+    panel.open(&ctx, runtime::current().unwrap().catalogs(), None);
     let (_, texts) = frame(&ctx, &mut panel, Keys::default());
     for shown in ["red", "green", "12 / 36", "Reading"] {
         assert!(texts.contains(shown), "{shown} is missing in {texts}");
@@ -399,6 +402,270 @@ fn a_book_is_picked_with_the_keys_and_the_list_is_kept_for_the_way_back() {
 
     runtime::replace(None);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A shelf that can be searched, with one group of filters as tabs.
+fn searchable_shelf(io: FakeIo) {
+    serve(io, |io, message| {
+        let id = &message["id"];
+        let options = |names: [&str; 2]| {
+            names.map(|name| json!({ "id": name.to_lowercase(), "label": name }))
+        };
+        match message["method"].as_str() {
+            Some(method::CATALOG_DESCRIBE) => io.reply(
+                id,
+                json!({
+                    "search": { "placeholder": "Title or author" },
+                    "filters": [
+                        { "id": "kind", "label": "Kind", "options": options(["Comics", "Art"]) },
+                        { "id": "sort", "label": "Sort", "style": "tabs", "options": options(["Newest", "Popular"]) },
+                    ]
+                }),
+            ),
+            Some(method::CATALOG_LIST) => {
+                let query = message["params"]["query"].as_str().unwrap_or_default();
+                let items: Vec<Value> = ["Cat", "Dog"]
+                    .iter()
+                    .filter(|title| title.to_lowercase().contains(query))
+                    .map(|title| json!({ "locator": title, "title": title, "badges": ["Just added"] }))
+                    .collect();
+                io.reply(id, json!({ "items": items }));
+            }
+            _ => {}
+        }
+    })
+}
+
+/// Frames until the answers of the plugin are on the screen.
+pub(in crate::app) fn wait_for(screen: &mut Screen, done: impl Fn(&Screen) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done(screen) {
+        assert!(Instant::now() < deadline, "the list did not change");
+        std::thread::sleep(Duration::from_millis(5));
+        screen.settle();
+    }
+}
+
+#[test]
+fn a_list_is_searched_from_the_keyboard_within_its_tabs() {
+    let _runtime = runtime_lock();
+    let (root, stats) = install_runtime_with(searchable_shelf);
+    let mut screen = Screen::new(&root.join("profile"));
+    let ctx = screen.app.egui_ctx.clone();
+    screen.app.open_catalog(&ctx);
+    wait_for(&mut screen, |screen| screen.shows("Dog"));
+    assert!(screen.shows("Title or author") && screen.shows("Just added"));
+    // Tabs say for themselves what they are, the other filters do not.
+    assert!(screen.shows("Popular") && !screen.shows("Sort"));
+    assert!(screen.shows("Comics") && screen.shows("Kind"));
+    let asked = || {
+        let list = stats.received_method(method::CATALOG_LIST).pop().unwrap();
+        list["params"].clone()
+    };
+    let lists = || stats.received_method(method::CATALOG_LIST).len();
+    assert_eq!(asked().get("query"), None);
+
+    // "/" goes to the field without being written into it. Until Enter the
+    // plugin is not asked, and the keys belong to the text.
+    screen.press(egui::Key::Slash);
+    screen.write(" cat ");
+    screen.press(egui::Key::ArrowLeft);
+    assert_eq!(lists(), 1);
+    assert!(!screen.app.catalog.view.as_ref().unwrap().selection_shown);
+    screen.press(egui::Key::Enter);
+    wait_for(&mut screen, |screen| {
+        screen.shows("Cat") && !screen.shows("Dog")
+    });
+    let filters = json!({ "kind": "comics", "sort": "newest" });
+    assert_eq!(
+        asked(),
+        json!({ "catalogId": "colors", "filters": filters, "query": "cat", "cursor": null })
+    );
+    assert!(screen.app.catalog_open(), "Enter searched, nothing else");
+
+    // A tab keeps the search.
+    screen.click("Popular");
+    wait_for(&mut screen, |screen| screen.shows("Cat"));
+    let both = asked();
+    assert_eq!(
+        (&both["query"], &both["filters"]["sort"]),
+        (&json!("cat"), &json!("popular"))
+    );
+
+    // Now the arrows choose a book again.
+    screen.press(egui::Key::ArrowRight);
+    assert!(screen.app.catalog.view.as_ref().unwrap().selection_shown);
+
+    // A new search replaces the text of the one before.
+    screen.press(egui::Key::Slash);
+    screen.write("zzz");
+    screen.press(egui::Key::Enter);
+    wait_for(&mut screen, |screen| screen.shows("Nothing found for"));
+    assert_eq!(asked()["query"], json!("zzz"));
+
+    // Escape leaves the field first, the list only after that.
+    screen.press(egui::Key::Slash);
+    screen.press(egui::Key::Escape);
+    assert!(screen.app.catalog_open());
+    screen.click("Clear search");
+    wait_for(&mut screen, |screen| screen.shows("Dog"));
+    assert_eq!(asked().get("query"), None);
+    screen.press(egui::Key::Escape);
+    assert!(!screen.app.catalog_open());
+
+    runtime::replace(None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Two pages of two books. Asking what can be chosen fails once `offline`.
+fn shelf_that_goes_offline(offline: Arc<AtomicBool>) -> impl Fn(FakeIo) + Send + Sync + 'static {
+    move |io| {
+        let offline = Arc::clone(&offline);
+        serve(io, move |io, message| {
+            let id = &message["id"];
+            match message["method"].as_str() {
+                Some(method::CATALOG_DESCRIBE) if offline.load(Ordering::SeqCst) => {
+                    io.reply_error(id, -32000, "offline", Value::Null)
+                }
+                Some(method::CATALOG_DESCRIBE) => io.reply(id, json!({ "search": {} })),
+                Some(method::CATALOG_LIST) => {
+                    let start = message["params"]["cursor"].as_u64().unwrap_or(0) as usize;
+                    let items: Vec<Value> = NAMES[start..start + 2]
+                        .iter()
+                        .map(|name| json!({ "locator": name, "title": name }))
+                        .collect();
+                    let next = if start == 0 { json!(2) } else { Value::Null };
+                    io.reply(id, json!({ "items": items, "nextCursor": next }));
+                }
+                _ => {}
+            }
+        })
+    }
+}
+
+#[test]
+fn retry_after_a_failed_refresh_asks_again_instead_of_repeating_books() {
+    let _runtime = runtime_lock();
+    let offline = Arc::new(AtomicBool::new(false));
+    let (root, _stats) = install_runtime_with(shelf_that_goes_offline(Arc::clone(&offline)));
+    let ctx = context_with_fonts();
+    let mut view = CatalogView::new(runtime::current().unwrap().catalogs().remove(0));
+    view.start_describe(&ctx);
+    settle(&ctx, &mut view);
+    view.start_list(&ctx, true);
+    settle(&ctx, &mut view);
+    assert_eq!(titles(&view), NAMES);
+
+    offline.store(true, Ordering::SeqCst);
+    view.start_describe(&ctx);
+    settle(&ctx, &mut view);
+    assert!(view.error.is_some());
+    offline.store(false, Ordering::SeqCst);
+    view.retry(&ctx);
+    settle(&ctx, &mut view);
+    assert_eq!(view.error, None);
+    assert_eq!(titles(&view), NAMES[..2]);
+
+    runtime::replace(None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The list covers the viewer, so nothing may happen unseen behind it.
+#[test]
+fn the_book_behind_a_list_is_shown_or_left_alone() {
+    let _runtime = runtime_lock();
+    let root = install_lists(&[("Alpha", &["Fresh"])]);
+    let book = root.join("book");
+    std::fs::create_dir(&book).unwrap();
+    for page in ["1.png", "2.png"] {
+        std::fs::write(book.join(page), png_bytes()).unwrap();
+    }
+    let mut screen = Screen::new(&root.join("profile"));
+    let ctx = screen.app.egui_ctx.clone();
+    screen.app.open_path(book.clone());
+    wait_for(&mut screen, |screen| screen.app.session.source.is_some());
+    let delete = |screen: &mut Screen| {
+        screen.press(egui::Key::Delete);
+        screen.app.session.pending_delete_dialog.take().is_some()
+    };
+    assert!(delete(&mut screen), "without a list the shortcut works");
+
+    // A window over the list must not pass keys to the hidden book.
+    screen.app.open_catalog(&ctx);
+    screen.app.settings_open = true;
+    screen.settle();
+    assert!(!delete(&mut screen));
+    screen.app.settings_open = false;
+    assert!(!delete(&mut screen));
+    assert!(screen.app.catalog_open());
+
+    // Its header is under the toolbar, which therefore stays above it.
+    screen.app.settings.top_bar_pinned = false;
+    assert!(screen.app.top_bar_takes_space());
+
+    // Whatever shows a book or its pages leaves the list.
+    screen.app.toggle_overview();
+    assert!(!screen.app.catalog_open() && screen.app.session.overview.is_open());
+    screen.app.open_catalog(&ctx);
+    assert!(!screen.app.session.overview.is_open());
+    screen.app.open_path(book);
+    assert!(!screen.app.catalog_open());
+    assert!(!screen.app.top_bar_takes_space());
+
+    runtime::replace(None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_chosen_list_starts_only_its_own_plugin() {
+    let _runtime = runtime_lock();
+    let root = install_lists(&[("Alpha", &["Fresh"]), ("Beta", &["Shelf"])]);
+    let runtime = runtime::current().unwrap();
+    let mut entries = runtime.catalogs();
+    let ctx = context_with_fonts();
+    let mut panel = CatalogPanel::default();
+    panel.open(&ctx, entries.clone(), Some(entries[1].clone()));
+    settle(&ctx, panel.view.as_mut().unwrap());
+    let running = |id: &str| runtime.existing_host(id).unwrap().status() == PluginStatus::Running;
+    assert!(running("beta") && !running("alpha"));
+
+    // It is kept while it is offered, and replaced when it is turned off.
+    panel.open(&ctx, entries.clone(), None);
+    assert_eq!(panel.view.as_ref().unwrap().entry, entries[1]);
+    entries.pop();
+    panel.open(&ctx, entries.clone(), None);
+    assert_eq!(panel.view.as_ref().unwrap().entry, entries[0]);
+    panel.open(&ctx, Vec::new(), None);
+    assert!(panel.view.is_none());
+
+    runtime::replace(None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn only_a_plain_enter_opens_the_chosen_book() {
+    let press = |ctx: &egui::Context, modifiers| {
+        let event = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            // egui finds out itself, from the keys that are down.
+            repeat: false,
+            modifiers,
+        };
+        let input = egui::RawInput {
+            events: vec![event],
+            ..Default::default()
+        };
+        let mut activate = false;
+        let _ = ctx.run(input, |ctx| activate = Keys::read(ctx).activate);
+        activate
+    };
+    let ctx = egui::Context::default();
+    assert!(press(&ctx, egui::Modifiers::NONE));
+    assert!(!press(&ctx, egui::Modifiers::NONE), "it is still held down");
+    let ctx = egui::Context::default();
+    assert!(!press(&ctx, egui::Modifiers::ALT), "that is fullscreen");
 }
 
 /// Turns on plugins that each offer `lists` under the same names.
@@ -531,7 +798,9 @@ fn refresh_rereads_the_filters_and_keeps_choices_that_remain() {
     let mut view = CatalogView::new(entry);
     view.start_describe(&ctx);
     settle(&ctx, &mut view);
-    view.filters.insert("category".into(), "general".into());
+    view.query
+        .filters
+        .insert("category".into(), "general".into());
 
     // Refresh: a new category appears and the current choice stays.
     view.start_describe(&ctx);
@@ -542,14 +811,14 @@ fn refresh_rereads_the_filters_and_keeps_choices_that_remain() {
         .map(|option| option.id.as_str())
         .collect();
     assert_eq!(options, ["all", "general", "members"]);
-    assert_eq!(view.filters["category"], "general");
+    assert_eq!(view.query.filters["category"], "general");
     let last_list = stats.received_method(method::CATALOG_LIST).pop().unwrap();
     assert_eq!(last_list["params"]["filters"]["category"], "general");
 
     // A choice that is no longer offered falls back to the default.
     view.start_describe(&ctx);
     settle(&ctx, &mut view);
-    assert_eq!(view.filters["category"], "all");
+    assert_eq!(view.query.filters["category"], "all");
 
     runtime::replace(None);
     let _ = std::fs::remove_dir_all(&root);

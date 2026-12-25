@@ -6,6 +6,7 @@ fn input(page: u32) -> Input {
     Input {
         book: 1,
         key: TextureCacheKey {
+            picture: None,
             page: PageCacheKey {
                 page_id: PageId(page),
                 target_long_edge: 4096,

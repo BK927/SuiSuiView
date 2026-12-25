@@ -1,3 +1,4 @@
+use crate::core::formats::OPENABLE_FILE_EXTENSIONS;
 use crate::core::source::BookSource;
 use crate::core::state::{
     AppSettings, BookRecordInput, FastStartFailureNotice, FitMode, ReadingDirection, StateStore,
@@ -284,6 +285,8 @@ pub struct SuiSuiViewApp {
     slideshow: Option<slideshow::SlideshowClock>,
     /// A text field had the keyboard when the last frame ended.
     was_typing: bool,
+    /// Whether the folder dropped last is a plugin's.
+    dropped_folder: background_job::BackgroundJob<(PathBuf, bool)>,
     /// What the page turn being applied came from.
     turn_input: edge_prompt::TurnInput,
     /// The result of an "Open in external editor" still in progress.
@@ -458,6 +461,7 @@ impl SuiSuiViewApp {
             overview_worker: None,
             slideshow: None,
             was_typing: false,
+            dropped_folder: Default::default(),
             turn_input: edge_prompt::TurnInput::Press,
             external_open: Default::default(),
             external_tool: Default::default(),
@@ -775,14 +779,29 @@ impl SuiSuiViewApp {
         if self.delete_in_progress() {
             return;
         }
-        let dropped_files = ctx.input(|input| input.raw.dropped_files.clone());
-        for dropped in dropped_files {
-            if let Some(path) = dropped.path {
-                if !self.open_plugin_window(ctx, &path) {
-                    self.open_path(path);
-                }
-                break;
+        if let Some(Ok((path, is_plugin))) = self.dropped_folder.poll() {
+            if !(is_plugin && self.open_plugin_window(ctx, &path)) {
+                self.open_path(path);
             }
+        }
+        let dropped_files = ctx.input(|input| input.raw.dropped_files.clone());
+        let Some(path) = dropped_files.into_iter().find_map(|dropped| dropped.path) else {
+            return;
+        };
+        self.dropped_folder.cancel();
+        let extension = path.extension().map(|extension| extension.to_ascii_lowercase());
+        match extension.as_deref().and_then(|extension| extension.to_str()) {
+            Some("json") if self.open_plugin_window(ctx, &path) => {}
+            Some(extension)
+                if extension == "json" || OPENABLE_FILE_EXTENSIONS.contains(&extension) =>
+            {
+                self.open_path(path);
+            }
+            // Perhaps a folder, and perhaps on a drive that has to wake up.
+            _ => self.dropped_folder.request(ctx, move || {
+                let is_plugin = crate::core::plugin::install::manifest_path(&path).is_some();
+                (path, is_plugin)
+            }),
         }
     }
 
@@ -954,6 +973,7 @@ impl Drop for SuiSuiViewApp {
                 self.notify_state_save_failed(&error);
             }
         }
+        self.stop_tool_before_exit();
         let page_worker_stopped = self.worker.request_shutdown();
         let debug_compare_stopped = self
             .debug_compare_worker
@@ -1736,11 +1756,13 @@ mod tests {
             decode: DecodeOptions::default(),
         };
         let normal = TextureCacheKey {
+            picture: None,
             page,
             effects: ViewEffects::default(),
             sampling: TextureSampling::Linear,
         };
         let inverted = TextureCacheKey {
+            picture: None,
             page,
             effects: ViewEffects {
                 invert_colors: true,
@@ -1761,11 +1783,13 @@ mod tests {
             decode: DecodeOptions::default(),
         };
         let linear = TextureCacheKey {
+            picture: None,
             page,
             effects: ViewEffects::default(),
             sampling: TextureSampling::Linear,
         };
         let nearest = TextureCacheKey {
+            picture: None,
             page,
             effects: ViewEffects::default(),
             sampling: TextureSampling::Nearest,
@@ -1918,11 +1942,13 @@ mod tests {
             decode: DecodeOptions::default(),
         };
         let none = TextureCacheKey {
+            picture: None,
             page,
             effects: ViewEffects::default(),
             sampling: TextureSampling::Linear,
         };
         let filtered = TextureCacheKey {
+            picture: None,
             page,
             effects: ViewEffects {
                 filter: ImageFilter::SmoothSharpen,

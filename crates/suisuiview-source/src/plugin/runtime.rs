@@ -445,7 +445,9 @@ impl PluginRuntime {
 
     /// A runtime with a new registry (when given) and enabled set. Hosts of
     /// plugins that stay enabled with an identical manifest move over; the
-    /// rest are returned for the caller to shut down off the UI thread.
+    /// rest are returned for the caller to shut down off the UI thread. A host
+    /// that was shut down, so its folder could be replaced, refuses everything
+    /// for good and never moves over.
     pub fn successor(
         &self,
         registry: Option<PluginRegistry>,
@@ -461,7 +463,8 @@ impl PluginRuntime {
             let unchanged = self
                 .plugin(&id)
                 .is_some_and(|before| next.plugin(&id).is_some_and(|after| after == before));
-            if unchanged && next.is_enabled(&id) && next.locale == self.locale {
+            let usable = host.status() != PluginStatus::Stopped;
+            if unchanged && usable && next.is_enabled(&id) && next.locale == self.locale {
                 lock(&next.hosts).insert(id, host);
             } else {
                 retired.push(host);

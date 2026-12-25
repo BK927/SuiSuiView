@@ -1,5 +1,7 @@
 use super::fake::{serve, FakeIo, FakeLauncher, FakeStats};
-use crate::plugin::catalog::{self, CatalogItem, MAX_ITEMS_PER_PAGE};
+use crate::plugin::catalog::{
+    self, Badge, CatalogItem, CatalogQuery, FilterStyle, MAX_BADGES, MAX_ITEMS_PER_PAGE,
+};
 use crate::plugin::host::{HostConfig, PluginError, PluginHost};
 use crate::plugin::protocol::{method, InitializeParams, METHOD_NOT_FOUND};
 use crate::source::plugin::adjacent_locator;
@@ -86,14 +88,19 @@ fn list_sends_filters_and_cursor_and_drops_items_without_locators() {
             "items": [
                 { "locator": "a/1", "title": "One", "author": "x", "pageCountHint": 3, "thumbnail": "t1" },
                 { "locator": "", "title": "Broken" },
+                { "title": "Broken as well" },
+                { "locator": "a/3", "title": "Three", "badges": null },
                 { "locator": "a/2", "title": "Two" }
             ],
             "nextCursor": { "page": 2 }
         }),
     )]));
-    let filters = BTreeMap::from([("sort".to_owned(), "new".to_owned())]);
-    let page = catalog::list(&host, "board", &filters, Some(&json!("c1"))).unwrap();
-    assert_eq!(page.items.len(), 2);
+    let query = CatalogQuery {
+        filters: BTreeMap::from([("sort".to_owned(), "new".to_owned())]),
+        search: String::new(),
+    };
+    let page = catalog::list(&host, "board", &query, Some(&json!("c1"))).unwrap();
+    assert_eq!(page.items.len(), 3);
     assert_eq!(
         page.items[0],
         CatalogItem {
@@ -104,6 +111,7 @@ fn list_sends_filters_and_cursor_and_drops_items_without_locators() {
             time: None,
             page_count_hint: Some(3),
             thumbnail: Some("t1".into()),
+            badges: Vec::new(),
         }
     );
     assert_eq!(page.next_cursor, Some(json!({ "page": 2 })));
@@ -111,6 +119,111 @@ fn list_sends_filters_and_cursor_and_drops_items_without_locators() {
     assert_eq!(
         request["params"],
         json!({ "catalogId": "board", "filters": { "sort": "new" }, "cursor": "c1" })
+    );
+}
+
+/// The messages in PLUGINS.md, which authors copy.
+#[test]
+fn the_published_catalog_messages_match_this_build() {
+    let contract = include_str!("../../../../../PLUGINS.md").replace("\r\n", "\n");
+    let example = |heading: &str| -> Value {
+        let section = contract.split(heading).nth(1).expect(heading);
+        let block = section.split("```json\n").nth(1).expect("an example");
+        serde_json::from_str(block.split("```").next().unwrap()).expect(heading)
+    };
+    let (host, stats) = fake_host(answering(vec![
+        (
+            method::CATALOG_DESCRIBE,
+            example("**`catalog/describe` result**"),
+        ),
+        (method::CATALOG_LIST, example("**`catalog/list` result**")),
+        (method::CATALOG_READ_THUMBNAIL, json!({})),
+    ]));
+
+    let description = catalog::describe(&host, "all").unwrap();
+    let search = description.search.as_ref().unwrap();
+    assert_eq!(search.placeholder.as_deref(), Some("Title or author"));
+    let styles: Vec<FilterStyle> = description
+        .filters
+        .iter()
+        .map(|group| group.style)
+        .collect();
+    assert_eq!(styles, [FilterStyle::Tabs, FilterStyle::Usual]);
+
+    let query = CatalogQuery {
+        filters: description.default_filters(),
+        search: "cat".into(),
+    };
+    let page = catalog::list(&host, "all", &query, None).unwrap();
+    let item = &page.items[0];
+    assert!(item.subtitle.is_some() && item.author.is_some() && item.time.is_some());
+    assert!(item.page_count_hint.is_some() && page.next_cursor.is_some());
+    let highlights: Vec<bool> = item.badges.iter().map(|badge| badge.highlight).collect();
+    assert_eq!(highlights, [true, false]);
+    catalog::read_thumbnail(&host, item.thumbnail.as_deref().unwrap()).unwrap();
+
+    for (method, heading) in [
+        (
+            method::CATALOG_DESCRIBE,
+            "**`catalog/describe` parameters**",
+        ),
+        (method::CATALOG_LIST, "**`catalog/list` parameters**"),
+        (
+            method::CATALOG_READ_THUMBNAIL,
+            "**`catalog/readThumbnail` parameters**",
+        ),
+    ] {
+        let sent = &stats.received_method(method)[0]["params"];
+        assert_eq!(*sent, example(heading), "{method}");
+    }
+}
+
+#[test]
+fn null_stands_for_an_empty_list_of_filters() {
+    let (host, _) = fake_host(answering(vec![(
+        method::CATALOG_DESCRIBE,
+        json!({ "filters": null, "search": null }),
+    )]));
+    let description = catalog::describe(&host, "board").unwrap();
+    assert!(description.filters.is_empty() && description.search.is_none());
+}
+
+#[test]
+fn a_later_style_and_a_second_row_of_tabs_are_shown_the_usual_way() {
+    let group = |id: &str, style: &str| json!({ "id": id, "label": id, "style": style, "options": [{ "id": "a", "label": "A" }] });
+    let (host, _) = fake_host(answering(vec![(
+        method::CATALOG_DESCRIBE,
+        json!({ "filters": [group("one", "wheel"), group("two", "tabs"), group("three", "tabs")] }),
+    )]));
+    let description = catalog::describe(&host, "board").unwrap();
+    let styles: Vec<FilterStyle> = description
+        .filters
+        .iter()
+        .map(|group| group.style)
+        .collect();
+    assert_eq!(
+        styles,
+        [FilterStyle::Usual, FilterStyle::Tabs, FilterStyle::Usual]
+    );
+    assert_eq!(description.search, None);
+}
+
+#[test]
+fn blank_badges_are_dropped_and_the_rest_are_capped() {
+    let badges = json!([" ", "New", { "label": " Hot ", "highlight": true }, "a", "b", "c"]);
+    let (host, _) = fake_host(answering(vec![(
+        method::CATALOG_LIST,
+        json!({ "items": [{ "locator": "a/1", "title": "One", "badges": badges }] }),
+    )]));
+    let page = catalog::list(&host, "board", &CatalogQuery::default(), None).unwrap();
+    let badge = |label: &str, highlight| Badge {
+        label: label.to_owned(),
+        highlight,
+    };
+    assert_eq!(page.items[0].badges.len(), MAX_BADGES);
+    assert_eq!(
+        page.items[0].badges[..2],
+        [badge("New", false), badge("Hot", true)]
     );
 }
 
@@ -123,7 +236,7 @@ fn a_null_cursor_ends_the_catalog_and_pages_are_capped() {
         method::CATALOG_LIST,
         json!({ "items": items, "nextCursor": null }),
     )]));
-    let page = catalog::list(&host, "board", &BTreeMap::new(), None).unwrap();
+    let page = catalog::list(&host, "board", &CatalogQuery::default(), None).unwrap();
     assert_eq!(page.items.len(), MAX_ITEMS_PER_PAGE);
     assert_eq!(page.next_cursor, None);
 }
@@ -134,9 +247,9 @@ fn a_misshapen_result_is_an_invalid_result_and_keeps_the_plugin() {
         method::CATALOG_LIST,
         json!({ "items": "not a list" }),
     )]));
-    let error = catalog::list(&host, "board", &BTreeMap::new(), None).unwrap_err();
+    let error = catalog::list(&host, "board", &CatalogQuery::default(), None).unwrap_err();
     assert!(matches!(error, PluginError::InvalidResult(_)), "{error:?}");
-    assert!(catalog::list(&host, "board", &BTreeMap::new(), None).is_err());
+    assert!(catalog::list(&host, "board", &CatalogQuery::default(), None).is_err());
     assert_eq!(stats.launches(), 1);
 }
 

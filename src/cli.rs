@@ -24,7 +24,7 @@ const HELP: &str = "\
 SuiSuiView CLI
 
 Usage:
-  suisuiview-cli --plugin-check <plugin-dir> [--open <source-id> <locator>] [--pages <count>] [--catalog <catalog-id>]
+  suisuiview-cli --plugin-check <plugin-dir> [--open <source-id> <locator>] [--pages <count>] [--catalog <catalog-id>] [--search <text>]
   suisuiview-cli --perf-scan <path> [--perf-report <report.json>] [--perf-report-default] [--target-long-edge <px>] [--decode-strategy auto|image-crate]
   suisuiview-cli --quality-scan <path> [--target-long-edge <px>] [--quality-report <report.json>]
   suisuiview-cli --effect-bench <path> [--target-long-edge <px>] [--effect-report <report.json>] [--effect-report-default]
@@ -45,7 +45,7 @@ const HELP: &str = "\
 SuiSuiView CLI
 
 Usage:
-  suisuiview-cli --plugin-check <plugin-dir> [--open <source-id> <locator>] [--pages <count>] [--catalog <catalog-id>]
+  suisuiview-cli --plugin-check <plugin-dir> [--open <source-id> <locator>] [--pages <count>] [--catalog <catalog-id>] [--search <text>]
 
 Options:
   -h, --help    Show this help.

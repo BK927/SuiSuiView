@@ -118,6 +118,7 @@ impl SuiSuiViewApp {
             return false;
         };
         let texture_key = TextureCacheKey {
+            picture: None,
             page: best_key,
             effects: self.display_effects(),
             sampling: self.texture_sampling_for_page_key(best_key),

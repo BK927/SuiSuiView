@@ -6,7 +6,7 @@
 //! program or turns a plugin on.
 
 use super::manifest::{unknown_fields, PluginManifest, MANIFEST_FILE_NAME};
-use super::registry::{read_manifest, ProblemReason};
+use super::registry::{claims, read_manifest, resolve_program, PluginRegistry, ProblemReason};
 use super::settings::SETTINGS_FILE_NAME;
 use std::fs;
 use std::io;
@@ -93,6 +93,31 @@ impl Candidate {
             .collect();
         below.sort();
         below.into_iter().next()
+    }
+
+    /// Why the plugin would not load once it is in `plugins_dir`, or would push
+    /// out one that does.
+    pub fn problem(&self, plugins_dir: &Path) -> Option<ProblemReason> {
+        if let Some(command) = self.manifest.command_path(&self.dir) {
+            if let Err(problem) = resolve_program(&self.dir, command) {
+                return Some(problem);
+            }
+        }
+        let installed = PluginRegistry::scan(plugins_dir);
+        let wanted = claims(&self.manifest);
+        installed
+            .plugins()
+            .iter()
+            .filter(|plugin| plugin.id() != self.manifest.id)
+            .find_map(|plugin| {
+                let claim = claims(&plugin.manifest)
+                    .into_iter()
+                    .find(|claim| wanted.contains(claim))?;
+                Some(ProblemReason::Conflict {
+                    claim,
+                    owner: plugin.id().to_owned(),
+                })
+            })
     }
 
     /// Puts the plugin into `plugins_dir`, replacing an earlier version. The

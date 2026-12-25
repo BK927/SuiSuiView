@@ -205,7 +205,7 @@ mod runs {
     fn a_test_runs_every_scale_and_tells_them_apart() {
         let dir = TestDir::new("trial");
         let tool = page_tool(&half_working_plugin(&dir));
-        let results = test_tool(&tool.tool, &cmd());
+        let results = test_tool(&tool.tool, &cmd(), &|| false);
         assert_eq!(results.len(), 2);
         assert!(matches!(results[0], (2, Ok(_))), "{results:?}");
         assert!(
@@ -284,6 +284,22 @@ mod runs {
         assert_eq!(app.settings.enabled_plugins, ["mangajanai"]);
         assert_eq!(app.store.settings().upscale_tool, KEY);
         assert!(chosen_upscaler(&app.settings, &app.page_tools).is_some());
+    }
+
+    #[test]
+    fn a_wrong_picture_is_named_instead_of_the_progress() {
+        let dir = TestDir::new("progress");
+        let made = dir.0.join("small.png");
+        image::GrayImage::new(5, 5).save(&made).unwrap();
+        let made = made.display().to_string();
+        let copy = ["/d", "/c", "copy", &made, "{out}\\000.png", "&rem", "{in}"];
+        let work = dir.0.join("work");
+        let limit = Duration::from_secs(20);
+        let result = run(&work, &copy, &[gray([4, 6], 10)], limit, &|| false);
+        let Err(ToolError::NoPicture(reason)) = result else {
+            panic!("expected no picture");
+        };
+        assert!(reason.contains("the picture is 5x5"), "{reason}");
     }
 
     #[test]
@@ -470,14 +486,29 @@ fn a_connected_tool_gets_pages_the_cpu_has_not_enlarged() {
 
 /// Delivers a finished run for page 0 as if the program had made it.
 fn finish_run(app: &mut SuiSuiViewApp, ctx: &egui::Context, book: u64) {
+    let result = Ok(vec![Ok(gray([80, 120], 200))]);
+    finish_run_of(app, ctx, book, &[0], result);
+}
+
+fn finish_run_of(
+    app: &mut SuiSuiViewApp,
+    ctx: &egui::Context,
+    book: u64,
+    pages: &[usize],
+    result: Result<Vec<Result<ToolImage, String>>, ToolError>,
+) {
     let tool = app.external_tool.tool.clone().expect("the tool is on");
-    let key = app.page_key_at(0, app.session.target_long_edge).unwrap();
+    let target = app.session.target_long_edge;
+    let pages = pages
+        .iter()
+        .map(|page| (app.page_key_at(*page, target).unwrap().into(), PAGE))
+        .collect();
     app.external_tool.job.request(ctx, move || FinishedRun {
         tool,
         book,
         scale: 2,
-        pages: vec![(key.into(), PAGE)],
-        result: Ok(vec![Ok(gray([80, 120], 200))]),
+        pages,
+        result,
     });
     let deadline = Instant::now() + Duration::from_secs(20);
     while app.external_tool.job.pending() {
@@ -533,6 +564,9 @@ fn the_picture_replaces_the_pixels_but_not_the_layout() {
     assert_eq!(tool_layout, layout);
     assert_ne!(tool_source, source, "GPU caches must tell the two apart");
     assert_eq!(app.tool_status(), ToolStatus::Shown);
+    finish_run(&mut app, &ctx, book);
+    let again = painted(&mut app, &ctx).1;
+    assert_ne!(again, tool_source, "nor may a new picture show as the old one");
 
     // Holding "uncorrected", inspecting true pixels or turning the tool off
     // shows the page itself; turning it on again needs no new run.
@@ -748,11 +782,7 @@ fn the_following_pages_are_prepared_several_at_a_time() {
     };
     let finish = |app: &mut SuiSuiViewApp, pages: &[usize]| {
         for page in pages {
-            let picture = ToolPicture {
-                source_size: PAGE,
-                scale: 2,
-                image: gray([80, 120], 200),
-            };
+            let picture = ToolPicture::new(PAGE, 2, gray([80, 120], 200));
             let key = key(app, *page);
             app.session.tool_pages.pictures.put(key, picture);
         }
@@ -764,6 +794,42 @@ fn the_following_pages_are_prepared_several_at_a_time() {
     assert!(started(&mut app, 1).is_empty(), "two turns are ready");
     assert!(started(&mut app, 2).is_empty());
     assert_eq!(started(&mut app, 3), [5, 6, 7, 8]);
+}
+
+/// A batch can fail for one of its pages, or because four are too many for a slow
+/// computer in the time there is. Neither may cost the other pages.
+#[test]
+fn the_pages_of_a_failed_run_are_tried_one_by_one() {
+    let dir = TestDir::new("alone");
+    let ctx = egui::Context::default();
+    let mut app = app_with_enlarged_pages(&dir, &ctx);
+    app.drive_external_tool(&ctx);
+    let book = app.gpu_paint_book_key();
+    finish_run(&mut app, &ctx, book);
+    let target = app.session.target_long_edge;
+    let next = |app: &mut SuiSuiViewApp| -> Vec<usize> {
+        app.external_tool.running.clear();
+        app.drive_external_tool(&ctx);
+        std::thread::sleep(QUIET + Duration::from_millis(20));
+        app.drive_external_tool(&ctx);
+        let running = app.external_tool.running.clone();
+        let key = |page| ToolPageKey::from(app.page_key_at(page, target).unwrap());
+        (0..PAGE_NAMES.len())
+            .filter(|page| running.contains(&key(*page)))
+            .collect()
+    };
+    assert_eq!(next(&mut app), [1, 2, 3, 4]);
+    for _ in 0..MAX_FAILURES {
+        let hung = Err(ToolError::TimedOut);
+        finish_run_of(&mut app, &ctx, book, &[1, 2, 3, 4], hung);
+    }
+    assert!(app.external_tool.paused.is_none(), "not one page was tried alone");
+    assert_eq!(next(&mut app), [1]);
+
+    // Alone it counts: this page is not tried again, the next one is.
+    finish_run_of(&mut app, &ctx, book, &[1], Err(ToolError::TimedOut));
+    assert_eq!(app.external_tool.failures, 1);
+    assert_eq!(next(&mut app), [2]);
 }
 
 #[test]

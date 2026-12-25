@@ -1,5 +1,5 @@
 //! `--plugin-check <plugin-dir> [--open <source-id> <locator>] [--pages <count>]
-//! [--catalog <catalog-id>]`
+//! [--catalog <catalog-id>] [--search <text>]`
 //!
 //! Validates a plugin folder, runs the handshake, and optionally opens one
 //! book (reading its first pages and asking for its neighbours) and lists the
@@ -8,7 +8,7 @@
 
 use super::{CliCommand, CliError};
 use crate::core::decoder_backend::detect_format;
-use crate::core::plugin::catalog;
+use crate::core::plugin::catalog::{self, CatalogQuery};
 use crate::core::plugin::host::{HostConfig, PluginHost};
 use crate::core::plugin::locator::RemoteBookLocation;
 use crate::core::plugin::manifest::{
@@ -20,7 +20,6 @@ use crate::core::plugin::registry::{load_plugin_dir, InstalledPlugin};
 use crate::core::plugin::runtime;
 use crate::core::source::plugin::{adjacent_locator, PluginBookSource};
 use crate::core::source::BookSource;
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,6 +34,7 @@ pub struct PluginCheckOptions {
     open: Option<(String, String)>,
     pages: usize,
     catalog: Option<String>,
+    search: Option<String>,
 }
 
 pub(super) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<CliCommand, CliError> {
@@ -62,12 +62,18 @@ pub(super) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<CliComma
         } else if arg == "--catalog" {
             options.catalog =
                 Some(text(&mut args).ok_or_else(|| CliError::new("--catalog needs a catalog id"))?);
+        } else if arg == "--search" {
+            options.search =
+                Some(text(&mut args).ok_or_else(|| CliError::new("--search needs a text"))?);
         } else {
             return Err(CliError::new(format!(
                 "unknown --plugin-check option: {}",
                 arg.to_string_lossy()
             )));
         }
+    }
+    if options.search.is_some() && options.catalog.is_none() {
+        return Err(CliError::new("--search needs --catalog"));
     }
     Ok(CliCommand::PluginCheck { dir, options })
 }
@@ -148,7 +154,7 @@ fn check(
         check_book(host, plugin, source_id, locator, options.pages)?;
     }
     if let Some(catalog_id) = &options.catalog {
-        check_catalog(host, manifest, catalog_id)?;
+        check_catalog(host, manifest, catalog_id, options.search.as_deref())?;
     }
     Ok(())
 }
@@ -226,6 +232,7 @@ fn check_catalog(
     host: &PluginHost,
     manifest: &PluginManifest,
     catalog_id: &str,
+    search: Option<&str>,
 ) -> Result<(), String> {
     if !manifest
         .contributes
@@ -239,9 +246,10 @@ fn check_catalog(
     let description = catalog::describe(host, catalog_id)
         .map_err(|error| format!("catalog/describe failed: {error}"))?;
     println!(
-        "describe ok in {} ms: {} filter groups",
+        "describe ok in {} ms: {} filter groups, search {}",
         started.elapsed().as_millis(),
-        description.filters.len()
+        description.filters.len(),
+        description.search.is_some()
     );
     for group in &description.filters {
         let options: Vec<&str> = group
@@ -250,13 +258,20 @@ fn check_catalog(
             .map(|option| option.id.as_str())
             .collect();
         println!(
-            "  filter {:?}: {options:?}, default {:?}",
-            group.id, group.default
+            "  filter {:?}: {options:?}, default {:?}, style {:?}",
+            group.id, group.default, group.style
         );
     }
-    let filters: BTreeMap<String, String> = description.default_filters();
+    let search = search.unwrap_or_default().trim();
+    if !search.is_empty() && description.search.is_none() {
+        return Err("the catalog offers no search, so SuiSuiView would not send one".to_owned());
+    }
+    let query = CatalogQuery {
+        filters: description.default_filters(),
+        search: search.to_owned(),
+    };
     let started = Instant::now();
-    let page = catalog::list(host, catalog_id, &filters, None)
+    let page = catalog::list(host, catalog_id, &query, None)
         .map_err(|error| format!("catalog/list failed: {error}"))?;
     println!(
         "list ok in {} ms: {} items, more pages: {}",

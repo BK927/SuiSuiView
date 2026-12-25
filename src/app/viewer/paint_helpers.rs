@@ -85,7 +85,10 @@ impl SuiSuiViewApp {
         effects: ViewEffects,
         request_present_repaint: bool,
     ) -> TextureHandle {
+        // A tool's picture has a source of its own, see `tool_paint_source_key`.
+        let is_page = source_key.book == self.gpu_paint_book_key();
         let texture_key = TextureCacheKey {
+            picture: (!is_page).then_some(source_key.book),
             page: source_key.page,
             effects,
             sampling: self.texture_sampling_for_page_key(source_key.page),

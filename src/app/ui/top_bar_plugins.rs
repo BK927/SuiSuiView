@@ -77,7 +77,7 @@ impl SuiSuiViewApp {
 #[cfg(test)]
 mod tests {
     use super::super::icons;
-    use crate::app::catalog::tests::{install_runtime, runtime_lock};
+    use crate::app::catalog::tests::{install_runtime, runtime_lock, wait_for};
     use crate::app::settings::SettingsSection;
     use crate::app::test_screen::Screen;
     use crate::core::plugin::runtime;
@@ -94,6 +94,8 @@ mod tests {
         assert!(!screen.shows("No plugins are turned on"));
         screen.click("Synth · Colors");
         assert!(screen.app.catalog_open());
+        // The plugin starts on a thread; its state is looked at below.
+        wait_for(&mut screen, |screen| screen.shows("red"));
 
         screen.click(&puzzle);
         screen.click("Plugin settings");

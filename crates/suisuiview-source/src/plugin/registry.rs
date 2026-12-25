@@ -256,7 +256,7 @@ fn load_plugin(dir_name: &str, dir: &Path) -> Result<InstalledPlugin, ProblemRea
     })
 }
 
-fn resolve_program(dir: &Path, command_path: PathBuf) -> Result<PathBuf, ProblemReason> {
+pub(super) fn resolve_program(dir: &Path, command_path: PathBuf) -> Result<PathBuf, ProblemReason> {
     if !command_path.is_file() {
         return Err(ProblemReason::MissingCommand);
     }
@@ -311,7 +311,7 @@ pub(super) fn read_manifest(path: &Path) -> Result<Vec<u8>, ProblemReason> {
     Ok(bytes)
 }
 
-fn claims(manifest: &PluginManifest) -> Vec<String> {
+pub(super) fn claims(manifest: &PluginManifest) -> Vec<String> {
     let mut claims = Vec::new();
     for source in &manifest.contributes.sources {
         claims.extend(

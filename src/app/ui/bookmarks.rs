@@ -847,6 +847,7 @@ impl SuiSuiViewApp {
             } else {
                 super::super::NavigationDirection::Backward
             };
+            self.leave_catalog();
             self.jump_to_page(target, direction);
         } else if let Some(path) = row.known_path {
             self.open_path_for_bookmark(

@@ -162,7 +162,9 @@ Your program must also cope with this:
 
 The exit code is not checked, only the results. If no page came back, SuiSuiView
 shows the last line your program printed, so make that line say what went wrong.
-After three failed runs in a row the tool is paused and the user is told.
+The pages of a failed run are tried again one by one, so a single difficult page
+does not cost the others. After three failed runs of a single page in a row the
+tool is paused and the user is told.
 
 ### Setup
 
@@ -185,14 +187,142 @@ A plugin with a `command` is copied with its whole folder, which must be named
 like its `id`. One with a `program` is only its `plugin.json`; the program stays
 where the user put it.
 
+A new version replaces the whole folder. Only `settings.json`, the options the user
+chose, is kept, so a program must not store anything else there.
+
 ## Sources, catalogs and actions
 
 These talk to one long-running program over its standard input and output, with
 JSON-RPC 2.0 messages. `suisuiview-cli --plugin-check <plugin-dir>` checks a
-plugin folder, its handshake, and on request one book or catalog. The messages
-are not described here yet; please
+plugin folder, its handshake, and on request one book (`--open <source> <locator>`)
+or catalog (`--catalog <id>`, with `--search <text>` to try a search). Only the
+messages of catalogs are described here yet; please
 [open an issue](https://github.com/BK927/SuiSuiView/issues) if you want to write
 such a plugin.
+
+## A catalog
+
+SuiSuiView draws the list, remembers what the user has read, and handles the
+keyboard. Your program says what can be searched and filtered, and supplies the
+items. Everything marked optional can be left out, and the list then simply has
+no such part.
+
+### What can be chosen
+
+Asked when the list opens and when the user refreshes it.
+
+**`catalog/describe` parameters**
+
+```json
+{ "catalogId": "all" }
+```
+
+**`catalog/describe` result**
+
+```json
+{
+  "search": { "placeholder": "Title or author" },
+  "filters": [
+    {
+      "id": "sort",
+      "label": "Sort",
+      "style": "tabs",
+      "default": "new",
+      "options": [
+        { "id": "new", "label": "New" },
+        { "id": "popular", "label": "Popular" }
+      ]
+    },
+    {
+      "id": "kind",
+      "label": "Kind",
+      "options": [
+        { "id": "any", "label": "All" },
+        { "id": "color", "label": "Full color" }
+      ]
+    }
+  ]
+}
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `search` | no | Shows a search field. `placeholder` is the text in it while it is empty. Without `search` there is no field and you never receive a `query` |
+| `filters` | no | Groups of options. One option of each group is always chosen |
+| `id`, `label` | yes | What you receive, and what the user reads |
+| `options` | yes | At least one. More than eight become a drop-down |
+| `default` | no | The option chosen at first. Otherwise the first one |
+| `style` | no | `"tabs"` shows the group as tabs beside the name of the list, without its `label`. Only for one group; if your plugin has several lists or the window is narrow, it stands with the other filters |
+
+### The items
+
+Asked for the first page, for more while the user scrolls, and again from the
+start when a filter or the search changes.
+
+**`catalog/list` parameters**
+
+```json
+{
+  "catalogId": "all",
+  "filters": { "sort": "new", "kind": "any" },
+  "query": "cat",
+  "cursor": null
+}
+```
+
+- `query` is there only while the user searches: the text without spaces around
+  it, never empty. Without it, list everything.
+- The filters stay chosen during a search. If your search cannot be combined with
+  a filter, ignore the filter.
+- `cursor` is `null` for the first page, then the `nextCursor` of the page before.
+  It always comes back with the same `query` and `filters`.
+
+**`catalog/list` result**
+
+```json
+{
+  "items": [
+    {
+      "locator": "books/1024",
+      "title": "The Cat's Bookshop, Volume 3",
+      "author": "Kim Haneul",
+      "time": "2 hours ago",
+      "subtitle": "Comic, 12 comments",
+      "pageCountHint": 23,
+      "thumbnail": "covers/1024",
+      "badges": [{ "label": "New", "highlight": true }, "Full color"]
+    }
+  ],
+  "nextCursor": { "page": 2 }
+}
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `items` | yes | At most 500 per page. Without a `locator` an item is left out |
+| `locator` | yes | What your source opens. Keep it the same for the same book: the reading position belongs to it |
+| `title` | yes | Shown in up to two lines |
+| `author`, `time`, `subtitle` | no | Shown as you write them |
+| `pageCountHint` | no | Number of pages |
+| `thumbnail` | no | Any text that tells you which picture is meant |
+| `badges` | no | Up to three short labels on the cover. Text, or an object with `highlight` for the one that should stand out |
+| `nextCursor` | no | Anything you like. `null` or missing at the end of the list |
+
+### The pictures
+
+Asked only for items on the screen, several at a time.
+
+**`catalog/readThumbnail` parameters**
+
+```json
+{ "ref": "covers/1024" }
+```
+
+The result is an attachment, like a page of a source, with the image file: JPEG,
+PNG or WebP. Upright covers
+fill their place, about 7 wide to 10 high, and may lose a little at the sides.
+Pictures that are much wider are shown whole. About 420 pixels on the long side
+are enough.
 
 ## Versions
 
@@ -201,7 +331,8 @@ could break a plugin gets a new number, and a SuiSuiView that is too old for a
 plugin says so.
 
 Page tools, `program`, `setup`, `description` and `homepage` need SuiSuiView
-1.2.7 or later.
+1.2.7 or later. `search`, `style` and `badges` of catalogs work from 1.2.7 on;
+earlier versions ignore them.
 
 ## Share it
 
