@@ -7,8 +7,12 @@ pub(in crate::app) const FILLED_FONT: &str = "suisuiview-fluent-icons-filled";
 // Some Fluent regular/filled glyphs share codepoints, but not all of them do.
 // Use the matching filled constant when a glyph has separate regular/filled codes.
 pub(in crate::app) const ADD: char = '\u{F10A}';
+pub(in crate::app) const ARROW_CLOCKWISE: char = '\u{F13D}';
 pub(in crate::app) const BOOKMARK: char = '\u{F1F6}';
 pub(in crate::app) const BOOKMARK_FILLED: char = BOOKMARK;
+// ic_fluent_checkmark_20_filled shares the regular glyph's code.
+pub(in crate::app) const CHECKMARK_FILLED: char = '\u{F294}';
+pub(in crate::app) const CHEVRON_DOWN: char = '\u{F2A3}';
 pub(in crate::app) const CHEVRON_LEFT: char = '\u{F2AB}';
 pub(in crate::app) const CHEVRON_RIGHT: char = '\u{F2B1}';
 pub(in crate::app) const CURSOR_CLICK: char = '\u{E446}';
@@ -26,6 +30,7 @@ pub(in crate::app) const IMAGE_SPLIT_FILLED: char = '\u{F05AA}';
 pub(in crate::app) const INFO: char = '\u{F4A4}';
 pub(in crate::app) const KEYBOARD: char = '\u{F4B9}';
 pub(in crate::app) const LIBRARY: char = '\u{F4D3}';
+pub(in crate::app) const LIST: char = '\u{F4EE}';
 pub(in crate::app) const MORE_HORIZONTAL: char = '\u{E824}';
 pub(in crate::app) const PIN: char = '\u{F602}';
 pub(in crate::app) const PIN_FILLED: char = '\u{F60C}';

@@ -6,23 +6,44 @@ use std::borrow::Cow;
 #[cfg(target_os = "windows")]
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 const RESTART_BYPASS_SINGLE_INSTANCE_ENV: &str = "SUISUIVIEW_RESTART_BYPASS_SINGLE_INSTANCE";
 const GPU_DEMOTION_GLOW_RESTART_ENV: &str = "SUISUIVIEW_GPU_DEMOTION_GLOW_RESTART";
 
 pub(in crate::app) fn install_app_fonts(ctx: &egui::Context) {
+    static REGULAR: OnceLock<Option<SystemFont>> = OnceLock::new();
+    static BOLD: OnceLock<Option<SystemFont>> = OnceLock::new();
+    let regular = REGULAR.get_or_init(|| map_first_font(korean_font_candidates()));
+    let bold = BOLD.get_or_init(|| map_first_font(korean_bold_font_candidates()));
+
     let mut fonts = FontDefinitions::default();
-    if let Some((name, bytes)) = load_windows_env_korean_font()
-        .or_else(|| load_first_existing_font(korean_font_candidates()))
-    {
-        fonts
-            .font_data
-            .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
+    for font in [regular, bold].into_iter().flatten() {
+        let data = FontData::from_static(font.bytes);
+        fonts.font_data.insert(font.name.clone(), Arc::new(data));
+    }
+    if let Some(regular) = regular {
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            fonts.families.entry(family).or_default().push(name.clone());
+            let faces = fonts.families.entry(family).or_default();
+            faces.push(regular.name.clone());
         }
+    }
+    // Always there, whatever the system has: egui panics on an unknown family.
+    let fallback = fonts.families[&FontFamily::Proportional].clone();
+    for (family, faces) in [
+        (ui::fonts::TEXT_FONT, vec![regular]),
+        (ui::fonts::BOLD_FONT, vec![bold, regular]),
+    ] {
+        let mut faces: Vec<String> = faces
+            .into_iter()
+            .flatten()
+            .map(|font| font.name.clone())
+            .collect();
+        faces.extend(fallback.iter().cloned());
+        fonts
+            .families
+            .insert(FontFamily::Name(family.into()), faces);
     }
     install_icon_font(
         &mut fonts,
@@ -46,48 +67,71 @@ fn install_icon_font(fonts: &mut FontDefinitions, name: &str, bytes: &'static [u
         .insert(FontFamily::Name(name.into()), vec![name.to_owned()]);
 }
 
-pub(in crate::app) fn load_first_existing_font(candidates: &[&str]) -> Option<(String, Vec<u8>)> {
-    candidates.iter().find_map(|path| {
-        fs::read(path).ok().map(|bytes| {
-            (
-                format!("suisuiview-cjk-{}", sanitize_font_name(path)),
-                bytes,
-            )
+pub(in crate::app) struct SystemFont {
+    pub(in crate::app) name: String,
+    pub(in crate::app) bytes: &'static [u8],
+}
+
+pub(in crate::app) fn map_first_font(candidates: Vec<PathBuf>) -> Option<SystemFont> {
+    candidates.into_iter().find_map(|path| {
+        Some(SystemFont {
+            name: format!(
+                "suisuiview-cjk-{}",
+                sanitize_font_name(&path.to_string_lossy())
+            ),
+            bytes: map_font(&path)?,
         })
     })
 }
 
-fn load_windows_env_korean_font() -> Option<(String, Vec<u8>)> {
-    #[cfg(target_os = "windows")]
-    {
-        let windir = std::env::var_os("WINDIR")?;
-        let fonts_dir = std::path::PathBuf::from(windir).join("Fonts");
-        for file in ["malgun.ttf", "malgunbd.ttf"] {
-            let candidate = fonts_dir.join(file);
-            if let Ok(bytes) = fs::read(&candidate) {
-                return Some((
-                    format!(
-                        "suisuiview-cjk-{}",
-                        sanitize_font_name(&candidate.to_string_lossy())
-                    ),
-                    bytes,
-                ));
-            }
-        }
-    }
-    None
+/// A Korean font is over 10 MB. Mapped, only the glyphs that are drawn come
+/// into memory; bytes read into a `Vec` stay there twice, because egui copies
+/// them. The map is kept until the app ends, like the fonts themselves.
+fn map_font(path: &Path) -> Option<&'static [u8]> {
+    let file = fs::File::open(path).ok()?;
+    // SAFETY: the map is read-only and never unmapped. The files are system
+    // fonts, and Windows does not let a mapped file be cut short.
+    let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+    Some(Box::leak(Box::new(map)))
 }
 
-pub(in crate::app) fn korean_font_candidates() -> &'static [&'static str] {
-    &[
-        "C:\\Windows\\Fonts\\malgun.ttf",
-        "C:\\Windows\\Fonts\\malgunbd.ttf",
-        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-        "/System/Library/Fonts/AppleGothic.ttf",
-        "/usr/share/fonts/opentype/noto/NotoSansCJKkr-Regular.otf",
-        "/usr/share/fonts/opentype/noto/NotoSansKR-Regular.otf",
-        "/usr/share/fonts/truetype/noto/NotoSansKR-Regular.ttf",
-    ]
+pub(in crate::app) fn korean_font_candidates() -> Vec<PathBuf> {
+    font_candidates(
+        &["malgun.ttf", "malgunbd.ttf"],
+        &[
+            "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+            "/System/Library/Fonts/AppleGothic.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJKkr-Regular.otf",
+            "/usr/share/fonts/opentype/noto/NotoSansKR-Regular.otf",
+            "/usr/share/fonts/truetype/noto/NotoSansKR-Regular.ttf",
+        ],
+    )
+}
+
+pub(in crate::app) fn korean_bold_font_candidates() -> Vec<PathBuf> {
+    font_candidates(
+        &["malgunbd.ttf"],
+        &[
+            "/usr/share/fonts/opentype/noto/NotoSansCJKkr-Bold.otf",
+            "/usr/share/fonts/opentype/noto/NotoSansKR-Bold.otf",
+            "/usr/share/fonts/truetype/noto/NotoSansKR-Bold.ttf",
+        ],
+    )
+}
+
+/// Windows fonts by name, in the folder of this Windows first, then the other
+/// systems' files.
+fn font_candidates(windows: &[&str], others: &[&str]) -> Vec<PathBuf> {
+    let installed = std::env::var_os("WINDIR").map(PathBuf::from);
+    installed
+        .into_iter()
+        .chain([PathBuf::from("C:\\Windows")])
+        .flat_map(|root| {
+            let folder = root.join("Fonts");
+            windows.iter().map(move |file| folder.join(file))
+        })
+        .chain(others.iter().map(PathBuf::from))
+        .collect()
 }
 
 pub(in crate::app) fn sanitize_font_name(path: &str) -> String {

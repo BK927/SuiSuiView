@@ -3902,6 +3902,7 @@ dependencies = [
  "image",
  "lcms2",
  "lru",
+ "memmap2",
  "png",
  "pollster",
  "rfd",

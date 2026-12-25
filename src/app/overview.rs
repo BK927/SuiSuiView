@@ -13,21 +13,21 @@
 mod cache;
 pub(in crate::app) mod card;
 pub(in crate::app) mod grid;
+pub(in crate::app) mod header;
 mod worker;
 
 use super::commands::{collect_keyboard_actions, AppCommand, KeyboardAction};
-use super::ui::{icons, theme};
+use super::ui::{fonts, icons, theme};
 use super::{SuiSuiViewApp, ViewMode};
 use crate::core::i18n::I18n;
 use crate::core::source::PageId;
 use crate::core::state::ReadingDirection;
 use crate::core::worker::NavigationDirection;
 use cache::ByteBudgetCache;
-use card::CardLook;
-use egui::{
-    vec2, Align2, CornerRadius, FontId, Rect, Sense, TextureHandle, TextureOptions, Vec2,
-};
+use card::{CardLook, Fit, Line, PICTURE_RATIO};
+use egui::{vec2, Align2, CornerRadius, Rect, Sense, TextureHandle, TextureOptions};
 use grid::{GridLayout, GridStep};
+use header::{Header, HEADER_HEIGHT, MARGIN};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,11 +44,16 @@ const CLOSED_THUMB_CACHE_BUDGET_BYTES: usize = 8 * 1024 * 1024;
 /// Uploads per frame, so a burst of finished thumbnails cannot stall a frame.
 const MAX_THUMB_UPLOADS_PER_FRAME: usize = 6;
 const MAX_OVERVIEW_EVENTS_PER_FRAME: usize = 32;
-const CELL_SIZE: Vec2 = vec2(150.0, 236.0);
-const LABEL_HEIGHT: f32 = 24.0;
-const CELL_GAP: f32 = 14.0;
-const GRID_MARGIN: f32 = 20.0;
-const HEADER_HEIGHT: f32 = 48.0;
+/// The narrowest page, and the room below it for its number.
+const PAGE_WIDTH: f32 = 130.0;
+const PAGE_LABEL: f32 = 30.0;
+const PAGE_GAP: f32 = 20.0;
+/// The narrowest book, and the room below it for two lines of its name.
+const BOOK_WIDTH: f32 = 156.0;
+const BOOK_LABEL: f32 = 50.0;
+const BOOK_GAP: f32 = 22.0;
+/// From the header to the first row, with room for the marks around a card.
+const TOP_ROOM: f32 = 22.0;
 /// Rows requested beyond the viewport, so short scrolls find them ready.
 const OVERSCAN_ROWS: usize = 1;
 
@@ -363,8 +368,9 @@ impl SuiSuiViewApp {
             ),
         };
         let body = Rect::from_min_max(
-            egui::pos2(full.left() + GRID_MARGIN, header.bottom()),
-            egui::pos2(full.right() - GRID_MARGIN, full.bottom()),
+            egui::pos2(full.left() + MARGIN, header.bottom()),
+            // The scroll bar stands in the margin.
+            egui::pos2(full.right() - 6.0, full.bottom()),
         );
         if count == 0 {
             if let Some(message) = self.overview_empty_message(i18n) {
@@ -372,14 +378,20 @@ impl SuiSuiViewApp {
                     body.center(),
                     Align2::CENTER_CENTER,
                     message,
-                    FontId::proportional(16.0),
+                    fonts::text(16.0),
                     theme::TEXT_MUTED,
                 );
             }
             return;
         }
 
-        let layout = GridLayout::new(body.width() - 12.0, CELL_SIZE, CELL_GAP, mirrored);
+        let width = full.width() - 2.0 * MARGIN;
+        let (fit, min_width, label, gap) = match tab {
+            OverviewTab::Pages => (Fit::Page, PAGE_WIDTH, PAGE_LABEL, PAGE_GAP),
+            OverviewTab::Books => (Fit::Cover, BOOK_WIDTH, BOOK_LABEL, BOOK_GAP),
+        };
+        let height = |width: f32| width * PICTURE_RATIO + label;
+        let layout = GridLayout::new(width, min_width, height, gap, mirrored);
         let page_rows = layout.rows_per_page(body.height());
         if let Some(step) = keys.step {
             let overview = &mut self.session.overview;
@@ -405,16 +417,16 @@ impl SuiSuiViewApp {
             .show_viewport(&mut body_ui, |ui, viewport| {
                 ui.set_min_size(vec2(
                     ui.available_width(),
-                    layout.content_height(count) + 16.0,
+                    layout.content_height(count) + 2.0 * TOP_ROOM,
                 ));
-                let origin = ui.max_rect().min + vec2(0.0, 8.0);
+                let origin = ui.max_rect().min + vec2(0.0, TOP_ROOM);
                 if let Some(align) = reveal {
                     let rect = layout.cell_rect(selection).translate(origin.to_vec2());
-                    ui.scroll_to_rect(rect.expand(8.0), align);
+                    ui.scroll_to_rect(rect.expand2(vec2(0.0, TOP_ROOM)), align);
                 }
                 let visible = layout.visible_items(
                     count,
-                    viewport.top() - 8.0,
+                    viewport.top() - TOP_ROOM,
                     viewport.bottom(),
                     OVERSCAN_ROWS,
                 );
@@ -437,9 +449,9 @@ impl SuiSuiViewApp {
                     let look = CardLook {
                         current: current.contains(&index),
                         selected: index == selection,
-                        hovered: response.hovered(),
+                        hover: card::hover(ui, &response),
                     };
-                    paint_cell(ui, rect, texture.as_ref(), look, failed, &label);
+                    paint_cell(ui, rect, texture.as_ref(), fit, look, failed, &label);
                     if let Some(tooltip) = tooltip {
                         response.on_hover_text(tooltip);
                     }
@@ -464,75 +476,31 @@ impl SuiSuiViewApp {
         }
     }
 
-    /// The tab strip, the item count and a close button. Returns a clicked tab.
+    /// The book's name, the tabs and a close button. Returns a clicked tab.
     fn paint_overview_header(
         &mut self,
         ui: &mut egui::Ui,
         rect: Rect,
         i18n: I18n,
     ) -> Option<OverviewTab> {
-        let painter = ui.painter().clone();
-        let mut x = rect.left() + GRID_MARGIN;
+        let mut header = Header::new(ui, rect);
+        let close = header.icon(icons::DISMISS, &i18n.text("overview.close"), false, true);
+        if let Some(source) = self.session.source.as_ref() {
+            header.title(source.title(), false);
+        }
         let mut clicked = None;
-        for (tab, label) in [
-            (OverviewTab::Pages, i18n.text("overview.tab.pages")),
-            (OverviewTab::Books, i18n.text("overview.tab.books")),
+        for (tab, key) in [
+            (OverviewTab::Pages, "overview.tab.pages"),
+            (OverviewTab::Books, "overview.tab.books"),
         ] {
-            let galley =
-                painter.layout_no_wrap(label, FontId::proportional(15.0), theme::TEXT_PRIMARY);
-            let tab_rect = Rect::from_min_size(
-                egui::pos2(x, rect.center().y - 15.0),
-                vec2(galley.size().x + 24.0, 30.0),
-            );
-            let response = ui.interact(
-                tab_rect,
-                ui.id().with(("overview_tab", tab == OverviewTab::Books)),
-                Sense::CLICK,
-            );
             let active = self.session.overview.tab == tab;
-            let fill = if active {
-                theme::CONTROL_FILL_ACTIVE
-            } else if response.hovered() {
-                theme::CONTROL_FILL_HOVER
-            } else {
-                theme::CONTROL_FILL
-            };
-            painter.rect_filled(tab_rect, CornerRadius::same(6), fill);
-            painter.galley(
-                tab_rect.center() - galley.size() * 0.5,
-                galley,
-                theme::TEXT_PRIMARY,
-            );
+            let response = header.tab(&i18n.text(key), active, theme::ACCENT_HOVER);
             if response.clicked() {
                 clicked = Some(tab);
             }
-            x = tab_rect.right() + 8.0;
         }
-
-        let close_rect = Rect::from_center_size(
-            egui::pos2(rect.right() - GRID_MARGIN - 15.0, rect.center().y),
-            vec2(30.0, 30.0),
-        );
-        let close = ui.interact(close_rect, ui.id().with("overview_close"), Sense::CLICK);
-        if close.hovered() {
-            painter.rect_filled(close_rect, CornerRadius::same(6), theme::CONTROL_FILL_HOVER);
-        }
-        painter.text(
-            close_rect.center(),
-            Align2::CENTER_CENTER,
-            icons::DISMISS,
-            icons::icon_font(icons::IconStyle::Regular, 18.0),
-            theme::TEXT_PRIMARY,
-        );
-        let close_clicked = close.on_hover_text(i18n.text("overview.close")).clicked();
-        painter.text(
-            egui::pos2(close_rect.left() - 12.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            i18n.text("overview.hint"),
-            FontId::proportional(12.5),
-            theme::TEXT_MUTED,
-        );
-        if close_clicked {
+        header.hint(&i18n.text("overview.hint"));
+        if close.clicked() {
             self.close_overview();
         }
         clicked
@@ -680,39 +648,52 @@ fn paint_cell(
     ui: &egui::Ui,
     rect: Rect,
     texture: Option<&TextureHandle>,
+    fit: Fit,
     look: CardLook,
     failed: bool,
     label: &str,
 ) {
-    let (picture, label_rect) = card::paint_card(ui, rect, LABEL_HEIGHT, texture, look);
+    let place = vec2(rect.width(), rect.width() * PICTURE_RATIO);
+    let place = Rect::from_min_size(rect.min, place);
+    let round = match fit {
+        Fit::Page => 4,
+        Fit::Cover => 8,
+    };
+    let picture = card::paint_picture(ui, place, texture, fit, round, look);
     let painter = ui.painter();
     if failed && texture.is_none() {
         painter.text(
             picture.center(),
             Align2::CENTER_CENTER,
             "!",
-            FontId::proportional(22.0),
+            fonts::text(22.0),
             theme::TEXT_MUTED,
         );
     }
-    let color = if look.current {
-        theme::TEXT_PRIMARY
-    } else {
-        theme::TEXT_MUTED
+    if fit == Fit::Cover {
+        let below = Rect::from_min_max(place.left_bottom() + vec2(0.0, 10.0), rect.max);
+        let line = Line {
+            font: fonts::bold(13.0),
+            color: theme::TEXT_PRIMARY,
+            rows: 2,
+            align: egui::Align::Min,
+        };
+        card::paint_text(ui, below, label, line);
+        return;
+    }
+    let center = place.center_bottom() + vec2(0.0, 18.0);
+    let (font, color) = match (look.current, look.selected) {
+        (true, _) => (fonts::bold(12.0), egui::Color32::WHITE),
+        (false, true) => (fonts::bold(12.5), theme::TEXT_PRIMARY),
+        (false, false) => (fonts::text(12.5), theme::TEXT_MUTED),
     };
-    let galley = painter.layout(
-        label.to_owned(),
-        FontId::proportional(13.0),
-        color,
-        label_rect.width(),
-    );
-    let text_pos = egui::pos2(
-        label_rect.center().x - galley.size().x.min(label_rect.width()) * 0.5,
-        label_rect.top() + 3.0,
-    );
-    painter
-        .with_clip_rect(label_rect)
-        .galley(text_pos, galley, color);
+    let number = painter.layout_no_wrap(label.to_owned(), font, color);
+    let at = Rect::from_center_size(center, number.size());
+    if look.current {
+        let mark = Rect::from_center_size(center, vec2(at.width() + 18.0, 20.0));
+        painter.rect_filled(mark, CornerRadius::same(10), theme::ACCENT_HOVER);
+    }
+    painter.galley(at.min, number, color);
 }
 
 #[cfg(test)]

@@ -6,13 +6,12 @@ use crate::core::i18n::Language;
 use crate::core::state::StateStore;
 use std::path::Path;
 
-const SIZE: egui::Vec2 = egui::vec2(1400.0, 900.0);
-
 pub(in crate::app) struct Screen {
     pub(in crate::app) app: SuiSuiViewApp,
     ctx: egui::Context,
     texts: Vec<(String, egui::Pos2)>,
     time: f64,
+    size: egui::Vec2,
 }
 
 impl Screen {
@@ -32,22 +31,28 @@ impl Screen {
             ctx,
             texts: Vec::new(),
             time: 0.0,
+            size: egui::vec2(1400.0, 900.0),
         };
         screen.settle();
         screen
     }
 
     /// Menus are laid out in one frame and drawn in the next.
-    fn settle(&mut self) {
+    pub(in crate::app) fn settle(&mut self) {
         for _ in 0..4 {
             self.frame(Vec::new());
         }
     }
 
+    pub(in crate::app) fn resize(&mut self, size: egui::Vec2) {
+        self.size = size;
+        self.settle();
+    }
+
     fn frame(&mut self, events: Vec<egui::Event>) {
         self.time += 0.1;
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
             time: Some(self.time),
             events,
             ..Default::default()

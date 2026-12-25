@@ -13,6 +13,10 @@ pub(in crate::app) const INPUT_FILL: Color32 = Color32::from_rgb(20, 22, 26);
 pub(in crate::app) const ACCENT: Color32 = Color32::from_rgb(190, 24, 70);
 pub(in crate::app) const ACCENT_HOVER: Color32 = Color32::from_rgb(214, 38, 88);
 pub(in crate::app) const SELECT_STROKE: Color32 = Color32::from_rgb(16, 151, 205);
+/// Text on a ground tinted with `SELECT_STROKE`.
+pub(in crate::app) const SELECT_TEXT: Color32 = Color32::from_rgb(99, 187, 222);
+/// A line between parts of one surface.
+pub(in crate::app) const HAIRLINE: Color32 = Color32::from_rgb(36, 39, 44);
 pub(in crate::app) const SUBTLE_STROKE: Color32 = Color32::from_rgb(70, 74, 82);
 pub(in crate::app) const TEXT_PRIMARY: Color32 = Color32::from_rgb(235, 238, 242);
 pub(in crate::app) const TEXT_MUTED: Color32 = Color32::from_rgb(168, 172, 180);

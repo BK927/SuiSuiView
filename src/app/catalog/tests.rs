@@ -6,6 +6,7 @@ use super::thumbnails::{Thumbnail, ThumbnailCache, ThumbnailKey};
 use super::{CatalogPanel, CatalogView, Progress};
 use crate::app::overview::grid::GridStep;
 use crate::app::test_plugin_fake::fake;
+use crate::app::test_screen::Screen;
 use crate::core::i18n::{I18n, Language};
 use crate::core::plugin::host::{HostConfig, PluginHost};
 use crate::core::plugin::locator::RemoteBookLocation;
@@ -395,6 +396,83 @@ fn a_book_is_picked_with_the_keys_and_the_list_is_kept_for_the_way_back() {
     }
     assert_eq!(lists(), before, "coming back asks the plugin for nothing");
     assert_eq!(panel.view.as_ref().unwrap().selection, 1);
+
+    runtime::replace(None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Turns on plugins that each offer `lists` under the same names.
+fn install_lists(plugins: &[(&str, &[&str])]) -> std::path::PathBuf {
+    let root = temp_test_dir("catalog-lists");
+    for (name, lists) in plugins {
+        let dir = root.join(name.to_lowercase());
+        std::fs::create_dir_all(&dir).unwrap();
+        let lists: Vec<Value> = lists
+            .iter()
+            .map(|title| json!({ "id": title.to_lowercase(), "title": title, "source": "web" }))
+            .collect();
+        let manifest = json!({
+            "id": name.to_lowercase(), "name": name, "version": "1", "protocol": "1",
+            "command": "plugin.exe",
+            "contributes": {
+                "sources": [{ "id": "web", "scheme": name.to_lowercase() }],
+                "catalogs": lists
+            }
+        });
+        std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+        std::fs::write(dir.join("plugin.exe"), b"").unwrap();
+    }
+    let enabled = plugins
+        .iter()
+        .map(|(name, _)| name.to_lowercase())
+        .collect();
+    let registry = PluginRegistry::scan(&root);
+    let runtime = PluginRuntime::with_registry(Some(registry), enabled, Language::EnUs);
+    for (name, _) in plugins {
+        runtime.insert_host(
+            &name.to_lowercase(),
+            fake_host(catalog_plugin(png_bytes())).0,
+        );
+    }
+    runtime::replace(Some(Arc::new(runtime)));
+    root
+}
+
+#[test]
+fn every_list_is_reached_from_the_header() {
+    let _runtime = runtime_lock();
+    let root = install_lists(&[("Alpha", &["Fresh", "Classics"]), ("Beta", &["Shelf"])]);
+    let mut screen = Screen::new(&root.join("profile"));
+    let ctx = screen.app.egui_ctx.clone();
+    screen.app.open_catalog(&ctx);
+    screen.settle();
+    let shown = |screen: &Screen| {
+        let entry = &screen.app.catalog.view.as_ref().unwrap().entry;
+        (entry.plugin_id.clone(), entry.catalog_id.clone())
+    };
+    let is = |plugin: &str, list: &str| (plugin.to_owned(), list.to_owned());
+    assert_eq!(shown(&screen), is("alpha", "fresh"));
+
+    // The lists of one plugin are tabs, those of the others are behind its name.
+    screen.click("Classics");
+    assert_eq!(shown(&screen), is("alpha", "classics"));
+    assert!(!screen.shows("Shelf"));
+    screen.click("Alpha");
+    screen.click("Beta · Shelf");
+    assert_eq!(shown(&screen), is("beta", "shelf"));
+    assert!(!screen.shows("Classics"));
+
+    // Tabs that find no room move there as well, except the open one.
+    screen.click("Beta");
+    screen.click("Alpha · Classics");
+    screen.resize(egui::vec2(400.0, 600.0));
+    assert!(screen.shows("Classics") && !screen.shows("Fresh"));
+    screen.click("Alpha");
+    screen.click("Alpha · Fresh");
+    assert_eq!(shown(&screen), is("alpha", "fresh"));
+
+    screen.click(&crate::app::ui::icons::LIST.to_string());
+    assert!(screen.app.settings.catalog_as_list);
 
     runtime::replace(None);
     let _ = std::fs::remove_dir_all(&root);

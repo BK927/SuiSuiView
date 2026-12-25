@@ -53,6 +53,8 @@ image.workspace = true
 gif.workspace = true
 lcms2.workspace = true
 lru.workspace = true
+# Also in the tree through resvg: system fonts are mapped, not read.
+memmap2 = "0.9"
 png.workspace = true
 pollster.workspace = true
 rfd = "0.15"

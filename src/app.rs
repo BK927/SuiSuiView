@@ -135,7 +135,9 @@ use commands::command_for_shortcut;
 use commands::AppCommand;
 pub(in crate::app) use keyboard::KeyboardLayer;
 #[cfg(test)]
-use platform::{korean_font_candidates, load_first_existing_font, sanitize_font_name};
+use platform::{
+    korean_bold_font_candidates, korean_font_candidates, map_first_font, sanitize_font_name,
+};
 const STATE_SAVE_DEBOUNCE: Duration = Duration::from_millis(750);
 pub(in crate::app) const TEXTURE_PRESENT_REPAINT_DELAY: Duration = Duration::from_millis(16);
 pub(in crate::app) const SIBLING_BOOK_TURN_REPAINT_DELAY: Duration = Duration::from_millis(16);
@@ -1147,7 +1149,8 @@ mod tests {
         adjacent_sibling_book_paths, adjacent_sibling_book_paths_ordered, apply_effects_to_image,
         best_page_key_excluding_preview_fallback_in_cache, best_page_key_in_cache,
         command_for_shortcut, double_spread_indices, final_quality_page_key_in_cache,
-        korean_font_candidates, load_first_existing_font, lower_resolution_page_keys,
+        korean_bold_font_candidates, korean_font_candidates, lower_resolution_page_keys,
+        map_first_font,
         ordered_spread_indices, page_cache_state_from_hit, platform,
         prepared_target_intent_for_view, preview_prefetch_indices, relative_difference,
         sanitize_font_name, should_allow_cpu_display_upscale, sibling_book_path,
@@ -2346,10 +2349,12 @@ mod tests {
     #[test]
     fn loads_a_system_korean_font_on_windows() {
         if cfg!(target_os = "windows") {
-            let Some((_name, bytes)) = load_first_existing_font(korean_font_candidates()) else {
+            let Some(regular) = map_first_font(korean_font_candidates()) else {
                 panic!("Windows should provide a Korean UI fallback font");
             };
-            assert!(!bytes.is_empty());
+            assert!(!regular.bytes.is_empty());
+            let bold = map_first_font(korean_bold_font_candidates());
+            assert!(bold.is_some_and(|bold| bold.name != regular.name));
         }
     }
 

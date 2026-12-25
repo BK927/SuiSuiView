@@ -6,6 +6,7 @@ mod bookmark_thumbnail_worker;
 mod bookmark_thumbnails;
 mod bookmarks;
 pub(in crate::app) mod dialog;
+pub(in crate::app) mod fonts;
 pub(in crate::app) mod icons;
 mod page_seek_bar;
 mod path_labels;
