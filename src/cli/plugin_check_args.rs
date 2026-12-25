@@ -262,6 +262,14 @@ fn check_catalog(
             group.id, group.default, group.style
         );
     }
+    let ids = |ids: Vec<&String>| format!("{ids:?}");
+    println!(
+        "  look: {:?}, color {:?}, columns {}, buttons {} (never pressed here)",
+        description.view,
+        description.color,
+        ids(description.columns.iter().map(|it| &it.id).collect()),
+        ids(description.buttons.iter().map(|it| &it.id).collect()),
+    );
     let search = search.unwrap_or_default().trim();
     if !search.is_empty() && description.search.is_none() {
         return Err("the catalog offers no search, so SuiSuiView would not send one".to_owned());
@@ -279,10 +287,20 @@ fn check_catalog(
         page.items.len(),
         page.next_cursor.is_some()
     );
+    for section in &page.sections {
+        println!(
+            "  section {:?} {:?}: {} items",
+            section.kind,
+            section.title,
+            section.items.len()
+        );
+    }
     for item in page.items.iter().take(LISTED_ITEMS) {
         println!("  {} -> {}", item.title, item.locator);
     }
-    if let Some(thumbnail) = page.items.iter().find_map(|item| item.thumbnail.as_deref()) {
+    let above = page.sections.iter().flat_map(|section| &section.items);
+    let mut listed = page.items.iter().chain(above);
+    if let Some(thumbnail) = listed.find_map(|item| item.thumbnail.as_deref()) {
         let started = Instant::now();
         let attachment = catalog::read_thumbnail(host, thumbnail)
             .map_err(|error| format!("catalog/readThumbnail failed: {error}"))?;

@@ -496,6 +496,12 @@ in that menu. One window shows what it is and which program it starts;
   you read. Click one to open it, or use the arrow keys and Enter; Escape goes
   back to the book you were reading. If the plugin offers a search, `/` or
   `Ctrl+F` goes to it, and Enter searches.
+- A plugin can give its list a look of its own: a colour, a front page with a
+  banner, a ranking and the books you have begun, a board with columns, or a
+  gallery. On a board in a wide window the first click shows an item beside the
+  list and the second opens it. Buttons a plugin adds, such as Recommend, are
+  also in the right-click menu of an item. "Continue reading" is filled by
+  SuiSuiView; the plugin does not learn what you read there.
 - While a book from a list is open, a button beside Open returns to the list,
   which is still where you left it.
 - More is loaded as you scroll. After three pages in a row with nothing to show,

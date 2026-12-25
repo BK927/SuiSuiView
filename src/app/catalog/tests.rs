@@ -1,8 +1,11 @@
 //! Drives the catalog view and thumbnail cache against a fake plugin served
 //! through the process-wide runtime. One test owns the global runtime.
 
-use super::browse::{picture_of, Keys, Look, Outcome};
-use super::thumbnails::{Thumbnail, ThumbnailCache, ThumbnailKey};
+mod look;
+
+use super::browse::{Keys, Look, Outcome};
+use super::cells::picture_of;
+use super::thumbnails::{Thumbnail, ThumbnailCache, ThumbnailKey, COVER_EDGE};
 use super::{CatalogPanel, CatalogView, Progress};
 use crate::app::overview::grid::GridStep;
 use crate::app::test_plugin_fake::fake;
@@ -286,7 +289,7 @@ fn the_catalog_view_loads_pages_filters_and_thumbnails_through_the_runtime() {
     let hidden = picture_of(
         &ctx,
         "synth",
-        &item,
+        item.thumbnail.as_deref().map(|it| (it, COVER_EDGE)),
         &mut thumbnails,
         false,
         DecodeOptions::default(),
@@ -300,6 +303,7 @@ fn the_catalog_view_loads_pages_filters_and_thumbnails_through_the_runtime() {
 
     // Shown thumbnails are fetched once, decoded and uploaded.
     let key = ThumbnailKey {
+        edge: COVER_EDGE,
         plugin_id: "synth".into(),
         thumbnail: "thumb:gray".into(),
     };

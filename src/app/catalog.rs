@@ -3,29 +3,36 @@
 //! starts and polls them, `browse` draws.
 
 mod badges;
+mod board;
 mod browse;
+mod buttons;
+mod cells;
+mod front;
+mod gallery;
 #[cfg(test)]
 pub(in crate::app) mod tests;
 mod thumbnails;
 
 use self::browse::{Keys, Look, Outcome};
+use self::buttons::{Notice, Pressed};
+use self::front::Begun;
 use self::thumbnails::ThumbnailCache;
 use super::background_job::BackgroundJob;
 use super::keyboard::KeyboardLayer;
 use super::settings_plugins::plugin_locale;
-use super::ui::theme;
+use super::ui::theme::{self, Accent};
 use super::SuiSuiViewApp;
 use crate::core::i18n::I18n;
 use crate::core::plugin::catalog::{
-    self, CatalogDescription, CatalogItem, CatalogPage, CatalogQuery,
+    self, ButtonResult, CatalogDescription, CatalogItem, CatalogPage, CatalogQuery, Rgb, Section,
 };
 use crate::core::plugin::locator::RemoteBookLocation;
-use crate::core::plugin::manifest::SourceKind;
 use crate::core::plugin::runtime::{self, CatalogEntry};
 use egui::RichText;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 const MAX_EMPTY_AUTO_PAGES: u32 = 3;
 
@@ -39,6 +46,11 @@ pub(in crate::app) struct CatalogPanel {
     revealed: HashSet<String>,
     thumbnails: ThumbnailCache,
     progress: HashMap<String, Progress>,
+    /// What the user has begun to read from any plugin, the latest first.
+    begun: Vec<Begun>,
+    /// Pictures of the books that were listed, by the path they open: a
+    /// reading record holds none.
+    covers: HashMap<String, String>,
     /// The book behind the list, marked in it.
     open_book: Option<PathBuf>,
     /// The pass that opened the list.
@@ -47,16 +59,26 @@ pub(in crate::app) struct CatalogPanel {
 
 struct CatalogView {
     entry: CatalogEntry,
-    description: Option<CatalogDescription>,
+    description: Option<Arc<CatalogDescription>>,
     /// What the items answer: the chosen filters and the search.
     query: CatalogQuery,
     /// What is written in the search field, searched for with Enter.
     typed: String,
+    /// What stands above the items, and the first item shown in each of them.
+    sections: Vec<Section>,
+    turned: Vec<usize>,
+    items_title: String,
     items: Vec<CatalogItem>,
+    /// The user wants covers although the plugin prefers a board.
+    as_covers: bool,
     next_cursor: Option<Value>,
     error: Option<String>,
     describe: BackgroundJob<Result<CatalogDescription, String>>,
     list: BackgroundJob<Result<CatalogPage, String>>,
+    /// The plugin's button that is at work, and what the last one came to.
+    button: BackgroundJob<Result<ButtonResult, String>>,
+    pressed: String,
+    notice: Option<Notice>,
     /// Whether the running list job appends a page or replaces the items.
     appending: bool,
     /// The last thing that failed was asking what can be chosen.
@@ -68,6 +90,8 @@ struct CatalogView {
     /// The item the keyboard is on, drawn once a key was used.
     selection: usize,
     selection_shown: bool,
+    /// The book to select again once the list was refreshed.
+    keep_selected: Option<String>,
     /// Scroll the selection into view on the next frame.
     reveal_selection: bool,
 }
@@ -79,22 +103,54 @@ impl CatalogView {
             description: None,
             query: CatalogQuery::default(),
             typed: String::new(),
+            sections: Vec::new(),
+            turned: Vec::new(),
+            items_title: String::new(),
             items: Vec::new(),
+            as_covers: false,
             next_cursor: None,
             error: None,
             describe: BackgroundJob::default(),
             list: BackgroundJob::default(),
+            button: BackgroundJob::default(),
+            pressed: String::new(),
+            notice: None,
             appending: false,
             describe_failed: false,
             empty_pages: 0,
             selection: 0,
             selection_shown: false,
+            keep_selected: None,
             reveal_selection: false,
         }
     }
 
     fn loading(&self) -> bool {
         self.describe.pending() || self.list.pending()
+    }
+
+    /// The plugin's own colour, if it has one.
+    fn accent(&self) -> Accent {
+        let color = self.description.as_ref().and_then(|it| it.color);
+        color.map_or_else(Accent::default, |Rgb(red, green, blue)| {
+            Accent::new(egui::Color32::from_rgb(red, green, blue))
+        })
+    }
+
+    fn start_button(&mut self, ctx: &egui::Context, pressed: Pressed) {
+        if self.button.pending() {
+            return;
+        }
+        self.notice = None;
+        self.pressed = pressed.button.label;
+        let (button, locator) = (pressed.button.id, pressed.locator);
+        let plugin_id = self.entry.plugin_id.clone();
+        let catalog_id = self.entry.catalog_id.clone();
+        self.button.request(ctx, move || {
+            let host = enabled_host(&plugin_id)?;
+            catalog::run_button(&host, &catalog_id, &button, &locator)
+                .map_err(|error| error.to_string())
+        });
     }
 
     fn start_describe(&mut self, ctx: &egui::Context) {
@@ -118,10 +174,13 @@ impl CatalogView {
             None
         };
         if !append {
+            self.sections.clear();
+            self.turned.clear();
             self.items.clear();
             self.next_cursor = None;
             self.empty_pages = 0;
             self.selection = 0;
+            self.keep_selected = None;
         }
         let plugin_id = self.entry.plugin_id.clone();
         let catalog_id = self.entry.catalog_id.clone();
@@ -143,7 +202,23 @@ impl CatalogView {
         self.start_list(ctx, false);
     }
 
-    fn poll(&mut self, ctx: &egui::Context) {
+    /// Returns whether items arrived.
+    fn poll(&mut self, ctx: &egui::Context) -> bool {
+        if let Some(result) = self.button.poll() {
+            let result = result.and_then(|result| result);
+            let refresh = result.as_ref().is_ok_and(|done| done.refresh);
+            let result = result.map(|done| done.message);
+            let button = std::mem::take(&mut self.pressed);
+            self.notice = Some(Notice::new(ctx, button, result));
+            if refresh {
+                let selected = self.items.get(self.selection);
+                let selected = selected.filter(|_| self.selection_shown);
+                let selected = selected.map(|item| item.locator.clone());
+                self.start_list(ctx, false);
+                self.keep_selected = selected;
+            }
+        }
+        let mut arrived = false;
         if let Some(result) = self.describe.poll() {
             match result.and_then(|result| result) {
                 Ok(description) => {
@@ -152,7 +227,7 @@ impl CatalogView {
                         self.query.search.clear();
                         self.typed.clear();
                     }
-                    self.description = Some(description);
+                    self.description = Some(Arc::new(description));
                     self.start_list(ctx, false);
                 }
                 Err(error) => {
@@ -164,8 +239,11 @@ impl CatalogView {
         if let Some(result) = self.list.poll() {
             match result.and_then(|result| result) {
                 Ok(page) => {
+                    arrived = true;
                     if !self.appending {
                         self.items.clear();
+                        self.sections = page.sections;
+                        self.items_title = page.items_title;
                     }
                     self.empty_pages = if page.items.is_empty() {
                         self.empty_pages + 1
@@ -174,10 +252,18 @@ impl CatalogView {
                     };
                     self.items.extend(page.items);
                     self.next_cursor = page.next_cursor;
+                    if let Some(kept) = self.keep_selected.take() {
+                        let mut items = self.items.iter();
+                        if let Some(index) = items.position(|item| item.locator == kept) {
+                            self.selection = index;
+                            self.reveal_selection = true;
+                        }
+                    }
                 }
                 Err(error) => self.error = Some(error),
             }
         }
+        arrived
     }
 
     fn retry(&mut self, ctx: &egui::Context) {
@@ -190,15 +276,7 @@ impl CatalogView {
     }
 
     fn book_path(&self, item: &CatalogItem) -> PathBuf {
-        match self.entry.source_kind {
-            SourceKind::Remote => RemoteBookLocation {
-                plugin_id: self.entry.plugin_id.clone(),
-                source_id: self.entry.source_id.clone(),
-                locator: item.locator.clone(),
-            }
-            .to_path(),
-            SourceKind::FileBacked => PathBuf::from(&item.locator),
-        }
+        browse::book_path(&self.entry, item)
     }
 }
 
@@ -293,12 +371,14 @@ impl SuiSuiViewApp {
         }
         self.session.edge_prompt = None;
         self.catalog.progress = self.catalog_progress();
+        self.catalog.begun = self.catalog_begun();
         self.catalog.open_book = self
             .session
             .source
             .as_ref()
             .map(|source| source.source_path().to_path_buf());
         self.catalog.open(ctx, self.plugin_catalogs(), wanted);
+        self.catalog.keep_covers();
         self.catalog.opened_pass = Some(ctx.cumulative_pass_nr());
         ctx.request_repaint();
     }
@@ -358,6 +438,28 @@ impl SuiSuiViewApp {
             }
         }
         progress
+    }
+
+    /// Books of plugins that are not read to the end, the latest first.
+    fn catalog_begun(&self) -> Vec<Begun> {
+        let records = self.store.recent_books(PROGRESS_BOOKS);
+        let begun = records.into_iter().filter_map(|record| {
+            let path = PathBuf::from(record.known_paths.last()?);
+            let book = RemoteBookLocation::parse(&path)?;
+            let progress = Progress::new(record.last_page, record.total_pages)?;
+            (!progress.finished()).then(|| Begun {
+                path,
+                item: CatalogItem {
+                    locator: book.locator,
+                    title: record.title,
+                    ..CatalogItem::default()
+                },
+                progress,
+                plugin_id: book.plugin_id,
+                source_id: book.source_id,
+            })
+        });
+        begun.collect()
     }
 
     /// Draws the list in place of the viewer.

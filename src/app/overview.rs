@@ -466,6 +466,7 @@ impl SuiSuiViewApp {
                         current: current.contains(&index),
                         selected: index == selection,
                         hover: card::hover(ui, &response),
+                        ..CardLook::default()
                     };
                     paint_cell(ui, rect, texture.as_ref(), fit, look, failed, &label);
                     if let Some(tooltip) = tooltip {

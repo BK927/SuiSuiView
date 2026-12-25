@@ -1,6 +1,7 @@
 //! The short labels a plugin puts on an item, such as "New".
 
-use crate::app::ui::{fonts, theme};
+use crate::app::ui::fonts;
+use crate::app::ui::theme::{self, Accent};
 use crate::core::plugin::catalog::Badge;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{pos2, vec2, Color32, CornerRadius, Pos2, Rect, TextFormat};
@@ -20,7 +21,14 @@ pub(super) fn width(ui: &egui::Ui, badges: &[Badge]) -> f32 {
 
 /// Paints badges from `at` to the right as far as `room` reaches. Those without
 /// `highlight` stand on `ground`.
-pub(super) fn paint(ui: &egui::Ui, at: Pos2, room: f32, badges: &[Badge], ground: Color32) {
+pub(super) fn paint(
+    ui: &egui::Ui,
+    at: Pos2,
+    room: f32,
+    badges: &[Badge],
+    ground: Color32,
+    accent: Accent,
+) {
     let end = at.x + room;
     let mut x = at.x;
     for (index, badge) in badges.iter().enumerate() {
@@ -36,11 +44,7 @@ pub(super) fn paint(ui: &egui::Ui, at: Pos2, room: f32, badges: &[Badge], ground
         if rect.right() > end + 0.5 {
             break;
         }
-        let fill = if badge.highlight {
-            theme::SELECT_STROKE
-        } else {
-            ground
-        };
+        let fill = if badge.highlight { accent.mark } else { ground };
         let round = CornerRadius::same(5);
         ui.painter().rect_filled(rect, round, fill);
         let text = rect.center() - galley.size() * 0.5;

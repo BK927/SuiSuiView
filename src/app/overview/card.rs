@@ -2,7 +2,7 @@
 //! so both read as one screen. The picture is the card: nothing is drawn around
 //! it, and its marks follow its edges.
 
-use crate::app::ui::theme;
+use crate::app::ui::theme::{self, Accent};
 use egui::epaint::{RectShape, Shadow};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
@@ -36,6 +36,7 @@ pub(in crate::app) struct CardLook {
     pub(in crate::app) selected: bool,
     /// From 0 to 1 while the pointer arrives.
     pub(in crate::app) hover: f32,
+    pub(in crate::app) accent: Accent,
 }
 
 /// How far the pointer's arrival on `response` has been drawn.
@@ -66,8 +67,7 @@ pub(in crate::app) fn paint_picture(
         Fit::Page => picture,
         Fit::Cover => area,
     };
-    let lift = HOVER_LIFT * look.hover;
-    let shown = card.expand(lift);
+    let shown = lifted(card, look);
     if look.hover > 0.0 {
         let shadow = Shadow {
             offset: [0, 10],
@@ -95,12 +95,17 @@ pub(in crate::app) fn paint_picture(
     card
 }
 
+/// Where a card is while the pointer lifts it.
+pub(in crate::app) fn lifted(card: Rect, look: CardLook) -> Rect {
+    card.expand(HOVER_LIFT * look.hover)
+}
+
 /// The marks around a card: the open one, and where the keyboard is.
 pub(in crate::app) fn paint_rings(ui: &egui::Ui, card: Rect, round: u8, look: CardLook) {
     let mut ring = 3.0;
     for (on, color) in [
         (look.current, theme::ACCENT_HOVER),
-        (look.selected, theme::SELECT_STROKE),
+        (look.selected, look.accent.mark),
     ] {
         if on {
             ui.painter().rect_stroke(
@@ -140,6 +145,41 @@ pub(in crate::app) fn paint_shade(ui: &egui::Ui, cover: Rect, height: f32, round
         mesh.add_triangle(0, index - 1, index);
     }
     ui.painter().add(mesh);
+}
+
+/// A colour that fades across `rect`: left top, right top, left bottom and
+/// right bottom.
+pub(in crate::app) fn paint_fade(ui: &egui::Ui, rect: Rect, corners: [Color32; 4]) {
+    let mut mesh = egui::Mesh::default();
+    let at = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.left_bottom(),
+        rect.right_bottom(),
+    ];
+    for (at, color) in at.into_iter().zip(corners) {
+        mesh.colored_vertex(at, color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(2, 1, 3);
+    ui.painter().add(mesh);
+}
+
+/// Fills `area` with the middle of a picture, whatever is lost at its sides.
+pub(in crate::app) fn paint_backdrop(
+    ui: &egui::Ui,
+    area: Rect,
+    texture: &TextureHandle,
+    tint: Color32,
+) {
+    let size = texture.size_vec2();
+    if size.x <= 0.0 || size.y <= 0.0 {
+        return;
+    }
+    let scale = (area.width() / size.x).max(area.height() / size.y);
+    let shown = area.size() / (size * scale);
+    let uv = Rect::from_center_size(pos2(0.5, 0.5), shown);
+    ui.painter().image(texture.id(), area, uv, tint);
 }
 
 /// Where a picture of `size` goes in `area`, and which part of it is shown.

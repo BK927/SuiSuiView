@@ -4,6 +4,13 @@
 //! Labels arrive already localized: the plugin learned the locale in
 //! `initialize`.
 
+mod parts;
+
+pub use self::parts::{
+    ButtonResult, Category, Column, ItemButton, ItemsView, Rgb, Section, SectionKind, MAX_BUTTONS,
+    MAX_COLUMNS, MAX_SECTIONS, MAX_SECTION_ITEMS, MAX_TAGS,
+};
+
 use super::host::{Attachment, PluginError, PluginHost};
 use super::protocol::method;
 use serde::de::DeserializeOwned;
@@ -15,6 +22,7 @@ use std::time::Duration;
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(30);
 const LIST_TIMEOUT: Duration = Duration::from_secs(60);
 const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(30);
+const BUTTON_TIMEOUT: Duration = Duration::from_secs(30);
 /// Items kept from one `catalog/list` page; more is a plugin bug, and the
 /// panel should not grow without bound.
 pub const MAX_ITEMS_PER_PAGE: usize = 500;
@@ -26,6 +34,11 @@ pub struct CatalogDescription {
     pub filters: Vec<FilterGroup>,
     /// `None`: the catalog cannot be searched, and no query is ever sent.
     pub search: Option<CatalogSearch>,
+    /// Marks what is chosen, instead of the app's own colour.
+    pub color: Option<Rgb>,
+    pub view: ItemsView,
+    pub columns: Vec<Column>,
+    pub buttons: Vec<ItemButton>,
 }
 
 impl CatalogDescription {
@@ -82,12 +95,16 @@ pub struct FilterOption {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CatalogPage {
+    /// Above the items, on the first page only.
+    pub sections: Vec<Section>,
+    /// Over the items, where sections stand above them.
+    pub items_title: String,
     pub items: Vec<CatalogItem>,
     /// Opaque cursor for the next page; `None` at the end.
     pub next_cursor: Option<Value>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogItem {
     /// Locator for the catalog's source.
@@ -105,8 +122,27 @@ pub struct CatalogItem {
     /// Reference for `catalog/readThumbnail`.
     #[serde(default)]
     pub thumbnail: Option<String>,
-    #[serde(default, deserialize_with = "null_is_empty")]
+    #[serde(default, deserialize_with = "null_is_default")]
     pub badges: Vec<Badge>,
+    /// A few sentences, where there is room for them.
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default, deserialize_with = "null_is_default")]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub category: Option<Category>,
+    #[serde(default)]
+    pub comments: Option<u32>,
+    /// What a board shows in its columns, by `Column::id`.
+    #[serde(default, deserialize_with = "null_is_default")]
+    pub values: BTreeMap<String, String>,
+    /// A wide picture for a banner, for `catalog/readThumbnail`.
+    #[serde(default)]
+    pub picture: Option<String>,
+    /// Width and height of the thumbnail, so a gallery can place it before it
+    /// has arrived.
+    #[serde(default)]
+    pub thumbnail_size: Option<[u32; 2]>,
 }
 
 /// A word or two on an item, such as "New".
@@ -150,18 +186,42 @@ pub struct CatalogQuery {
     pub search: String,
 }
 
-/// Some JSON writers put `null` where a list is empty.
-fn null_is_empty<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+/// Some JSON writers put `null` where there is nothing.
+fn null_is_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
+    T: Deserialize<'de> + Default,
 {
-    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// The items that can be opened, with what they carry kept in bounds.
+fn kept_items(items: Vec<CatalogItem>, limit: usize) -> Vec<CatalogItem> {
+    let mut items: Vec<CatalogItem> = items
+        .into_iter()
+        .filter(|item| !item.locator.is_empty())
+        .take(limit)
+        .collect();
+    for item in &mut items {
+        item.badges.retain(|badge| !badge.label.is_empty());
+        item.badges.truncate(MAX_BADGES);
+        item.tags.retain(|tag| !tag.trim().is_empty());
+        item.tags.truncate(MAX_TAGS);
+        item.category
+            .take_if(|category| category.label.trim().is_empty());
+        item.thumbnail_size
+            .take_if(|[width, height]| *width == 0 || *height == 0);
+    }
+    items
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawPage {
+    #[serde(default, deserialize_with = "null_is_default")]
+    sections: Vec<Value>,
+    #[serde(default, deserialize_with = "null_is_default")]
+    items_title: String,
     items: Vec<CatalogItem>,
     #[serde(default)]
     next_cursor: Option<Value>,
@@ -169,10 +229,18 @@ struct RawPage {
 
 #[derive(Deserialize)]
 struct RawDescription {
-    #[serde(default, deserialize_with = "null_is_empty")]
+    #[serde(default, deserialize_with = "null_is_default")]
     filters: Vec<FilterGroup>,
     #[serde(default)]
     search: Option<CatalogSearch>,
+    #[serde(default, deserialize_with = "parts::color")]
+    color: Option<Rgb>,
+    #[serde(default, deserialize_with = "null_is_default")]
+    view: ItemsView,
+    #[serde(default, deserialize_with = "null_is_default")]
+    columns: Vec<Column>,
+    #[serde(default, deserialize_with = "null_is_default")]
+    buttons: Vec<ItemButton>,
 }
 
 pub fn describe(host: &PluginHost, catalog_id: &str) -> Result<CatalogDescription, PluginError> {
@@ -208,6 +276,10 @@ pub fn describe(host: &PluginHost, catalog_id: &str) -> Result<CatalogDescriptio
     Ok(CatalogDescription {
         filters,
         search: raw.search,
+        color: raw.color,
+        view: raw.view,
+        columns: parts::columns(raw.columns),
+        buttons: parts::buttons(raw.buttons),
     })
 }
 
@@ -224,20 +296,38 @@ pub fn list(
         params["query"] = json!(query.search);
     }
     let raw: RawPage = call(host, method::CATALOG_LIST, params, LIST_TIMEOUT)?;
-    let mut items: Vec<CatalogItem> = raw
-        .items
-        .into_iter()
-        .filter(|item| !item.locator.is_empty())
-        .take(MAX_ITEMS_PER_PAGE)
-        .collect();
-    for item in &mut items {
-        item.badges.retain(|badge| !badge.label.is_empty());
-        item.badges.truncate(MAX_BADGES);
-    }
+    let sections = if cursor.is_none() {
+        parts::sections(raw.sections)
+            .map_err(|error| PluginError::InvalidResult(format!("an invalid section: {error}")))?
+    } else {
+        Vec::new()
+    };
     Ok(CatalogPage {
-        items,
+        sections,
+        items_title: raw.items_title.trim().to_owned(),
+        items: kept_items(raw.items, MAX_ITEMS_PER_PAGE),
         next_cursor: raw.next_cursor.filter(|cursor| !cursor.is_null()),
     })
+}
+
+/// Runs one of the plugin's buttons on an item.
+pub fn run_button(
+    host: &PluginHost,
+    catalog_id: &str,
+    button_id: &str,
+    locator: &str,
+) -> Result<ButtonResult, PluginError> {
+    let params = parts::RunButton {
+        catalog_id,
+        button_id,
+        locator,
+    };
+    call(
+        host,
+        method::CATALOG_RUN_BUTTON,
+        json!(params),
+        BUTTON_TIMEOUT,
+    )
 }
 
 pub fn read_thumbnail(host: &PluginHost, thumbnail: &str) -> Result<Attachment, PluginError> {

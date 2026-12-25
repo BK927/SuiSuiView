@@ -2,7 +2,8 @@
 //! right what changes how things are shown.
 
 use super::card::{paint_text, Line};
-use crate::app::ui::{fonts, icons, theme};
+use crate::app::ui::theme::{self, Accent};
+use crate::app::ui::{fonts, icons};
 use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, Rect, Response, Sense, Vec2};
 
 pub(in crate::app) const HEADER_HEIGHT: f32 = 54.0;
@@ -23,6 +24,7 @@ pub(in crate::app) struct Header<'a> {
     left: f32,
     right: f32,
     tabs: usize,
+    accent: Accent,
 }
 
 /// What was done with the search field in this frame.
@@ -59,7 +61,13 @@ impl<'a> Header<'a> {
             ui,
             rect,
             tabs: 0,
+            accent: Accent::default(),
         }
+    }
+
+    pub(in crate::app) fn with_accent(mut self, accent: Accent) -> Self {
+        self.accent = accent;
+        self
     }
 
     /// The next icon from the right.
@@ -117,7 +125,13 @@ impl<'a> Header<'a> {
             let ground = theme::CONTROL_FILL;
             self.ui.painter().rect_filled(rect, round, ground);
         }
-        paint_chip(self.ui, rect, &response, text, active);
+        paint_chip(
+            self.ui,
+            rect,
+            &response,
+            text,
+            active.then_some(self.accent),
+        );
         response
     }
 
@@ -352,19 +366,24 @@ fn chip_font(active: bool) -> egui::FontId {
     }
 }
 
-/// One choice of a filter. Only the chosen one has a ground.
-pub(in crate::app) fn chip(ui: &mut egui::Ui, text: &str, active: bool) -> Response {
+/// One choice of a filter. Only the chosen one has a ground, tinted with
+/// `accent`.
+pub(in crate::app) fn chip(
+    ui: &mut egui::Ui,
+    text: &str,
+    active: bool,
+    accent: Accent,
+) -> Response {
     let size = vec2(chip_width(ui, text, active), CHIP_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::CLICK);
-    paint_chip(ui, rect, &response, text, active);
+    paint_chip(ui, rect, &response, text, active.then_some(accent));
     response
 }
 
-fn paint_chip(ui: &egui::Ui, rect: Rect, response: &Response, text: &str, active: bool) {
+fn paint_chip(ui: &egui::Ui, rect: Rect, response: &Response, text: &str, active: Option<Accent>) {
     let round = CornerRadius::same((CHIP_HEIGHT * 0.5) as u8);
-    let (fill, color) = if active {
-        let ground = theme::SELECT_STROKE.gamma_multiply(0.24);
-        (Some(ground), theme::SELECT_TEXT)
+    let (fill, color) = if let Some(accent) = active {
+        (Some(accent.mark.gamma_multiply(0.24)), accent.text)
     } else if response.hovered() {
         (Some(theme::CONTROL_FILL_HOVER), theme::TEXT_PRIMARY)
     } else {
@@ -373,7 +392,7 @@ fn paint_chip(ui: &egui::Ui, rect: Rect, response: &Response, text: &str, active
     if let Some(fill) = fill {
         ui.painter().rect_filled(rect, round, fill);
     }
-    let font = chip_font(active);
+    let font = chip_font(active.is_some());
     ui.painter()
         .text(rect.center(), Align2::CENTER_CENTER, text, font, color);
 }

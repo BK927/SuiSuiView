@@ -21,6 +21,43 @@ pub(in crate::app) const SUBTLE_STROKE: Color32 = Color32::from_rgb(70, 74, 82);
 pub(in crate::app) const TEXT_PRIMARY: Color32 = Color32::from_rgb(235, 238, 242);
 pub(in crate::app) const TEXT_MUTED: Color32 = Color32::from_rgb(168, 172, 180);
 
+/// What marks the chosen, the open and the read. A plugin can bring its own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::app) struct Accent {
+    pub(in crate::app) mark: Color32,
+    /// Text on a ground tinted with `mark`.
+    pub(in crate::app) text: Color32,
+}
+
+impl Default for Accent {
+    fn default() -> Self {
+        Self {
+            mark: SELECT_STROKE,
+            text: SELECT_TEXT,
+        }
+    }
+}
+
+impl Accent {
+    /// `color`, lighter if it could not be seen on the dark ground. So dark
+    /// text can always be read on `mark`.
+    pub(in crate::app) fn new(color: Color32) -> Self {
+        let mut mark = color;
+        while luminance(mark) < 0.2 {
+            mark = mark.lerp_to_gamma(Color32::WHITE, 0.08);
+        }
+        Self {
+            mark,
+            text: mark.lerp_to_gamma(Color32::WHITE, 0.35),
+        }
+    }
+}
+
+fn luminance(color: Color32) -> f32 {
+    let [red, green, blue, _] = egui::Rgba::from(color).to_array();
+    0.2126 * red + 0.7152 * green + 0.0722 * blue
+}
+
 pub(in crate::app) fn apply_app_theme(ctx: &egui::Context) {
     // The app is dark-only. Following the system theme would swap in egui's
     // stock light style on light-mode Windows, under our light text colors.
@@ -60,6 +97,16 @@ pub(in crate::app) fn selected_stroke() -> Stroke {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_accent_is_never_lost_on_the_dark_ground() {
+        for color in [Color32::BLACK, Color32::from_rgb(0, 0, 160), Color32::RED] {
+            assert!(luminance(Accent::new(color).mark) >= 0.2, "{color:?}");
+        }
+        let green = Color32::from_rgb(64, 190, 160);
+        assert_eq!(Accent::new(green).mark, green);
+        assert!(luminance(Accent::default().mark) >= 0.2);
+    }
 
     #[test]
     fn app_theme_holds_when_windows_reports_light_mode() {

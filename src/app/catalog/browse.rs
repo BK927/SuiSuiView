@@ -6,38 +6,49 @@
 //! Like the overview it replaces the viewer while it is open, and only what the
 //! viewport shows is laid out or requested.
 
-use super::thumbnails::{Thumbnail, ThumbnailCache, ThumbnailKey};
+use super::board::{self, Columns};
+use super::buttons::{self, Wanted};
+use super::cells::{item_details, line, ItemPainter};
+use super::front::{self, Begun, Front};
+use super::gallery::GalleryLayout;
+use super::thumbnails::{ThumbnailCache, COVERS_KEPT, GALLERY_KEPT};
 use super::{
-    badges, entry_label, muted, plugin_locale, search_field_id, select_catalog, CatalogPanel,
-    CatalogView, Progress, MAX_EMPTY_AUTO_PAGES,
+    entry_label, muted, plugin_locale, search_field_id, select_catalog, CatalogPanel, CatalogView,
+    MAX_EMPTY_AUTO_PAGES,
 };
-use crate::app::overview::card::{self, CardLook, Fit, Line, PICTURE_RATIO};
+use crate::app::overview::card::{self, PICTURE_RATIO};
 use crate::app::overview::grid::{GridLayout, GridStep};
 use crate::app::overview::header::{self, Header, CHIP_HEIGHT, HEADER_HEIGHT, MARGIN};
-use crate::app::ui::{fonts, icons, theme};
+use crate::app::ui::theme::{self, Accent};
+use crate::app::ui::{fonts, icons};
 use crate::core::i18n::I18n;
-use crate::core::plugin::catalog::{CatalogItem, FilterGroup, FilterStyle};
+use crate::core::plugin::catalog::{
+    CatalogDescription, CatalogItem, FilterGroup, FilterStyle, ItemsView, SectionKind,
+};
+use crate::core::plugin::locator::RemoteBookLocation;
+use crate::core::plugin::manifest::SourceKind;
 use crate::core::plugin::runtime::CatalogEntry;
 use crate::core::worker::DecodeOptions;
-use egui::{
-    pos2, vec2, Align, Align2, Color32, CornerRadius, Rect, RichText, Sense, TextureHandle, Vec2,
-};
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use egui::{pos2, vec2, Color32, Rect, RichText, Sense};
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::PathBuf;
 
 /// More options than this go into a drop-down instead of a row of chips.
 const MAX_FILTER_CHIPS: usize = 8;
 /// The narrowest cover, and the room below it for a title of two lines and a
 /// line of details.
 const COVER_WIDTH: f32 = 156.0;
-const COVER_LABEL: f32 = 67.0;
-const COVER_GAP: f32 = 22.0;
+pub(super) const COVER_LABEL: f32 = 67.0;
+pub(super) const COVER_GAP: f32 = 22.0;
 const ROW_WIDTH: f32 = 460.0;
 const ROW_HEIGHT: f32 = 92.0;
 const ROW_GAP: f32 = 14.0;
 const FOOTER_HEIGHT: f32 = 48.0;
 /// A line of text with a button.
 const STATUS_HEIGHT: f32 = 29.0;
+/// Covers remembered for the books that were begun.
+const MAX_COVERS: usize = 5000;
 /// Room above the first row for the marks around a card.
 const TOP_ROOM: f32 = 10.0;
 /// Rows laid out beyond the viewport, so short scrolls find them ready.
@@ -102,7 +113,105 @@ pub(super) enum Outcome {
     ShowAsList(bool),
 }
 
+/// How the items are drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    Covers,
+    Rows,
+    Board,
+    Gallery,
+}
+
+impl Shown {
+    fn new(view: &CatalogView, as_list: bool) -> Self {
+        match view.items_view() {
+            ItemsView::Gallery => Self::Gallery,
+            ItemsView::Board if !view.as_covers => Self::Board,
+            ItemsView::Covers if as_list => Self::Rows,
+            _ => Self::Covers,
+        }
+    }
+}
+
+/// Where the items go: in equal cells, or each in its own shape.
+enum Placing {
+    Grid(GridLayout),
+    Gallery(GalleryLayout),
+}
+
+impl Placing {
+    fn new(shown: Shown, width: f32, items: &[CatalogItem]) -> Self {
+        let cover = |width: f32| width * PICTURE_RATIO + COVER_LABEL;
+        Self::Grid(match shown {
+            Shown::Covers => GridLayout::new(width, COVER_WIDTH, cover, COVER_GAP, false),
+            Shown::Rows => GridLayout::new(width, ROW_WIDTH, |_| ROW_HEIGHT, ROW_GAP, false),
+            Shown::Board => GridLayout::new(width, width, |_| board::ROW_HEIGHT, 0.0, false),
+            Shown::Gallery => {
+                let sizes = items.iter().map(|item| item.thumbnail_size);
+                return Self::Gallery(GalleryLayout::new(width, sizes));
+            }
+        })
+    }
+
+    fn height(&self, count: usize) -> f32 {
+        match self {
+            Self::Grid(grid) => grid.content_height(count),
+            Self::Gallery(gallery) => gallery.content_height(),
+        }
+    }
+
+    fn cell(&self, index: usize) -> Rect {
+        match self {
+            Self::Grid(grid) => grid.cell_rect(index),
+            Self::Gallery(gallery) => gallery.cell_rect(index),
+        }
+    }
+
+    fn visible(&self, count: usize, top: f32, bottom: f32) -> Range<usize> {
+        match self {
+            Self::Grid(grid) => grid.visible_items(count, top, bottom, OVERSCAN_ROWS),
+            Self::Gallery(gallery) => gallery.visible_items(top, bottom),
+        }
+    }
+
+    fn step(&self, index: usize, count: usize, step: GridStep, page: f32) -> usize {
+        match self {
+            Self::Grid(grid) => grid.step(index, count, step, grid.rows_per_page(page)),
+            Self::Gallery(gallery) => gallery.step(index, step, page),
+        }
+    }
+}
+
+impl CatalogView {
+    fn items_view(&self) -> ItemsView {
+        self.description
+            .as_ref()
+            .map_or(ItemsView::Covers, |it| it.view)
+    }
+}
+
 impl CatalogPanel {
+    /// Remembers the pictures of the listed books for those the user begins.
+    pub(super) fn keep_covers(&mut self) {
+        let Some(view) = self.view.as_ref() else {
+            return;
+        };
+        if self.covers.len() > MAX_COVERS {
+            self.covers.clear();
+        }
+        let above = view.sections.iter().flat_map(|section| &section.items);
+        for item in above.chain(&view.items) {
+            if let Some(thumbnail) = &item.thumbnail {
+                let path = view.book_path(item).to_string_lossy().into_owned();
+                self.covers.insert(path, thumbnail.clone());
+            }
+        }
+        for begun in &mut self.begun {
+            let cover = self.covers.get(begun.path.to_string_lossy().as_ref());
+            begun.item.thumbnail = cover.cloned();
+        }
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -111,19 +220,22 @@ impl CatalogPanel {
         keys: Keys,
     ) -> Option<Outcome> {
         self.thumbnails.poll(ctx);
-        if let Some(view) = self.view.as_mut() {
-            view.poll(ctx);
+        if self.view.as_mut().is_some_and(|view| view.poll(ctx)) {
+            self.keep_covers();
         }
+        let accent = self.view.as_ref().map(CatalogView::accent);
+        let accent = accent.unwrap_or_default();
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, theme::VIEWER_BG);
         let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER_HEIGHT));
-        let (outcome, tab_group) = show_header(Header::new(ui, header), ctx, self, look, keys);
+        let line = Header::new(ui, header).with_accent(accent);
+        let (outcome, tab_group) = show_header(line, ctx, self, look, accent, keys);
         let body = Rect::from_min_max(
             pos2(full.left() + MARGIN, header.bottom() + 13.0),
             // The scroll bar stands in the margin.
             pos2(full.right() - 6.0, full.bottom()),
         );
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
+        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("catalog").max_rect(body));
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         if self.entries.is_empty() {
             ui.label(muted(look.i18n.text("catalog.none")));
@@ -132,21 +244,86 @@ impl CatalogPanel {
         let Some(view) = self.view.as_mut() else {
             return outcome;
         };
-        show_filters(&mut ui, ctx, view, &mut self.thumbnails, tab_group);
+        show_filters(&mut ui, ctx, view, &mut self.thumbnails, tab_group, accent);
         show_status(&mut ui, ctx, view, &mut self.thumbnails, look.i18n);
         let mut painter = ItemPainter {
             ctx,
             look,
-            plugin_id: view.entry.plugin_id.clone(),
+            accent,
+            entry: view.entry.clone(),
+            description: view.description.clone(),
+            busy: view.button.pending(),
+            wanted: Wanted::default(),
             show_thumbnails: !view.entry.content_warning
                 || self.revealed.contains(&view.entry.plugin_id),
             thumbnails: &mut self.thumbnails,
             progress: &self.progress,
             open_book: self.open_book.as_deref(),
         };
-        let chosen = show_items(&mut ui, view, &mut painter, keys);
-        outcome.or_else(|| chosen.map(Outcome::Open))
+        let begun: Vec<&Begun> = self
+            .begun
+            .iter()
+            .filter(|begun| {
+                begun.plugin_id == view.entry.plugin_id && begun.source_id == view.entry.source_id
+            })
+            .collect();
+        // As wide as the window: the items keep their own margins, a banner
+        // has none.
+        let mut top = ui.cursor().top();
+        let first = view.sections.first().map(|section| section.kind);
+        if top <= body.top() && first == Some(SectionKind::Banner) {
+            top = header.bottom();
+        }
+        let area = Rect::from_min_max(pos2(full.left(), top), body.max);
+        let more = show_items(&mut ui, area, view, &mut painter, &begun, keys);
+        let Wanted { open, pressed } = painter.wanted;
+        if let Some(pressed) = pressed {
+            view.start_button(ctx, pressed);
+        }
+        if let Some(more) = more {
+            show_all(ctx, view, &mut self.thumbnails, more);
+        }
+        buttons::show_notice(&ui, area, view, look.i18n);
+        outcome.or_else(|| open.map(Outcome::Open))
     }
+}
+
+pub(super) fn book_path(entry: &CatalogEntry, item: &CatalogItem) -> PathBuf {
+    match entry.source_kind {
+        SourceKind::Remote => RemoteBookLocation {
+            plugin_id: entry.plugin_id.clone(),
+            source_id: entry.source_id.clone(),
+            locator: item.locator.clone(),
+        }
+        .to_path(),
+        SourceKind::FileBacked => PathBuf::from(&item.locator),
+    }
+}
+
+/// Lists what a section shows a part of.
+fn show_all(
+    ctx: &egui::Context,
+    view: &mut CatalogView,
+    thumbnails: &mut ThumbnailCache,
+    more: BTreeMap<String, String>,
+) {
+    let Some(description) = view.description.clone() else {
+        return;
+    };
+    for (group, option) in more {
+        if offers(&description, &group, &option) {
+            view.query.filters.insert(group, option);
+        }
+    }
+    view.query.search.clear();
+    view.typed.clear();
+    thumbnails.invalidate_pending();
+    view.start_list(ctx, false);
+}
+
+pub(super) fn offers(description: &CatalogDescription, group: &str, option: &str) -> bool {
+    let mut groups = description.filters.iter().filter(|it| it.id == group);
+    groups.any(|group| group.options.iter().any(|it| it.id == option))
 }
 
 /// The plugin with its tabs, and on the right the search and what changes how
@@ -156,6 +333,7 @@ fn show_header(
     ctx: &egui::Context,
     panel: &mut CatalogPanel,
     look: Look,
+    accent: Accent,
     keys: Keys,
 ) -> (Option<Outcome>, Option<usize>) {
     let i18n = look.i18n;
@@ -165,13 +343,24 @@ fn show_header(
         outcome = Some(Outcome::Close);
     }
     header.gap();
-    for (as_list, icon, key) in [
+    let items_view = panel.view.as_ref().map(CatalogView::items_view);
+    let listed = match items_view {
+        Some(ItemsView::Gallery) => None,
+        Some(ItemsView::Board) => panel.view.as_ref().map(|view| !view.as_covers),
+        _ => Some(look.as_list),
+    };
+    let choices = [
         (true, icons::LIST, "catalog.layout.list"),
         (false, icons::GRID, "catalog.layout.grid"),
-    ] {
-        let active = look.as_list == as_list;
+    ];
+    // A gallery has only its own look.
+    for (as_list, icon, key) in choices.into_iter().filter(|_| listed.is_some()) {
+        let active = listed == Some(as_list);
         if header.icon(icon, &i18n.text(key), active, true).clicked() && !active {
-            outcome = Some(Outcome::ShowAsList(as_list));
+            match panel.view.as_mut() {
+                Some(view) if items_view == Some(ItemsView::Board) => view.as_covers = !as_list,
+                _ => outcome = Some(Outcome::ShowAsList(as_list)),
+            }
         }
     }
     let Some(view) = panel.view.as_mut() else {
@@ -214,10 +403,10 @@ fn show_header(
         }
     }
     let current = view.entry.clone();
-    let (picked, lists_are_tabs) = show_lists(&mut header, &panel.entries, &current, i18n);
+    let (picked, lists_are_tabs) = show_lists(&mut header, &panel.entries, &current, i18n, accent);
     let mut tab_group = None;
     if !lists_are_tabs {
-        tab_group = show_filter_tabs(&mut header, ctx, view, &mut panel.thumbnails);
+        tab_group = show_filter_tabs(&mut header, ctx, view, &mut panel.thumbnails, accent);
     }
     if let Some(entry) = picked {
         select_catalog(panel, ctx, entry);
@@ -231,8 +420,10 @@ fn show_filter_tabs(
     ctx: &egui::Context,
     view: &mut CatalogView,
     thumbnails: &mut ThumbnailCache,
+    accent: Accent,
 ) -> Option<usize> {
-    let groups = &view.description.as_ref()?.filters;
+    let description = view.description.clone()?;
+    let groups = &description.filters;
     let index = groups
         .iter()
         .position(|group| group.style == FilterStyle::Tabs)?;
@@ -244,7 +435,7 @@ fn show_filter_tabs(
     let mut picked = None;
     for option in &group.options {
         let active = current == Some(&option.id);
-        if header.tab(&option.label, active, theme::SELECT_STROKE) && !active {
+        if header.tab(&option.label, active, accent.mark) && !active {
             picked = Some((group.id.clone(), option.id.clone()));
         }
     }
@@ -274,6 +465,7 @@ fn show_lists(
     entries: &[CatalogEntry],
     current: &CatalogEntry,
     i18n: I18n,
+    accent: Accent,
 ) -> (Option<CatalogEntry>, bool) {
     let locale = plugin_locale(i18n);
     let siblings: Vec<(&CatalogEntry, &str)> = entries
@@ -301,7 +493,7 @@ fn show_lists(
         let all = header.fits(titles());
         for (entry, title) in siblings {
             let active = entry == current;
-            if (all || active) && header.tab(title, active, theme::SELECT_STROKE) {
+            if (all || active) && header.tab(title, active, accent.mark) {
                 picked = Some(entry.clone());
             }
         }
@@ -317,8 +509,9 @@ fn show_filters(
     view: &mut CatalogView,
     thumbnails: &mut ThumbnailCache,
     tab_group: Option<usize>,
+    accent: Accent,
 ) {
-    let Some(description) = view.description.as_ref() else {
+    let Some(description) = view.description.clone() else {
         return;
     };
     let groups: Vec<&FilterGroup> = description
@@ -344,7 +537,7 @@ fn show_filters(
                 .get(&group.id)
                 .cloned()
                 .unwrap_or_default();
-            if let Some(option) = show_filter_group(ui, group, &current) {
+            if let Some(option) = show_filter_group(ui, group, &current, accent) {
                 chosen = Some((group.id.clone(), option));
             }
         }
@@ -355,7 +548,12 @@ fn show_filters(
 }
 
 /// Returns the option that was picked instead of the current one.
-fn show_filter_group(ui: &mut egui::Ui, group: &FilterGroup, current: &str) -> Option<String> {
+fn show_filter_group(
+    ui: &mut egui::Ui,
+    group: &FilterGroup,
+    current: &str,
+    accent: Accent,
+) -> Option<String> {
     let mut picked = None;
     // As tall as the chips, so the name stands on their line.
     let name =
@@ -368,7 +566,7 @@ fn show_filter_group(ui: &mut egui::Ui, group: &FilterGroup, current: &str) -> O
     if group.options.len() <= MAX_FILTER_CHIPS {
         for option in &group.options {
             let active = option.id == current;
-            if header::chip(ui, &option.label, active).clicked() && !active {
+            if header::chip(ui, &option.label, active, accent).clicked() && !active {
                 picked = Some(option.id.clone());
             }
         }
@@ -414,7 +612,7 @@ fn show_status(
             ui.spinner();
             ui.label(muted(i18n.text("catalog.loading")));
         });
-    } else if view.items.is_empty() && !view.list.pending() {
+    } else if view.items.is_empty() && view.sections.is_empty() && !view.list.pending() {
         if view.query.search.is_empty() {
             ui.label(muted(i18n.text("catalog.empty")));
             return;
@@ -434,111 +632,191 @@ fn show_status(
     }
 }
 
-/// Draws the items in view and returns the one that was chosen.
+/// Draws what is in view. What was chosen is left in `painter.wanted`; returns
+/// the filters of a section that is to be shown as a whole.
 fn show_items(
     ui: &mut egui::Ui,
+    area: Rect,
     view: &mut CatalogView,
     painter: &mut ItemPainter<'_>,
+    begun: &[&Begun],
     keys: Keys,
-) -> Option<PathBuf> {
-    let as_list = painter.look.as_list;
-    let body = ui.available_size();
-    // The body reaches into the right margin.
-    let width = body.x - MARGIN + 6.0;
-    let layout = if as_list {
-        GridLayout::new(width, ROW_WIDTH, |_| ROW_HEIGHT, ROW_GAP, false)
-    } else {
-        let height = |width: f32| width * PICTURE_RATIO + COVER_LABEL;
-        GridLayout::new(width, COVER_WIDTH, height, COVER_GAP, false)
-    };
+) -> Option<BTreeMap<String, String>> {
+    let shown = Shown::new(view, painter.look.as_list);
     let count = view.items.len();
+    let mut edge = area.right() + 6.0;
+    let mut area = area;
+    let pane = board::pane_width(area.width()).filter(|_| shown == Shown::Board && count > 0);
+    if let Some(width) = pane {
+        // The keyboard and the pane always have an item.
+        view.selection_shown = true;
+        view.selection = view.selection.min(count - 1);
+        // To the window's edge: there is no scroll bar beside it.
+        let min = pos2(edge - width, area.top());
+        let pane = Rect::from_min_max(min, pos2(edge, area.bottom()));
+        let item = view.items[view.selection].clone();
+        let path = view.book_path(&item);
+        let beside = ui.new_child(egui::UiBuilder::new().id_salt("pane").max_rect(pane));
+        painter.pane(&beside, pane, &item, &path);
+        area.max.x = pane.left();
+        edge = pane.left();
+    }
+    // The scroll bar stands in the right margin.
+    let width = area.width() - 2.0 * MARGIN + 6.0;
+    let left = area.left() + MARGIN;
+    let columns = (shown == Shown::Board).then(|| {
+        let offered = view.description.as_ref().map_or(&[][..], |it| &it.columns);
+        Columns::new(left, left + width, &view.items, offered)
+    });
+    let cover = match Placing::new(Shown::Covers, width, &[]) {
+        Placing::Grid(grid) => grid.cell.x,
+        Placing::Gallery(_) => COVER_WIDTH,
+    };
+    let above = front::total_height(&view.sections, begun.len(), cover);
+    if let Some(columns) = columns.as_ref().filter(|_| above == 0.0 && count > 0) {
+        columns.show_head(ui, area.top(), painter.look.i18n);
+        area.min.y += board::HEAD_HEIGHT;
+    }
+    let placing = Placing::new(shown, width, &view.items);
     if count > 0 {
         if let Some(step) = keys.step {
-            let rows = layout.rows_per_page(body.y);
             // The first key shows where the selection is.
             if view.selection_shown {
-                view.selection = layout.step(view.selection, count, step, rows);
+                view.selection = placing.step(view.selection, count, step, area.height());
             }
             view.selection_shown = true;
             view.reveal_selection = true;
         } else if keys.activate && view.selection_shown {
-            return Some(view.book_path(&view.items[view.selection.min(count - 1)]));
+            let item = &view.items[view.selection.min(count - 1)];
+            painter.wanted.open = Some(view.book_path(item));
         }
     }
     let selection = view.selection_shown.then_some(view.selection);
     let reveal = std::mem::take(&mut view.reveal_selection);
+    let titled = above > 0.0 && count > 0 && !view.items_title.is_empty();
+    // Where the items begin, and where they end.
+    let top = above
+        + if titled { front::TITLE_HEIGHT } else { 0.0 }
+        + if above == 0.0 && shown != Shown::Board {
+            TOP_ROOM
+        } else {
+            0.0
+        };
+    let bottom = top + placing.height(count);
     // Below the items: a spinner while a page loads, or what loads the next.
     let has_footer =
         view.description.is_some() && (view.list.pending() || view.next_cursor.is_some());
-    let items_height = layout.content_height(count);
     let footer = if has_footer { FOOTER_HEIGHT } else { 0.0 };
-    let mut chosen = None;
+    let sections = std::mem::take(&mut view.sections);
+    let mut more = None;
+    let mut touched = None;
     let mut load_more = false;
+    let mut scrolled = 0.0;
+    let salt = (
+        "catalog_items",
+        &view.entry.plugin_id,
+        &view.entry.catalog_id,
+        shown as u8,
+    );
+    let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("items").max_rect(area));
     egui::ScrollArea::vertical()
-        .id_salt((
-            "catalog_items",
-            &view.entry.plugin_id,
-            &view.entry.catalog_id,
-            as_list,
-        ))
+        .id_salt(salt)
         .auto_shrink([false, false])
-        .show_viewport(ui, |ui, viewport| {
-            ui.set_min_size(vec2(ui.available_width(), items_height + footer + 12.0));
-            let origin = ui.max_rect().min.to_vec2() + vec2(0.0, TOP_ROOM);
-            if let Some(selection) = selection.filter(|_| reveal) {
-                let rect = layout.cell_rect(selection).translate(origin);
+        .show_viewport(&mut ui, |ui, viewport| {
+            scrolled = viewport.top();
+            ui.set_min_size(vec2(ui.available_width(), bottom + footer + 24.0));
+            let page = ui.max_rect().min;
+            let origin = vec2(left, page.y + top);
+            if above > 0.0 && viewport.top() < above {
+                let front = Front {
+                    page: Rect::from_min_size(page, vec2(area.width(), above)),
+                    edge,
+                    seen: ui.clip_rect().y_range(),
+                    cover,
+                    begun,
+                };
+                more = front.show(ui, painter, &sections, &mut view.turned);
+            }
+            if titled {
+                let at = Rect::from_min_size(pos2(left, page.y + above), vec2(width, 30.0));
+                let title = line(fonts::bold(17.0), theme::TEXT_PRIMARY, 1);
+                card::paint_text(ui, at, &view.items_title, title);
+            }
+            if let Some(selection) = selection.filter(|_| reveal && count > 0) {
+                let rect = placing.cell(selection).translate(origin);
                 ui.scroll_to_rect(rect.expand(TOP_ROOM), None);
             }
-            let visible =
-                layout.visible_items(count, viewport.top(), viewport.bottom(), OVERSCAN_ROWS);
-            painter.thumbnails.make_room(visible.len());
+            let visible = placing.visible(count, viewport.top() - top, viewport.bottom() - top);
+            let others: usize = sections.iter().map(|section| section.items.len()).sum();
+            let kept = if shown == Shown::Gallery {
+                GALLERY_KEPT
+            } else {
+                COVERS_KEPT
+            };
+            painter
+                .thumbnails
+                .make_room(visible.len() + others + begun.len(), kept);
             for index in visible {
                 let item = &view.items[index];
-                let rect = layout.cell_rect(index).translate(origin);
+                let rect = placing.cell(index).translate(origin);
                 let response = ui.interact(rect, ui.id().with(("item", index)), Sense::CLICK);
                 let path = view.book_path(item);
-                let state = ItemState {
-                    card: CardLook {
-                        current: painter.open_book == Some(path.as_path()),
-                        selected: selection == Some(index),
-                        hover: card::hover(ui, &response),
-                    },
-                    progress: painter
-                        .progress
-                        .get(path.to_string_lossy().as_ref())
-                        .copied(),
-                };
-                if as_list {
-                    painter.row(ui, rect, item, state);
-                } else {
-                    painter.cell(ui, rect, item, state);
-                }
-                if response.clicked() {
-                    chosen = Some(path);
-                }
-                response.on_hover_ui(|ui| {
-                    ui.label(&item.title);
-                    let details = item_details(item, true, painter.look.i18n).join(" · ");
-                    for line in [Some(details), item.subtitle.clone()].into_iter().flatten() {
-                        if !line.is_empty() {
-                            ui.label(muted(line));
-                        }
+                let selected = selection == Some(index);
+                let state = painter.state(&path, selected, card::hover(ui, &response));
+                match (shown, columns.as_ref()) {
+                    (Shown::Board, Some(columns)) => {
+                        painter.board_row(ui, rect, columns, item, state)
                     }
-                });
+                    (Shown::Gallery, _) => painter.framed(ui, rect, item, state),
+                    (Shown::Rows, _) => painter.row(ui, rect, item, state),
+                    _ => painter.cell(ui, rect, item, state),
+                }
+                painter.menu(&response, item, &path);
+                if response.clicked() {
+                    // Beside a pane the first click shows the item there.
+                    if pane.is_some() && !selected {
+                        touched = Some(index);
+                    } else {
+                        painter.wanted.open = Some(path);
+                    }
+                }
+                if pane.is_none() && shown != Shown::Gallery {
+                    response.on_hover_ui(|ui| item_tip(ui, item, painter.look.i18n));
+                }
             }
-            if has_footer && viewport.bottom() >= items_height {
+            if has_footer && viewport.bottom() >= bottom {
                 let rect = Rect::from_min_size(
-                    ui.max_rect().min + vec2(0.0, items_height + 12.0),
-                    vec2(ui.available_width(), FOOTER_HEIGHT),
+                    pos2(left, page.y + bottom + 12.0),
+                    vec2(width, FOOTER_HEIGHT),
                 );
-                let mut footer = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-                load_more = show_footer(&mut footer, view, painter.look.i18n);
+                let footer = egui::UiBuilder::new().id_salt("footer").max_rect(rect);
+                load_more = show_footer(&mut ui.new_child(footer), view, painter.look.i18n);
             }
         });
+    // What scrolls away under the filters fades instead of being cut.
+    let ground = theme::VIEWER_BG.gamma_multiply((scrolled / 24.0).clamp(0.0, 1.0));
+    let clear = Color32::TRANSPARENT;
+    let under = Rect::from_min_size(area.min, vec2(edge - area.left(), 14.0));
+    card::paint_fade(&ui, under, [ground, ground, clear, clear]);
+    view.sections = sections;
+    if let Some(index) = touched {
+        view.selection = index;
+        painter.ctx.request_repaint();
+    }
     if load_more {
         view.start_list(painter.ctx, true);
     }
-    chosen
+    more
+}
+
+fn item_tip(ui: &mut egui::Ui, item: &CatalogItem, i18n: I18n) {
+    ui.label(&item.title);
+    let details = item_details(item, true, i18n).join(" · ");
+    for line in [Some(details), item.subtitle.clone()].into_iter().flatten() {
+        if !line.is_empty() {
+            ui.label(muted(line));
+        }
+    }
 }
 
 /// Below the last item. Returns whether to load the next page: on its own
@@ -558,240 +836,4 @@ fn show_footer(ui: &mut egui::Ui, view: &CatalogView, i18n: I18n) -> bool {
         return true;
     }
     ui.button(i18n.text("catalog.load_more")).clicked()
-}
-
-#[derive(Clone, Copy)]
-struct ItemState {
-    card: CardLook,
-    progress: Option<Progress>,
-}
-
-struct ItemPainter<'a> {
-    ctx: &'a egui::Context,
-    look: Look,
-    plugin_id: String,
-    show_thumbnails: bool,
-    thumbnails: &'a mut ThumbnailCache,
-    progress: &'a HashMap<String, Progress>,
-    open_book: Option<&'a Path>,
-}
-
-impl ItemPainter<'_> {
-    fn picture(&mut self, item: &CatalogItem) -> Result<TextureHandle, String> {
-        picture_of(
-            self.ctx,
-            &self.plugin_id,
-            item,
-            self.thumbnails,
-            self.show_thumbnails,
-            self.look.decode,
-            self.look.i18n,
-        )
-    }
-
-    fn cell(&mut self, ui: &egui::Ui, rect: Rect, item: &CatalogItem, state: ItemState) {
-        let i18n = self.look.i18n;
-        let picture = self.picture(item);
-        let place = vec2(rect.width(), rect.width() * PICTURE_RATIO);
-        let place = Rect::from_min_size(rect.min, place);
-        let texture = picture.as_ref().ok();
-        card::paint_picture(ui, place, texture, Fit::Cover, 8, state.card);
-        paint_note(ui, place, &picture);
-        let mut badges = Rect::from_min_max(
-            pos2(place.left() + 8.0, place.bottom() - 8.0 - badges::HEIGHT),
-            place.max - vec2(8.0, 0.0),
-        );
-        if let Some(progress) = state.progress {
-            paint_progress(ui, place, 8.0, progress);
-            if progress.finished() {
-                badges.max.x -= 26.0;
-            } else {
-                badges.min.y -= 13.0;
-            }
-        }
-        let ground = Color32::from_black_alpha(200);
-        badges::paint(ui, badges.min, badges.width(), &item.badges, ground);
-        let mut below = Rect::from_min_max(place.left_bottom() + vec2(0.0, 10.0), rect.max);
-        let title = line(fonts::bold(13.5), theme::TEXT_PRIMARY, 2);
-        below.min.y += card::paint_text(ui, below, &item.title, title).y + 3.0;
-
-        let time = item.time.clone().unwrap_or_default();
-        let (left, color, right) = match state.progress {
-            Some(progress) => (
-                progress_text(progress, i18n),
-                theme::SELECT_TEXT,
-                String::new(),
-            ),
-            None => match item.page_count_hint {
-                Some(count) => (pages_text(count, i18n), theme::TEXT_MUTED, time),
-                None => (time, theme::TEXT_MUTED, String::new()),
-            },
-        };
-        let details = |color| line(fonts::text(12.0), color, 1);
-        let taken = card::paint_text(ui, below, &left, details(color)).x;
-        // What is left of the line, so the two never run into each other.
-        below.min.x += taken + 8.0;
-        let right_line = Line {
-            align: Align::Max,
-            ..details(theme::TEXT_MUTED)
-        };
-        card::paint_text(ui, below, &right, right_line);
-    }
-
-    fn row(&mut self, ui: &egui::Ui, rect: Rect, item: &CatalogItem, state: ItemState) {
-        let i18n = self.look.i18n;
-        let ground = theme::INPUT_FILL.lerp_to_gamma(theme::CONTROL_FILL, state.card.hover);
-        let round = CornerRadius::same(10);
-        ui.painter().rect_filled(rect, round, ground);
-        card::paint_rings(ui, rect, 10, state.card);
-        let height = rect.height() - 16.0;
-        let place = Rect::from_min_size(
-            rect.min + Vec2::splat(8.0),
-            vec2(height / PICTURE_RATIO, height),
-        );
-        let picture = self.picture(item);
-        let texture = picture.as_ref().ok();
-        card::paint_picture(ui, place, texture, Fit::Cover, 5, CardLook::default());
-        paint_note(ui, place, &picture);
-
-        let mut text = Rect::from_min_max(
-            pos2(place.right() + 16.0, rect.top() + 13.0),
-            rect.max - vec2(16.0, 0.0),
-        );
-        let title = line(fonts::bold(14.0), theme::TEXT_PRIMARY, 1);
-        // The badges follow the title, which makes room for them.
-        let mut title_room = text;
-        if !item.badges.is_empty() {
-            let wanted = badges::width(ui, &item.badges) + 10.0;
-            title_room.max.x -= wanted.min(text.width() * 0.5);
-        }
-        let taken = card::paint_text(ui, title_room, &item.title, title);
-        let after = pos2(
-            text.left() + taken.x + 10.0,
-            text.top() + (taken.y - badges::HEIGHT) * 0.5,
-        );
-        let room = text.right() - after.x;
-        badges::paint(ui, after, room, &item.badges, theme::CONTROL_FILL_HOVER);
-        text.min.y += taken.y + 3.0;
-        let muted = || line(fonts::text(12.5), theme::TEXT_MUTED, 1);
-        let mut details = item_details(item, state.progress.is_none(), i18n);
-        if let Some(progress) = state.progress {
-            details.insert(0, progress_text(progress, i18n));
-        }
-        text.min.y += card::paint_text(ui, text, &details.join(" · "), muted()).y + 2.0;
-        match state.progress {
-            Some(progress) => {
-                let left = pos2(text.left(), rect.bottom() - 19.0);
-                paint_bar(ui, left, text.width(), theme::CONTROL_FILL, progress);
-            }
-            None => {
-                let subtitle = item.subtitle.as_deref().unwrap_or_default();
-                card::paint_text(ui, text, subtitle, muted());
-            }
-        }
-    }
-}
-
-fn line(font: egui::FontId, color: Color32, rows: usize) -> Line {
-    Line {
-        font,
-        color,
-        rows,
-        align: Align::Min,
-    }
-}
-
-/// Why there is no picture, where it would be.
-fn paint_note(ui: &egui::Ui, area: Rect, picture: &Result<TextureHandle, String>) {
-    if let Err(note) = picture {
-        ui.painter().text(
-            area.center(),
-            Align2::CENTER_CENTER,
-            note,
-            fonts::text(12.0),
-            theme::TEXT_MUTED,
-        );
-    }
-}
-
-/// How far the book was read, on the lower edge of its cover.
-fn paint_progress(ui: &egui::Ui, cover: Rect, round: f32, progress: Progress) {
-    if progress.finished() {
-        let center = cover.max - Vec2::splat(19.0);
-        ui.painter()
-            .circle_filled(center, 11.0, theme::SELECT_STROKE);
-        ui.painter().text(
-            center,
-            Align2::CENTER_CENTER,
-            icons::CHECKMARK_FILLED,
-            icons::icon_font(icons::IconStyle::Filled, 14.0),
-            theme::VIEWER_BG,
-        );
-        return;
-    }
-    card::paint_shade(ui, cover, cover.height() * 0.3, round);
-    let track = Color32::WHITE.gamma_multiply(0.3);
-    let left = pos2(cover.left() + 10.0, cover.bottom() - 13.0);
-    paint_bar(ui, left, cover.width() - 20.0, track, progress);
-}
-
-fn paint_bar(ui: &egui::Ui, left: egui::Pos2, width: f32, track: Color32, progress: Progress) {
-    let bar = |part: f32| Rect::from_min_size(left, vec2((width * part).max(3.0), 3.0));
-    let round = CornerRadius::same(1);
-    ui.painter().rect_filled(bar(1.0), round, track);
-    ui.painter()
-        .rect_filled(bar(progress.fraction()), round, theme::SELECT_STROKE);
-}
-
-fn progress_text(progress: Progress, i18n: I18n) -> String {
-    let word = i18n.text(progress.text_key());
-    if progress.finished() {
-        word
-    } else {
-        format!("{} / {} {word}", progress.page, progress.total)
-    }
-}
-
-fn pages_text(count: u32, i18n: I18n) -> String {
-    i18n.with_vars("catalog.pages", &[("count", count.to_string())])
-}
-
-/// The item's picture, or what to say in its place. Asks the plugin for it if
-/// it may be shown.
-pub(super) fn picture_of(
-    ctx: &egui::Context,
-    plugin_id: &str,
-    item: &CatalogItem,
-    thumbnails: &mut ThumbnailCache,
-    show_thumbnails: bool,
-    decode: DecodeOptions,
-    i18n: I18n,
-) -> Result<TextureHandle, String> {
-    let Some(reference) = item.thumbnail.as_deref() else {
-        return Err(String::new());
-    };
-    if !show_thumbnails {
-        return Err(i18n.text("catalog.thumbnail_hidden"));
-    }
-    let key = ThumbnailKey {
-        plugin_id: plugin_id.to_owned(),
-        thumbnail: reference.to_owned(),
-    };
-    match thumbnails.get(ctx, &key, decode) {
-        Thumbnail::Ready(texture) => Ok(texture.clone()),
-        Thumbnail::Loading => Err(String::new()),
-        Thumbnail::Failed => Err("!".to_owned()),
-    }
-}
-
-fn item_details(item: &CatalogItem, with_pages: bool, i18n: I18n) -> Vec<String> {
-    let text = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
-    let pages = item
-        .page_count_hint
-        .filter(|_| with_pages)
-        .map(|count| pages_text(count, i18n));
-    [text(&item.author), text(&item.time), pages]
-        .into_iter()
-        .flatten()
-        .collect()
 }

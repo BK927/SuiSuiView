@@ -5,7 +5,7 @@
 //! Thumbnails of a content-warning plugin are not even requested until the
 //! user shows them.
 
-use crate::app::overview::cover::decode_cover;
+use crate::app::overview::cover::{decode_cover, soften};
 use crate::core::plugin::catalog::read_thumbnail;
 use crate::core::plugin::runtime;
 use crate::core::worker::DecodeOptions;
@@ -17,10 +17,13 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-/// Decode size; about twice the drawn cover, for high-DPI displays.
-const THUMBNAIL_LONG_EDGE: usize = 420;
-/// About 60 MB of covers.
-const TEXTURE_CACHE_LIMIT: usize = 120;
+/// Decode sizes; about twice what is drawn, for high-DPI displays.
+pub(super) const COVER_EDGE: usize = 420;
+pub(super) const GALLERY_EDGE: usize = 900;
+pub(super) const BANNER_EDGE: usize = 1600;
+/// About 60 MB of covers, or of the larger pictures of a gallery.
+pub(super) const COVERS_KEPT: usize = 120;
+pub(super) const GALLERY_KEPT: usize = 28;
 /// What stays while the list is closed: about one screen.
 const CLOSED_TEXTURE_LIMIT: usize = 30;
 /// Requests outstanding at once, so a fast scroll does not queue hundreds.
@@ -34,6 +37,8 @@ const THUMBNAIL_WORKERS: usize = 3;
 pub(super) struct ThumbnailKey {
     pub(super) plugin_id: String,
     pub(super) thumbnail: String,
+    /// The longest side it is decoded to.
+    pub(super) edge: usize,
 }
 
 pub(super) enum Thumbnail<'a> {
@@ -52,11 +57,20 @@ struct Request {
 struct Outcome {
     generation: u64,
     key: ThumbnailKey,
-    result: Result<ColorImage, String>,
+    result: Result<Picture, String>,
+}
+
+struct Picture {
+    image: ColorImage,
+    /// For the ground behind it.
+    soft: ColorImage,
 }
 
 enum Entry {
-    Ready(TextureHandle),
+    Ready {
+        texture: TextureHandle,
+        soft: TextureHandle,
+    },
     Failed,
 }
 
@@ -71,7 +85,7 @@ pub(super) struct ThumbnailCache {
 impl Default for ThumbnailCache {
     fn default() -> Self {
         Self {
-            entries: LruCache::new(NonZeroUsize::new(TEXTURE_CACHE_LIMIT).expect("nonzero")),
+            entries: LruCache::new(NonZeroUsize::new(COVERS_KEPT).expect("nonzero")),
             in_flight: HashSet::new(),
             generation: Arc::new(AtomicU64::new(0)),
             requests: None,
@@ -82,9 +96,10 @@ impl Default for ThumbnailCache {
 
 impl ThumbnailCache {
     /// Lets the cache hold everything that is on the screen: smaller, it would
-    /// drop and fetch the same covers forever on a large monitor.
-    pub(super) fn make_room(&mut self, on_screen: usize) {
-        let limit = TEXTURE_CACHE_LIMIT.max(on_screen + on_screen / 4);
+    /// drop and fetch the same covers forever on a large monitor. `usual` are
+    /// kept in any case.
+    pub(super) fn make_room(&mut self, on_screen: usize, usual: usize) {
+        let limit = usual.max(on_screen + on_screen / 4);
         if self.entries.cap().get() != limit {
             self.entries
                 .resize(NonZeroUsize::new(limit).expect("nonzero"));
@@ -101,7 +116,7 @@ impl ThumbnailCache {
     ) -> Thumbnail<'_> {
         if self.entries.contains(key) {
             return match self.entries.get(key) {
-                Some(Entry::Ready(texture)) => Thumbnail::Ready(texture),
+                Some(Entry::Ready { texture, .. }) => Thumbnail::Ready(texture),
                 _ => Thumbnail::Failed,
             };
         }
@@ -109,6 +124,14 @@ impl ThumbnailCache {
             self.request(ctx, key.clone(), decode);
         }
         Thumbnail::Loading
+    }
+
+    /// The colours of a picture that is there.
+    pub(super) fn soft(&self, key: &ThumbnailKey) -> Option<&TextureHandle> {
+        match self.entries.peek(key) {
+            Some(Entry::Ready { soft, .. }) => Some(soft),
+            _ => None,
+        }
     }
 
     /// Upload decoded thumbnails that arrived since the last frame.
@@ -124,12 +147,16 @@ impl ThumbnailCache {
             }
             self.in_flight.remove(&outcome.key);
             let entry = match outcome.result {
-                Ok(image) => {
+                Ok(Picture { image, soft }) => {
                     let name = format!(
                         "catalog-thumbnail-{}-{}",
                         outcome.key.plugin_id, outcome.key.thumbnail
                     );
-                    Entry::Ready(ctx.load_texture(name, image, TextureOptions::LINEAR))
+                    let linear = TextureOptions::LINEAR;
+                    Entry::Ready {
+                        soft: ctx.load_texture(format!("{name}-soft"), soft, linear),
+                        texture: ctx.load_texture(name, image, linear),
+                    }
                 }
                 Err(_) => Entry::Failed,
             };
@@ -228,12 +255,14 @@ impl ThumbnailCache {
     }
 }
 
-fn load(key: &ThumbnailKey, decode: DecodeOptions) -> Result<ColorImage, String> {
+fn load(key: &ThumbnailKey, decode: DecodeOptions) -> Result<Picture, String> {
     let host = runtime::current()
         .and_then(|runtime| runtime.host(&key.plugin_id))
         .ok_or("plugin is not enabled")?;
     let attachment = read_thumbnail(&host, &key.thumbnail).map_err(|error| error.to_string())?;
-    decode_cover(&attachment.bytes, THUMBNAIL_LONG_EDGE, decode)
+    let image = decode_cover(&attachment.bytes, key.edge, decode)?;
+    let soft = soften(&image);
+    Ok(Picture { image, soft })
 }
 
 #[cfg(test)]
@@ -243,11 +272,11 @@ mod tests {
     #[test]
     fn a_large_monitor_gets_room_for_everything_it_shows() {
         let mut cache = ThumbnailCache::default();
-        cache.make_room(40);
-        assert_eq!(cache.entries.cap().get(), TEXTURE_CACHE_LIMIT);
-        cache.make_room(200);
+        cache.make_room(40, COVERS_KEPT);
+        assert_eq!(cache.entries.cap().get(), COVERS_KEPT);
+        cache.make_room(200, COVERS_KEPT);
         assert_eq!(cache.entries.cap().get(), 250);
-        cache.make_room(40);
-        assert_eq!(cache.entries.cap().get(), TEXTURE_CACHE_LIMIT);
+        cache.make_room(40, COVERS_KEPT);
+        assert_eq!(cache.entries.cap().get(), COVERS_KEPT);
     }
 }

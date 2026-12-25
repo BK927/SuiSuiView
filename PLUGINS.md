@@ -324,6 +324,107 @@ fill their place, about 7 wide to 10 high, and may lose a little at the sides.
 Pictures that are much wider are shown whole. About 420 pixels on the long side
 are enough.
 
+### Your own look
+
+Everything here is optional. Without it the list shows covers in the colours of
+SuiSuiView.
+
+**`catalog/describe` result with a look**
+
+```json
+{
+  "color": "#40BEA0",
+  "view": "board",
+  "columns": [{ "id": "votes", "label": "Votes" }],
+  "buttons": [{ "id": "like", "label": "Recommend" }],
+  "filters": []
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `color` | `#RRGGBB`. Marks the open tab, the chosen filter and what the user has read. A colour too dark to be seen is shown lighter |
+| `view` | How the items look at first. `"covers"`: covers with titles. `"board"`: lines with columns, and the chosen item beside them. `"gallery"`: pictures in their own shape, with the title under the pointer |
+| `columns` | Up to three columns of a board, beside author and time |
+| `buttons` | Up to four things your program can do with an item, shown beside it on a board and in its right-click menu everywhere |
+
+An item can carry more for these views:
+
+| Field | Meaning |
+| --- | --- |
+| `description` | A few sentences, shown on a board and in a banner |
+| `tags` | Short words below the description |
+| `category` | `{ "label": "Short story", "color": "#40BEA0" }`, at the start of a line on a board |
+| `comments` | A number after the title on a board |
+| `values` | The columns of a board: `{ "votes": "148" }` |
+| `picture` | A wide picture behind a banner, asked for like a `thumbnail` |
+| `thumbnailSize` | `[width, height]` of the thumbnail. A gallery needs it to place a picture before it has arrived |
+
+### A front page
+
+The first page of `catalog/list` can put sections above its items. To have a front
+page only on one tab, send `sections` only when that tab is chosen.
+
+**`catalog/list` result with sections**
+
+```json
+{
+  "sections": [
+    {
+      "type": "banner",
+      "items": [
+        {
+          "locator": "books/7",
+          "title": "Letters from Across the Sea",
+          "description": "An island postman finds a letter that belongs to nobody.",
+          "thumbnail": "covers/7",
+          "picture": "wide/7"
+        }
+      ]
+    },
+    { "type": "continue", "title": "Continue reading" },
+    {
+      "type": "ranking",
+      "title": "Popular this week",
+      "items": [{ "locator": "books/9", "title": "Winter Train", "thumbnail": "covers/9" }],
+      "more": { "sort": "popular" }
+    }
+  ],
+  "itemsTitle": "New books",
+  "items": [{ "locator": "books/1024", "title": "The Cat's Bookshop, Volume 3" }],
+  "nextCursor": null
+}
+```
+
+| `type` | Shows |
+| --- | --- |
+| `banner` | One item over the whole width |
+| `continue` | What the user has begun to read from your plugin. SuiSuiView fills it from its own records; you do not learn what is in it, and it is left out while there is nothing |
+| `ranking` | Items in a line, numbered from 1 |
+| `row` | Items in a line |
+
+`more` names the filters that show the whole section; the user then gets a "Show
+all" link. A `type` that the user's version does not know is skipped, and versions
+before 1.2.7 show only `items`, so put what matters there as well.
+
+### Your buttons
+
+**`catalog/runButton` parameters**
+
+```json
+{ "catalogId": "all", "buttonId": "like", "locator": "books/1024" }
+```
+
+**`catalog/runButton` result**
+
+```json
+{ "message": "Recommended", "refresh": false }
+```
+
+Both fields are optional. `message` is shown for a moment. `refresh` asks for the
+list again, for example after an item was removed. Answer with an error if it did
+not work; its text is shown to the user.
+
 ## Versions
 
 Protocol 1 will keep its meaning. New optional fields may be added; a change that
@@ -331,8 +432,8 @@ could break a plugin gets a new number, and a SuiSuiView that is too old for a
 plugin says so.
 
 Page tools, `program`, `setup`, `description` and `homepage` need SuiSuiView
-1.2.7 or later. `search`, `style` and `badges` of catalogs work from 1.2.7 on;
-earlier versions ignore them.
+1.2.7 or later. `search`, `style`, `badges`, the look, the sections and the buttons
+of catalogs work from 1.2.7 on; earlier versions ignore them.
 
 ## Share it
 
