@@ -3701,6 +3701,28 @@ mod tests {
         app.force_move_pages(-1);
         assert_eq!(app.spread_indices(), vec![3, 4]);
         assert_eq!(app.session.current_page, 3);
+
+        // While the next page is still decoding, the pages on screen must not
+        // pair up differently on their own.
+        let target = app.session.target_long_edge;
+        for index in [4, 5] {
+            let key = app.page_key_at(index, target).unwrap();
+            app.session.decoded_pages.pop(&key);
+        }
+        app.force_move_pages(1);
+        assert!(app.session.pending_page_turn.is_some());
+        assert_eq!(app.spread_indices(), vec![3, 4]);
+        // Taken back, everything is as it was.
+        app.force_move_pages(-1);
+        assert!(app.session.pending_page_turn.is_none());
+        assert_eq!(app.spread_indices(), vec![3, 4]);
+        app.force_move_pages(1);
+        for index in [4, 5] {
+            let key = app.page_key_at(index, target).unwrap();
+            app.session.decoded_pages.put(key, dummy_page(target));
+        }
+        app.commit_pending_page_turn_if_ready();
+        assert_eq!(app.spread_indices(), vec![4, 5]);
         drop(app);
         let _ = fs::remove_dir_all(&dir);
     }

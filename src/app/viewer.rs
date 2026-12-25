@@ -158,10 +158,14 @@ impl SuiSuiViewApp {
         page: usize,
         page_count: usize,
     ) -> Vec<usize> {
+        let phase = match self.session.phase_on_screen {
+            Some(phase) if page == self.session.current_page => phase,
+            _ => self.session.smart_spread_phase,
+        };
         smart_spread_indices_for_metrics(
             page,
             page_count,
-            self.session.smart_spread_phase,
+            phase,
             |index| self.page_metrics_at(index),
         )
     }

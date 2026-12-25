@@ -152,8 +152,16 @@ impl SuiSuiViewApp {
                 }
                 ForcedSmartMove::Stay => return,
                 ForcedSmartMove::Step(target) => {
+                    // The pages on screen keep their pairs until the turn is
+                    // made; it also saves the new phase.
+                    let before = self.session.smart_spread_phase;
                     self.session.smart_spread_phase = (target % 2) as u8;
-                    self.persist_reading_position();
+                    self.session.phase_on_screen = Some(before);
+                    self.move_pages(delta);
+                    if self.session.pending_page_turn.is_none() {
+                        self.session.phase_on_screen = None;
+                    }
+                    return;
                 }
             }
         }
@@ -505,6 +513,10 @@ impl SuiSuiViewApp {
                     .page_turn_target_from(pending.target, direction)
                     .filter(|target| !on_screen.contains(target));
                 self.clear_pending_page_turns();
+                // The forced turn is off, and so is its pairing.
+                if let Some(phase) = self.session.phase_on_screen.take() {
+                    self.session.smart_spread_phase = phase;
+                }
                 match target {
                     // A jump was pending: one step back from its page.
                     Some(target) => {
@@ -651,6 +663,7 @@ impl SuiSuiViewApp {
         kind: PageTurnKind,
     ) {
         let previous_indices = self.spread_indices_for(self.session.current_page);
+        self.session.phase_on_screen = None;
         self.session.current_page = target;
         // Only a turn made in Smart mode: switching to it later keeps the page.
         self.session.smart_page_reached_by = if self.view_mode.is_smart() {

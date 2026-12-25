@@ -28,6 +28,8 @@ pub(in crate::app) struct SlideshowClock {
     due: Instant,
     shown: Option<ShownPage>,
     was_held: bool,
+    /// The next book was asked for at the end of this one.
+    opening_next_book: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +49,7 @@ impl SlideshowClock {
             due: now + interval,
             shown: None,
             was_held: false,
+            opening_next_book: false,
         }
     }
 
@@ -112,6 +115,19 @@ impl SuiSuiViewApp {
         }
     }
 
+    /// The folder has no further book. Returns whether that ended a slideshow
+    /// that was going to it.
+    pub(in crate::app) fn slideshow_found_no_next_book(&mut self) -> bool {
+        let waiting = self
+            .slideshow
+            .as_ref()
+            .is_some_and(|clock| clock.opening_next_book);
+        if waiting {
+            self.stop_slideshow(self.i18n().text("status.slideshow.finished"));
+        }
+        waiting
+    }
+
     /// A dialog, popover, menu or the overview owns the screen.
     fn slideshow_paused(&self, ctx: &egui::Context) -> bool {
         self.keyboard_layer() != KeyboardLayer::Viewer
@@ -173,6 +189,9 @@ impl SuiSuiViewApp {
             self.page_turn_target_from(self.session.current_page, NavigationDirection::Forward)
                 .is_some()
         };
+        if let Some(clock) = self.slideshow.as_mut() {
+            clock.opening_next_book = !more;
+        }
         if more {
             self.apply_command(ctx, AppCommand::NextPage);
             return;
@@ -293,6 +312,32 @@ mod tests {
             clock.poll(start + 9 * second, other_book, false),
             SlideshowTick::Wait(5 * second)
         );
+    }
+
+    #[test]
+    fn a_slideshow_ends_after_the_last_book_of_the_folder() {
+        use crate::app::runtime::{AppRuntime, StartupReveal};
+        use crate::core::state::StateStore;
+        let profile = std::env::temp_dir().join(format!(
+            "suisuiview-slideshow-end-{}",
+            std::process::id()
+        ));
+        let mut app = crate::app::SuiSuiViewApp::new(
+            AppRuntime::new(egui::Context::default(), StartupReveal::HostManaged),
+            StateStore::open_in(&profile),
+            None,
+            None,
+            None,
+        );
+        app.slideshow = Some(SlideshowClock::new(Duration::from_secs(5), Instant::now()));
+        // The reader looked for a book by hand: the slideshow goes on.
+        assert!(!app.slideshow_found_no_next_book());
+        assert!(app.slideshow_running());
+        app.slideshow.as_mut().unwrap().opening_next_book = true;
+        assert!(app.slideshow_found_no_next_book());
+        assert!(!app.slideshow_running());
+        drop(app);
+        let _ = std::fs::remove_dir_all(&profile);
     }
 
     #[test]

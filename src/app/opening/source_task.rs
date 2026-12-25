@@ -229,7 +229,9 @@ impl SuiSuiViewApp {
                 match result {
                     Ok(None) => {
                         self.refresh_worker_prefetch();
-                        self.set_status(self.i18n().text("status.no_sibling_book"));
+                        if !self.slideshow_found_no_next_book() {
+                            self.set_status(self.i18n().text("status.no_sibling_book"));
+                        }
                     }
                     Err(error) => {
                         self.clear_pending_sibling_book_turns();

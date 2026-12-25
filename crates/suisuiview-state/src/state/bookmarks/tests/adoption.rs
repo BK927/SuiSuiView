@@ -743,3 +743,48 @@ fn metadata_shell_flushes_an_existing_deferred_automatic_position() {
     assert_eq!(position.last_page, 5);
     assert_eq!(position.last_page_name.as_deref(), Some("006.jpg"));
 }
+
+/// The newer of two saved positions wins, so a clock that was wrong once must
+/// not make every later position lose.
+#[test]
+fn a_position_saved_after_the_clock_was_set_back_is_kept() {
+    let base = unique_base("clock-set-back");
+    let path = Path::new("C:/books/clock.cbz");
+    let save = |store: &mut StateStore, last_page| {
+        store
+            .upsert_book_record(BookRecordInput {
+                book_id: "clock",
+                title: "Clock",
+                last_page,
+                last_page_name: None,
+                total_pages: 40,
+                path,
+                reading_direction: ReadingDirection::LeftToRight,
+                fit_mode: FitMode::FitPage,
+                manual_zoom: None,
+                view_mode: None,
+                strip_offset_frac: None,
+                smart_spread_phase: 0,
+            })
+            .unwrap();
+    };
+    let mut store = store_at(&base);
+    save(&mut store, 5);
+    let next_year = super::super::now_unix_nanos() + 365 * 24 * 60 * 60 * 1_000_000_000;
+    {
+        let mut books = store.books.borrow_mut();
+        let record = books.records.get_mut("clock").unwrap();
+        record.updated_at = next_year;
+        for position in record.path_positions.values_mut() {
+            position.updated_at = next_year;
+        }
+    }
+    save(&mut store, 9);
+    let saved = store.book_record("clock").unwrap();
+    assert_eq!(saved.last_page, 9);
+    assert!(saved.updated_at > next_year);
+    assert!(saved
+        .path_positions
+        .values()
+        .all(|position| position.updated_at > next_year));
+}

@@ -56,6 +56,9 @@ pub(in crate::app) struct ReaderSession {
     /// whose cover is a single page needs 1, so its interior spreads pair up the
     /// way they were drawn. `ForceMovePages` sets it; persisted per book.
     pub(in crate::app) smart_spread_phase: u8,
+    /// The phase the pages on screen were paired with, while a forced turn that
+    /// changes it is still being prepared.
+    pub(in crate::app) phase_on_screen: Option<u8>,
     pub(in crate::app) effects: ViewEffects,
     pub(in crate::app) pan: Vec2,
     pub(in crate::app) last_nav_direction: NavigationDirection,
@@ -168,6 +171,7 @@ impl ReaderSession {
             current_page: 0,
             manual_zoom: 1.0,
             smart_spread_phase: 0,
+            phase_on_screen: None,
             effects: settings.view_adjustments.effects(Default::default()),
             pan: Vec2::ZERO,
             last_nav_direction: NavigationDirection::Forward,

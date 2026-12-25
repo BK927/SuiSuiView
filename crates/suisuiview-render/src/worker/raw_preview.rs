@@ -195,12 +195,33 @@ fn extract_fuji_raf_preview(bytes: &[u8]) -> Option<ExtractedRawPreview<'_>> {
 }
 
 fn extract_canon_cr3_preview(bytes: &[u8]) -> Option<ExtractedRawPreview<'_>> {
-    let mut best: Option<&[u8]> = None;
-    let mut visited_boxes = 0usize;
-    scan_cr3_boxes(bytes, 0, bytes.len(), 0, &mut visited_boxes, &mut best);
-    best.map(|jpeg| ExtractedRawPreview {
+    let mut found = Cr3Scan::default();
+    scan_cr3_boxes(bytes, 0, bytes.len(), 0, &mut found);
+    found.best.map(|jpeg| ExtractedRawPreview {
         jpeg,
-        parent_orientation: None,
+        parent_orientation: found.orientation,
+    })
+}
+
+#[derive(Default)]
+struct Cr3Scan<'a> {
+    visited_boxes: usize,
+    best: Option<&'a [u8]>,
+    orientation: Option<u8>,
+}
+
+/// The orientation in the first directory of a TIFF block, as in `CMT1`.
+fn tiff_orientation(bytes: &[u8]) -> Option<u8> {
+    let (reader, ifd) = TiffReader::new(bytes)?;
+    let entries = usize::from(reader.u16_at(ifd)?).min(MAX_IFD_ENTRIES);
+    (0..entries).find_map(|index| {
+        let entry = ifd.checked_add(2 + index * 12)?;
+        if reader.u16_at(entry)? != 0x0112 {
+            return None;
+        }
+        let count = reader.u32_at(entry + 4)?;
+        let value = reader.scalar_u32(reader.u16_at(entry + 2)?, count, entry + 8)?;
+        u8::try_from(value).ok().filter(|value| (1..=8).contains(value))
     })
 }
 
@@ -209,14 +230,13 @@ fn scan_cr3_boxes<'a>(
     mut pos: usize,
     end: usize,
     depth: usize,
-    visited_boxes: &mut usize,
-    best: &mut Option<&'a [u8]>,
+    found: &mut Cr3Scan<'a>,
 ) {
     if depth >= MAX_CR3_DEPTH {
         return;
     }
-    while pos + 8 <= end && *visited_boxes < MAX_CR3_BOXES {
-        *visited_boxes += 1;
+    while pos + 8 <= end && found.visited_boxes < MAX_CR3_BOXES {
+        found.visited_boxes += 1;
         let Some(size_bytes) = bytes.get(pos..pos + 4).and_then(|s| s.try_into().ok()) else {
             break;
         };
@@ -247,7 +267,7 @@ fn scan_cr3_boxes<'a>(
         }
         let payload_start = pos + header_len;
         if box_type == b"moov" {
-            scan_cr3_boxes(bytes, payload_start, box_end, depth + 1, visited_boxes, best);
+            scan_cr3_boxes(bytes, payload_start, box_end, depth + 1, found);
         } else if box_type == b"uuid" {
             let uuid = bytes.get(payload_start..payload_start + 16);
             let after_uuid = payload_start + 16;
@@ -264,12 +284,17 @@ fn scan_cr3_boxes<'a>(
                 None
             };
             if let Some(start) = children_start {
-                scan_cr3_boxes(bytes, start, box_end, depth + 1, visited_boxes, best);
+                scan_cr3_boxes(bytes, start, box_end, depth + 1, found);
+            }
+        } else if box_type == b"CMT1" {
+            // The photo's own directory; the previews carry no orientation.
+            if let Some(payload) = bytes.get(payload_start..box_end) {
+                found.orientation = found.orientation.or_else(|| tiff_orientation(payload));
             }
         } else if box_type == b"PRVW" || box_type == b"THMB" {
             if let Some(payload) = bytes.get(payload_start..box_end) {
                 if let Some(jpeg) = find_jpeg_in_cr3_preview_box(payload) {
-                    consider_candidate(best, jpeg);
+                    consider_candidate(&mut found.best, jpeg);
                 }
             }
         }
@@ -699,6 +724,10 @@ mod tests {
         assert!(preview.len() > thumbnail.len());
 
         let mut canon_meta = iso_box(b"CNCV", b"CanonCR3_001/00.09.00/00.00.00");
+        // One directory entry: Orientation, SHORT, 8 (turned to the left).
+        let mut directory = b"II*\0\x08\0\0\0\x01\0".to_vec();
+        directory.extend_from_slice(&[0x12, 0x01, 3, 0, 1, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0]);
+        canon_meta.extend_from_slice(&iso_box(b"CMT1", &directory));
         canon_meta.extend_from_slice(&cr3_jpeg_box(b"THMB", &thumbnail, 16, 12));
         let mut moov = uuid_box(&CANON_CR3_PREVIEW_UUID, &canon_meta);
         moov.extend_from_slice(&iso_box(b"mvhd", &[0; 100]));
@@ -724,6 +753,7 @@ mod tests {
         );
         let extracted = extract_camera_raw_preview(&cr3).expect("extract CR3 preview");
         assert_eq!(extracted.jpeg, preview.as_slice());
+        assert_eq!(extracted.parent_orientation, Some(8));
 
         // A file without the PRVW box still yields the thumbnail.
         let thumb_only_len = cr3.len()

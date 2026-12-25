@@ -186,6 +186,22 @@ fn saved_vertical_strip_position_resolves_mode_and_offset() {
 }
 
 #[test]
+fn a_manual_view_without_its_zoom_opens_fitted() {
+    let mut saved = reading_position(2, None);
+    saved.fit_mode = FitMode::Manual;
+    saved.manual_zoom = Some(2.5);
+
+    let kept = resolve_open_view(Some(&saved), None, true);
+    assert_eq!((kept.fit_mode, kept.manual_zoom), (FitMode::Manual, 2.5));
+    let forgotten = resolve_open_view(Some(&saved), None, false);
+    assert_eq!(forgotten.fit_mode, FitMode::default());
+
+    saved.fit_mode = FitMode::FitWidth;
+    let other = resolve_open_view(Some(&saved), None, false);
+    assert_eq!(other.fit_mode, FitMode::FitWidth);
+}
+
+#[test]
 fn saved_position_with_unknown_token_yields_no_mode() {
     let mut saved = reading_position(2, None);
     saved.view_mode = Some("webtoon".to_owned());

@@ -310,8 +310,13 @@ impl StateStore {
 
     fn compute_record_update(&self, input: BookRecordInput<'_>, touch: bool) -> (BookRecord, bool) {
         let path_text = input.path.to_string_lossy().to_string();
-        let now = now_unix_nanos();
         let existing = self.read_book_record(input.book_id);
+        let now = stamp_after(existing.as_ref().map_or(0, |record| {
+            let positions = record.path_positions.values();
+            positions
+                .map(|position| position.updated_at)
+                .fold(record.updated_at, u64::max)
+        }));
         let is_new = existing.is_none();
         let mut record = existing.unwrap_or_else(|| BookRecord {
             book_id: input.book_id.to_owned(),
@@ -409,6 +414,13 @@ impl StateStore {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+/// The time to save something with that replaces what was saved at `previous`.
+/// The newer of two positions wins, so after the clock was set back the time
+/// alone would let every new position lose.
+fn stamp_after(previous: u64) -> u64 {
+    now_unix_nanos().max(previous.saturating_add(1))
 }
 
 fn same_fast_start_notice(left: &FastStartFailureNotice, right: &FastStartFailureNotice) -> bool {

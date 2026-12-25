@@ -634,6 +634,11 @@ impl SuiSuiViewApp {
         }
         // Everything the previous book cached, prompted or had pending goes
         // with its session; the new one starts from what was resolved above.
+        // A book that takes over the strip also takes over what the strip's own
+        // fit displaced, or leaving the strip would keep that fit.
+        let paged_fit = self.session.paged_fit_mode_before_strip.filter(|_| {
+            reading_position.is_none() && self.view_mode == ViewMode::VerticalStrip
+        });
         self.replace_session(Some(OpenedBook {
             position_unknown: prepared_book_state.record_unavailable,
             source: source.clone(),
@@ -648,6 +653,7 @@ impl SuiSuiViewApp {
                 .map_or(PREVIEW_TARGET_LONG_EDGE, |seed| seed.key.target_long_edge),
             strip_anchor,
         }));
+        self.session.paged_fit_mode_before_strip = paged_fit;
         self.sibling_book_visual_pending = true;
         self.sibling_book_wgpu_present_wait = None;
         self.sibling_book_visual_hold_until = None;
@@ -863,7 +869,12 @@ fn resolve_open_view(
     match reading_position {
         Some(position) => ResolvedOpenView {
             reading_direction: position.reading_direction,
-            fit_mode: position.fit_mode,
+            // The zoom of a manual view is what the setting forgets. Restoring
+            // only the mode would open the book at 100 %, whatever was set.
+            fit_mode: match position.fit_mode {
+                FitMode::Manual if !remember_zoom_per_book => FitMode::default(),
+                fit_mode => fit_mode,
+            },
             smart_spread_phase: position.smart_spread_phase.min(1),
             manual_zoom: if remember_zoom_per_book {
                 position.manual_zoom.unwrap_or(1.0)
