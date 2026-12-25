@@ -1,5 +1,5 @@
 use super::temp_test_dir;
-use crate::plugin::install::{manifest_path, read_candidate};
+use crate::plugin::install::{cleanup_stale_for_test, manifest_path, read_candidate};
 use crate::plugin::manifest::{unknown_fields, ManifestError, PluginManifest};
 use crate::plugin::manifest::{FIELDS, PAGE_TOOL_FIELDS};
 use crate::plugin::page_tool::{command_text, ToolProgram};
@@ -145,6 +145,7 @@ fn the_published_contract_matches_this_build() {
 
 #[test]
 fn a_typing_mistake_is_named_but_does_not_break_the_plugin() {
+    assert!(unknown_fields(document().to_string().as_bytes()).is_empty());
     let mut document = document();
     document["$schema"] = json!("https://example.com/schema.json");
     document["homepge"] = json!("x");
@@ -292,5 +293,140 @@ fn a_plugin_with_its_own_program_is_copied_as_a_folder() {
         read_candidate(&downloads),
         Err(ProblemReason::IdMismatch { .. })
     ));
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn set_dir_modified(path: &Path, time: std::time::SystemTime) {
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .unwrap()
+    };
+    #[cfg(not(windows))]
+    let file = fs::File::open(path).unwrap();
+    file.set_modified(time).unwrap();
+}
+
+fn bundled_candidate(
+    root: &Path,
+    id: &str,
+    binary_bytes: &[u8],
+) -> crate::plugin::install::Candidate {
+    let mut doc = document();
+    doc["id"] = json!(id);
+    doc["command"] = json!("bin/tool.exe");
+    doc.as_object_mut().unwrap().remove("program");
+    let source = root.join("downloads").join(id);
+    fs::create_dir_all(source.join("bin")).unwrap();
+    fs::write(source.join("bin").join("tool.exe"), binary_bytes).unwrap();
+    fs::write(source.join("plugin.json"), doc.to_string()).unwrap();
+    read_candidate(&source.join("plugin.json")).unwrap()
+}
+
+#[test]
+fn stale_staging_folders_are_cleaned_and_similar_or_recent_ones_stay() {
+    let root = temp_test_dir("install-stale-cleanup");
+    let data = root.join("data");
+    let plugins = data.join("plugins");
+    let candidate = bundled_candidate(&root, "a", b"v1");
+    candidate.install(&plugins).unwrap();
+
+    let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+    let make_dir = |name: &str, stale: bool| {
+        let dir = data.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("marker.txt"), b"x").unwrap();
+        if stale {
+            set_dir_modified(&dir, old_time);
+        }
+        dir
+    };
+
+    let stale_new = make_dir("plugin-new-a-100", true);
+    let stale_old = make_dir("plugin-old-a-101", true);
+    let similar_dash = make_dir("plugin-new-a-b-102", true);
+    let similar_num = make_dir("plugin-old-a-1-103", true);
+    let similar_prefix = make_dir("plugin-new-ab-104", true);
+    let non_numeric = make_dir("plugin-new-a-notapid", true);
+    let recent_new = make_dir("plugin-new-a-200", false);
+    let recent_old = make_dir("plugin-old-a-201", false);
+
+    candidate.install(&plugins).unwrap();
+
+    assert!(!stale_new.exists(), "stale new staging should be removed");
+    assert!(!stale_old.exists(), "stale old staging should be removed");
+    for kept in [
+        &similar_dash,
+        &similar_num,
+        &similar_prefix,
+        &non_numeric,
+        &recent_new,
+        &recent_old,
+    ] {
+        assert!(kept.is_dir(), "must keep {}", kept.display());
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn stale_old_staging_recovers_missing_target_and_keeps_settings() {
+    let root = temp_test_dir("install-stale-recovery");
+    let data = root.join("data");
+    let plugins = data.join("plugins");
+    fs::create_dir_all(&plugins).unwrap();
+
+    // Crash after retiring the existing plugin: only `plugin-old-.../plugin` has settings.
+    let backup = data.join("plugin-old-sample-42");
+    let retired = backup.join("plugin");
+    fs::create_dir_all(retired.join("bin")).unwrap();
+    fs::write(retired.join("bin").join("tool.exe"), b"old").unwrap();
+    fs::write(retired.join("settings.json"), b"{\"keep\":true}").unwrap();
+    let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+    set_dir_modified(&backup, old_time);
+
+    let candidate = bundled_candidate(&root, "sample", b"new");
+    candidate.install(&plugins).unwrap();
+
+    let installed = plugins.join("sample");
+    assert_eq!(
+        fs::read(installed.join("bin").join("tool.exe")).unwrap(),
+        b"new"
+    );
+    assert_eq!(
+        fs::read(installed.join("settings.json")).unwrap(),
+        b"{\"keep\":true}"
+    );
+    assert!(
+        !backup.exists(),
+        "backup folder should be cleaned after recovery"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn unrestorable_old_staging_backup_is_not_deleted() {
+    let root = temp_test_dir("install-unrestorable-backup");
+    let data = root.join("data");
+    let backup = data.join("plugin-old-sample-99");
+    let retired = backup.join("plugin");
+    fs::create_dir_all(&retired).unwrap();
+    fs::write(retired.join("settings.json"), b"{\"keep\":true}").unwrap();
+    let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+    set_dir_modified(&backup, old_time);
+
+    // Target parent does not exist, so renaming `retired` to `target` fails.
+    let impossible_target = data.join("missing-parent").join("sample");
+    cleanup_stale_for_test(&data, "sample", &impossible_target);
+
+    assert!(
+        retired.join("settings.json").is_file(),
+        "backup must stay when restoring fails"
+    );
     let _ = fs::remove_dir_all(&root);
 }

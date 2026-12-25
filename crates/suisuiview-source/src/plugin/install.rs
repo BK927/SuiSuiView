@@ -11,12 +11,15 @@ use super::settings::SETTINGS_FILE_NAME;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// Far above any plugin; stops a folder that holds something else as well.
 const MAX_FILES: usize = 20_000;
 const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Folders looked into for the program the user installed.
 const MAX_SEARCHED_FOLDERS: usize = 200;
+/// Staging folders newer than this may belong to another window installing now.
+const STALE_STAGING_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// A plugin that was read but not installed.
 #[derive(Debug, Clone, PartialEq)]
@@ -128,15 +131,16 @@ impl Candidate {
         if same_folder(&self.dir, &target) {
             return Ok(());
         }
+        // Built beside `plugins/`, so a scan never sees half a plugin.
+        let parent = plugins_dir.parent().unwrap_or(plugins_dir);
+        Staging::cleanup_stale(parent, &self.manifest.id, &target);
         if self.manifest.command.is_none() {
             fs::create_dir_all(&target)?;
             let staged = target.join(format!("{MANIFEST_FILE_NAME}.new"));
             fs::write(&staged, &self.manifest_bytes)?;
             return fs::rename(&staged, target.join(MANIFEST_FILE_NAME));
         }
-        // Built beside `plugins/`, so a scan never sees half a plugin.
-        let parent = plugins_dir.parent().unwrap_or(plugins_dir);
-        let staged = Staging::new(parent, "new", &self.manifest.id)?;
+        let staged = Staging::new(parent, StagingKind::New, &self.manifest.id)?;
         let mut budget = (MAX_FILES, MAX_BYTES);
         copy_folder(&self.dir, &staged.0, &mut budget)?;
         if !target.exists() {
@@ -146,7 +150,7 @@ impl Candidate {
         if settings.is_file() {
             fs::copy(&settings, staged.0.join(SETTINGS_FILE_NAME))?;
         }
-        let old = Staging::new(parent, "old", &self.manifest.id)?;
+        let old = Staging::new(parent, StagingKind::Old, &self.manifest.id)?;
         let retired = old.0.join("plugin");
         fs::rename(&target, &retired)?;
         fs::rename(&staged.0, &target).inspect_err(|_| {
@@ -155,16 +159,104 @@ impl Candidate {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StagingKind {
+    New,
+    Old,
+}
+
+impl StagingKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Old => "old",
+        }
+    }
+}
+
 /// A folder that is gone when this is dropped.
 struct Staging(PathBuf);
 
 impl Staging {
-    fn new(parent: &Path, purpose: &str, id: &str) -> io::Result<Self> {
-        let path = parent.join(format!("plugin-{purpose}-{id}-{}", std::process::id()));
+    fn new(parent: &Path, kind: StagingKind, id: &str) -> io::Result<Self> {
+        let path = parent.join(format!(
+            "plugin-{}-{id}-{}",
+            kind.label(),
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path)?;
         Ok(Self(path))
     }
+
+    /// Cleans stale staging folders left by a crashed install of `id`. When
+    /// `target` is missing and a stale backup still holds it, restores it first
+    /// so the user's plugin and settings survive; keeps the backup if restoring
+    /// fails.
+    fn cleanup_stale(parent: &Path, id: &str, target: &Path) {
+        let dir = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        let now = SystemTime::now();
+        let mut stale_new = Vec::new();
+        let mut stale_old = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_dir() {
+                continue;
+            }
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            let Some(kind) = match_staging_name(name, id) else {
+                continue;
+            };
+            let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
+                continue;
+            };
+            let stale = now
+                .duration_since(modified)
+                .is_ok_and(|age| age >= STALE_STAGING_AGE);
+            if !stale {
+                continue;
+            }
+            let path = entry.path();
+            match kind {
+                StagingKind::New => stale_new.push(path),
+                StagingKind::Old => stale_old.push((modified, path)),
+            }
+        }
+        for path in stale_new {
+            let _ = fs::remove_dir_all(&path);
+        }
+        stale_old.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        for (_, path) in stale_old {
+            let retired = path.join("plugin");
+            let has_retired = fs::symlink_metadata(&retired).is_ok_and(|meta| meta.is_dir());
+            if has_retired && !target.exists() && fs::rename(&retired, target).is_err() {
+                continue;
+            }
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
+fn match_staging_name(name: &str, id: &str) -> Option<StagingKind> {
+    let (kind, rest) = if let Some(rest) = name.strip_prefix("plugin-new-") {
+        (StagingKind::New, rest)
+    } else {
+        (StagingKind::Old, name.strip_prefix("plugin-old-")?)
+    };
+    let pid = rest.strip_prefix(id)?.strip_prefix('-')?;
+    (!pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit())).then_some(kind)
 }
 
 impl Drop for Staging {
@@ -200,4 +292,9 @@ fn copy_folder(from: &Path, to: &Path, budget: &mut (usize, u64)) -> io::Result<
         fs::copy(entry.path(), &target)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn cleanup_stale_for_test(parent: &Path, id: &str, target: &Path) {
+    Staging::cleanup_stale(parent, id, target);
 }

@@ -632,7 +632,13 @@ pub(super) const FIELDS: &[&str] = &[
     "permissions",
     "contentWarning",
 ];
+const PERMISSIONS_FIELDS: &[&str] = &["network", "filesystem", "spawn"];
 const CONTRIBUTIONS: &[&str] = &["sources", "catalogs", "settings", "actions", "pageTools"];
+const SOURCE_FIELDS: &[&str] = &["id", "title", "extensions", "scheme"];
+const CATALOG_FIELDS: &[&str] = &["id", "title", "source"];
+const SETTING_FIELDS: &[&str] = &["key", "type", "title", "default", "options", "min", "max"];
+const SETTING_OPTION_FIELDS: &[&str] = &["value", "title"];
+const ACTION_FIELDS: &[&str] = &["id", "title"];
 pub(super) const PAGE_TOOL_FIELDS: &[&str] = &["id", "title", "kind", "scales", "run"];
 
 /// Fields of a manifest this version does not know. They are ignored, so newer
@@ -650,13 +656,36 @@ pub fn unknown_fields(bytes: &[u8]) -> Vec<String> {
             .flat_map(|fields| fields.keys())
         {
             if !known.contains(&key.as_str()) && !key.starts_with('$') {
-                unknown.push(format!("{prefix}{key}"));
+                let name = format!("{prefix}{key}");
+                if !unknown.contains(&name) {
+                    unknown.push(name);
+                }
             }
         }
     };
     check(&document, FIELDS, "");
+    check(&document["permissions"], PERMISSIONS_FIELDS, "permissions.");
     let contributes = &document["contributes"];
     check(contributes, CONTRIBUTIONS, "contributes.");
+    for source in contributes["sources"].as_array().into_iter().flatten() {
+        check(source, SOURCE_FIELDS, "contributes.sources.");
+    }
+    for catalog in contributes["catalogs"].as_array().into_iter().flatten() {
+        check(catalog, CATALOG_FIELDS, "contributes.catalogs.");
+    }
+    for setting in contributes["settings"].as_array().into_iter().flatten() {
+        check(setting, SETTING_FIELDS, "contributes.settings.");
+        for option in setting["options"].as_array().into_iter().flatten() {
+            check(
+                option,
+                SETTING_OPTION_FIELDS,
+                "contributes.settings.options.",
+            );
+        }
+    }
+    for action in contributes["actions"].as_array().into_iter().flatten() {
+        check(action, ACTION_FIELDS, "contributes.actions.");
+    }
     for tool in contributes["pageTools"].as_array().into_iter().flatten() {
         check(tool, PAGE_TOOL_FIELDS, "contributes.pageTools.");
     }

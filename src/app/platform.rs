@@ -89,10 +89,123 @@ pub(in crate::app) fn map_first_font(candidates: Vec<PathBuf>) -> Option<SystemF
 /// them. The map is kept until the app ends, like the fonts themselves.
 fn map_font(path: &Path) -> Option<&'static [u8]> {
     let file = fs::File::open(path).ok()?;
-    // SAFETY: the map is read-only and never unmapped. The files are system
-    // fonts, and Windows does not let a mapped file be cut short.
+    // SAFETY: the map is read-only and never unmapped once leaked. The files
+    // are system fonts, and Windows does not let a mapped file be cut short.
     let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+    if !is_valid_font_bytes(&map) {
+        return None;
+    }
     Some(Box::leak(Box::new(map)))
+}
+
+/// Checks the SFNT (or TTC face 0) header, table directory bounds, and core
+/// tables (`head`, `maxp`, `hhea`, `hmtx`) without reading glyph data.
+fn is_valid_font_bytes(bytes: &[u8]) -> bool {
+    let Some(face_offset) = sfnt_face_offset(bytes) else {
+        return false;
+    };
+    let Some(header_end) = face_offset.checked_add(12) else {
+        return false;
+    };
+    let Some(header) = bytes.get(face_offset..header_end) else {
+        return false;
+    };
+    if !matches!(&header[0..4], [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true") {
+        return false;
+    }
+    let num_tables = usize::from(u16::from_be_bytes([header[4], header[5]]));
+    if num_tables == 0 {
+        return false;
+    }
+    let Some(records_end) = num_tables
+        .checked_mul(16)
+        .and_then(|size| header_end.checked_add(size))
+    else {
+        return false;
+    };
+    let Some(records) = bytes.get(header_end..records_end) else {
+        return false;
+    };
+
+    let mut head = None;
+    let mut maxp = None;
+    let mut hhea = None;
+    let mut hmtx_len = None;
+    for record in records.as_chunks::<16>().0 {
+        let offset = u32::from_be_bytes([record[8], record[9], record[10], record[11]]) as usize;
+        let length = u32::from_be_bytes([record[12], record[13], record[14], record[15]]) as usize;
+        let Some(end) = offset.checked_add(length) else {
+            return false;
+        };
+        if end > bytes.len() {
+            return false;
+        }
+        match &record[0..4] {
+            b"head" => head = Some((offset, length)),
+            b"maxp" => maxp = Some((offset, length)),
+            b"hhea" => hhea = Some((offset, length)),
+            b"hmtx" => hmtx_len = Some(length),
+            _ => {}
+        }
+    }
+
+    let Some((head_offset, head_len)) = head else {
+        return false;
+    };
+    if head_len < 54 {
+        return false;
+    }
+    let head_bytes = &bytes[head_offset..head_offset + 54];
+    if head_bytes[12..16] != [0x5F, 0x0F, 0x3C, 0xF5] {
+        return false;
+    }
+    let units_per_em = u16::from_be_bytes([head_bytes[18], head_bytes[19]]);
+    if !(16..=16_384).contains(&units_per_em) {
+        return false;
+    }
+
+    let Some((maxp_offset, maxp_len)) = maxp else {
+        return false;
+    };
+    if maxp_len < 6 {
+        return false;
+    }
+    let num_glyphs = u16::from_be_bytes([bytes[maxp_offset + 4], bytes[maxp_offset + 5]]);
+    if num_glyphs == 0 {
+        return false;
+    }
+
+    let Some((hhea_offset, hhea_len)) = hhea else {
+        return false;
+    };
+    if hhea_len < 36 {
+        return false;
+    }
+    let num_hmetrics = usize::from(u16::from_be_bytes([
+        bytes[hhea_offset + 34],
+        bytes[hhea_offset + 35],
+    ]));
+    num_hmetrics > 0 && hmtx_len.is_some_and(|len| len >= num_hmetrics * 4)
+}
+
+fn sfnt_face_offset(bytes: &[u8]) -> Option<usize> {
+    if bytes.get(..4)? != b"ttcf" {
+        return Some(0);
+    }
+    let version = u32::from_be_bytes(bytes.get(4..8)?.try_into().ok()?);
+    if !matches!(version, 0x0001_0000 | 0x0002_0000) {
+        return None;
+    }
+    let num_fonts = u32::from_be_bytes(bytes.get(8..12)?.try_into().ok()?) as usize;
+    if num_fonts == 0 {
+        return None;
+    }
+    let offsets_end = num_fonts.checked_mul(4)?.checked_add(12)?;
+    if offsets_end > bytes.len() {
+        return None;
+    }
+    let first = u32::from_be_bytes(bytes.get(12..16)?.try_into().ok()?) as usize;
+    Some(first)
 }
 
 pub(in crate::app) fn korean_font_candidates() -> Vec<PathBuf> {
@@ -347,6 +460,112 @@ mod clipboard_tests {
         let unc =
             super::windows_explorer_select_arguments(Path::new(r"\\?\UNC\nas\comics\b.cbz"));
         assert_eq!(unc[1], OsStr::new(r"\\nas\comics\b.cbz"));
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    fn minimal_sfnt(magic: [u8; 4], face_offset: usize) -> Vec<u8> {
+        let mut head = vec![0u8; 54];
+        head[12..16].copy_from_slice(&[0x5F, 0x0F, 0x3C, 0xF5]);
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+        let mut maxp = vec![0u8; 6];
+        maxp[4..6].copy_from_slice(&1u16.to_be_bytes());
+        let mut hhea = vec![0u8; 36];
+        hhea[34..36].copy_from_slice(&1u16.to_be_bytes());
+        let hmtx = vec![0u8; 4];
+        let tables: [([u8; 4], &[u8]); 4] = [
+            (*b"head", &head),
+            (*b"hhea", &hhea),
+            (*b"hmtx", &hmtx),
+            (*b"maxp", &maxp),
+        ];
+
+        let dir_size = 12 + tables.len() * 16;
+        let mut data = Vec::new();
+        data.extend_from_slice(&magic);
+        data.extend_from_slice(&(tables.len() as u16).to_be_bytes());
+        data.extend_from_slice(&[0u8; 6]);
+        let mut offset = face_offset + dir_size;
+        for (tag, payload) in &tables {
+            data.extend_from_slice(tag);
+            data.extend_from_slice(&0u32.to_be_bytes());
+            data.extend_from_slice(&(offset as u32).to_be_bytes());
+            data.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            offset += payload.len();
+        }
+        for (_, payload) in &tables {
+            data.extend_from_slice(payload);
+        }
+        data
+    }
+
+    #[test]
+    fn map_first_font_skips_empty_invalid_and_truncated_candidates() {
+        use std::fs;
+        use std::path::PathBuf;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("suisuiview-font-test-{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+
+        let valid = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/fonts/FluentSystemIcons-Regular.ttf");
+        let valid_bytes = fs::read(&valid).unwrap();
+
+        let empty = dir.join("empty.ttf");
+        fs::write(&empty, b"").unwrap();
+        let not_font = dir.join("not-a-font.ttf");
+        fs::write(&not_font, b"plain text, not a font file").unwrap();
+        let truncated = dir.join("truncated.ttf");
+        fs::write(&truncated, &valid_bytes[..valid_bytes.len() / 2]).unwrap();
+
+        let chosen = super::map_first_font(vec![
+            empty.clone(),
+            not_font.clone(),
+            truncated.clone(),
+            valid.clone(),
+        ])
+        .expect("should fall through to the valid font");
+        assert_eq!(chosen.bytes.len(), valid_bytes.len());
+        assert_eq!(
+            chosen.name,
+            format!(
+                "suisuiview-cjk-{}",
+                super::sanitize_font_name(&valid.to_string_lossy())
+            )
+        );
+
+        assert!(super::map_first_font(vec![empty, not_font, truncated]).is_none());
+        // Rejected candidates must be unmapped so their temp files can be removed.
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn font_validator_handles_ttf_otf_ttc_and_truncation() {
+        let otf = minimal_sfnt(*b"OTTO", 0);
+        assert!(super::is_valid_font_bytes(&otf));
+        assert!(!super::is_valid_font_bytes(&otf[..otf.len() - 1]));
+
+        let mut ttc = Vec::new();
+        ttc.extend_from_slice(b"ttcf");
+        ttc.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        ttc.extend_from_slice(&1u32.to_be_bytes());
+        ttc.extend_from_slice(&16u32.to_be_bytes());
+        ttc.extend_from_slice(&minimal_sfnt([0x00, 0x01, 0x00, 0x00], 16));
+        assert!(super::is_valid_font_bytes(&ttc));
+        assert!(!super::is_valid_font_bytes(&ttc[..ttc.len() - 1]));
+
+        assert!(super::is_valid_font_bytes(include_bytes!(
+            "../../assets/fonts/FluentSystemIcons-Regular.ttf"
+        )));
+        assert!(super::is_valid_font_bytes(include_bytes!(
+            "../../assets/fonts/FluentSystemIcons-Filled.ttf"
+        )));
     }
 }
 

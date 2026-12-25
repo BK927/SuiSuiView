@@ -1,5 +1,6 @@
 use crate::plugin::manifest::{
-    FilesystemAccess, LocalizedText, ManifestError, PluginManifest, SettingKind, SourceKind,
+    unknown_fields, FilesystemAccess, LocalizedText, ManifestError, PluginManifest, SettingKind,
+    SourceKind,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -398,4 +399,88 @@ fn actions_parse_and_reject_bad_entries() {
             "{bad}: {result:?}"
         );
     }
+}
+
+#[test]
+fn unknown_fields_reports_nested_typos_and_ignores_free_form_maps() {
+    assert!(unknown_fields(&serde_json::to_vec(&example_manifest()).unwrap()).is_empty());
+
+    let mut full = json!({
+        "id": "example.full",
+        "name": { "en": "Full", "ko-KR": "전체", "ja": "全部" },
+        "version": "1.0.0",
+        "protocol": "1",
+        "description": { "en": "Desc", "ko": "설명" },
+        "homepage": "https://example.com/full",
+        "command": "bin/plugin.exe",
+        "args": ["--serve"],
+        "contributes": {
+            "sources": [{
+                "id": "post",
+                "title": { "en": "Post", "ko": "글" },
+                "scheme": "demo"
+            }],
+            "catalogs": [{
+                "id": "all",
+                "title": { "en": "All", "ko": "전체" },
+                "source": "post"
+            }],
+            "settings": [{
+                "key": "variant",
+                "type": "enum",
+                "title": { "en": "Image", "ko": "화질" },
+                "options": [
+                    { "value": "display", "title": { "en": "Display", "ko": "표시" } },
+                    { "value": "original", "title": "Original" }
+                ],
+                "default": "original"
+            }],
+            "actions": [{
+                "id": "login",
+                "title": { "en": "Log in", "ko-KR": "로그인" }
+            }],
+            "pageTools": [{
+                "id": "upscale",
+                "title": { "en": "Upscale", "ko": "확대" },
+                "kind": "upscale",
+                "scales": [2],
+                "run": ["{in}", "{out}"]
+            }]
+        },
+        "permissions": {
+            "network": ["example.com"],
+            "filesystem": "opened-book",
+            "spawn": ["helper.exe"]
+        },
+        "contentWarning": false
+    });
+    assert!(parse(&full).is_ok());
+    assert!(unknown_fields(&serde_json::to_vec(&full).unwrap()).is_empty());
+
+    full["$schema"] = json!("https://example.com/schema.json");
+    full["homepge"] = json!("x");
+    full["permissions"]["netwrok"] = json!(["example.com"]);
+    full["contributes"]["source"] = json!([]);
+    full["contributes"]["sources"][0]["schem"] = json!("demo");
+    full["contributes"]["catalogs"][0]["sources"] = json!("post");
+    full["contributes"]["settings"][0]["label"] = json!("x");
+    full["contributes"]["settings"][0]["options"][0]["label"] = json!("x");
+    full["contributes"]["actions"][0]["label"] = json!("x");
+    full["contributes"]["pageTools"][0]["scale"] = json!(2);
+
+    assert!(parse(&full).is_ok());
+    assert_eq!(
+        unknown_fields(&serde_json::to_vec(&full).unwrap()),
+        [
+            "homepge",
+            "permissions.netwrok",
+            "contributes.source",
+            "contributes.sources.schem",
+            "contributes.catalogs.sources",
+            "contributes.settings.label",
+            "contributes.settings.options.label",
+            "contributes.actions.label",
+            "contributes.pageTools.scale",
+        ]
+    );
 }

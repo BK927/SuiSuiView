@@ -15,6 +15,12 @@ use std::path::PathBuf;
 
 const BANNER_HEIGHT: f32 = 330.0;
 const BANNER_COVER: f32 = 158.0;
+const BANNER_SHADE_LEFT: f32 = 0.94;
+const BANNER_SHADE_TEXT_EDGE: f32 = 0.70;
+const BANNER_SHADE_TAIL_RATIO: f32 = 0.40;
+const BANNER_SHADE_UNDER_STEPS: usize = 6;
+const BANNER_SHADE_TAIL_STEPS: usize = 16;
+const MAX_BANNER_SHADE_STOPS: usize = BANNER_SHADE_UNDER_STEPS + BANNER_SHADE_TAIL_STEPS + 1;
 pub(super) const TITLE_HEIGHT: f32 = 38.0;
 const AFTER_SECTION: f32 = 26.0;
 const CARD_WIDTH: f32 = 294.0;
@@ -330,7 +336,6 @@ impl ItemPainter<'_> {
         card::paint_fade(ui, low, [clear, clear, ground, ground]);
 
         let path = book_path(&self.entry, item);
-        let ink = |strength: f32| ground.gamma_multiply(strength);
         let top = area.top() + 44.0;
         let tall = BANNER_COVER * PICTURE_RATIO;
         let mut text = Rect::from_min_size(
@@ -342,12 +347,14 @@ impl ItemPainter<'_> {
             text = text.translate(vec2(BANNER_COVER + 30.0, 0.0));
             text.max.x = text.max.x.min(area.right() - MARGIN);
         }
-        // Dark enough for the text wherever it reaches, whatever the picture.
-        let under = area.with_max_x(text.right());
-        card::paint_fade(ui, under, [ink(0.94), ink(0.7), ink(0.94), ink(0.7)]);
-        let beyond = area.with_min_x(text.right());
-        let beyond = beyond.with_max_x(text.right() + area.width() * 0.3);
-        card::paint_fade(ui, beyond, [ink(0.7), clear, ink(0.7), clear]);
+        // Dark enough for the text wherever it reaches, then eased to clear so
+        // no edge shows where the shade ends.
+        let (fade_width, stops, stop_count) =
+            banner_shade_stops(area.width(), text.right() - area.left(), ground);
+        if fade_width > 0.0 {
+            let shade = area.with_max_x(area.left() + fade_width);
+            card::paint_horizontal_fade(ui, shade, &stops[..stop_count]);
+        }
         if item.thumbnail.is_some() {
             let picture = self.picture(item);
             let look = CardLook {
@@ -374,4 +381,146 @@ impl ItemPainter<'_> {
 fn line_of(mut parts: Vec<String>, last: Option<&str>) -> String {
     parts.extend(last.filter(|text| !text.is_empty()).map(str::to_owned));
     parts.join(" · ")
+}
+
+/// Smooth shade strength across the banner: stays at least as dark as the
+/// linear ramp behind the text (`0..=under_width`), then joins with matching
+/// slope into a cubic Hermite tail that lands flat at `0.0`.
+fn banner_shade_strength(x: f32, under_width: f32, tail_width: f32) -> f32 {
+    if x <= 0.0 {
+        return BANNER_SHADE_LEFT;
+    }
+    let drop = BANNER_SHADE_LEFT - BANNER_SHADE_TEXT_EDGE;
+    if under_width > 0.0 && x <= under_width {
+        let u = x / under_width;
+        return BANNER_SHADE_LEFT - drop * u * u;
+    }
+    if tail_width <= 0.0 {
+        return 0.0;
+    }
+    let v = (x - under_width) / tail_width;
+    if v >= 1.0 {
+        return 0.0;
+    }
+    let a = BANNER_SHADE_TEXT_EDGE;
+    let slope = if under_width > 0.0 {
+        (-2.0 * drop * tail_width / under_width).clamp(-3.0 * a, 0.0)
+    } else {
+        0.0
+    };
+    let v2 = v * v;
+    let v3 = v2 * v;
+    let h00 = 1.0 - 3.0 * v2 + 2.0 * v3;
+    let h10 = v - 2.0 * v2 + v3;
+    (a * h00 + slope * h10).clamp(0.0, a)
+}
+
+fn banner_shade_stops(
+    area_width: f32,
+    under_width: f32,
+    ground: Color32,
+) -> (f32, [(f32, Color32); MAX_BANNER_SHADE_STOPS], usize) {
+    let mut stops = [(0.0, Color32::TRANSPARENT); MAX_BANNER_SHADE_STOPS];
+    let under_width = under_width.clamp(0.0, area_width);
+    let tail_width = (area_width * BANNER_SHADE_TAIL_RATIO).max(0.0);
+    let fade_width = (under_width + tail_width).min(area_width);
+    if fade_width <= 0.0 {
+        return (0.0, stops, 0);
+    }
+    let stop = |x: f32| {
+        let strength = banner_shade_strength(x, under_width, tail_width);
+        (x / fade_width, ground.gamma_multiply(strength))
+    };
+    let mut len = 0;
+    if under_width > 0.0 {
+        for i in 0..=BANNER_SHADE_UNDER_STEPS {
+            stops[len] = stop(under_width * (i as f32 / BANNER_SHADE_UNDER_STEPS as f32));
+            len += 1;
+        }
+    } else {
+        stops[len] = stop(0.0);
+        len += 1;
+    }
+    for i in 1..BANNER_SHADE_TAIL_STEPS {
+        let x = under_width + tail_width * (i as f32 / BANNER_SHADE_TAIL_STEPS as f32);
+        if x >= fade_width {
+            break;
+        }
+        stops[len] = stop(x);
+        len += 1;
+    }
+    if stops[len - 1].0 < 1.0 {
+        stops[len] = stop(fade_width);
+        len += 1;
+    }
+    (fade_width, stops, len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn banner_shade_stays_dark_under_text_and_eases_smoothly_to_clear() {
+        let area_width = 1280.0;
+        let under_width = 678.0;
+        let tail_width = area_width * BANNER_SHADE_TAIL_RATIO;
+
+        // Under text: at least as dark as the original 0.94 -> 0.70 linear ramp.
+        for i in 0..=10 {
+            let u = i as f32 / 10.0;
+            let x = under_width * u;
+            let linear = BANNER_SHADE_LEFT - (BANNER_SHADE_LEFT - BANNER_SHADE_TEXT_EDGE) * u;
+            let actual = banner_shade_strength(x, under_width, tail_width);
+            assert!(
+                actual + 1e-5 >= linear,
+                "u={u}: actual {actual} < linear {linear}"
+            );
+        }
+        assert!(
+            (banner_shade_strength(under_width, under_width, tail_width) - BANNER_SHADE_TEXT_EDGE)
+                .abs()
+                < 1e-5
+        );
+
+        // Monotonic all the way to clear.
+        let mut prev = BANNER_SHADE_LEFT;
+        for step in 1..=100 {
+            let x = (under_width + tail_width) * (step as f32 / 100.0);
+            let value = banner_shade_strength(x, under_width, tail_width);
+            assert!(value <= prev + 1e-6, "step={step}: {value} > {prev}");
+            prev = value;
+        }
+        assert_eq!(
+            banner_shade_strength(under_width + tail_width, under_width, tail_width),
+            0.0
+        );
+
+        // Matching slope across the text edge (no kink at under_width).
+        let eps = 0.5;
+        let left_slope = (banner_shade_strength(under_width, under_width, tail_width)
+            - banner_shade_strength(under_width - eps, under_width, tail_width))
+            / eps;
+        let right_slope = (banner_shade_strength(under_width + eps, under_width, tail_width)
+            - banner_shade_strength(under_width, under_width, tail_width))
+            / eps;
+        assert!(
+            (left_slope - right_slope).abs() < 1e-4,
+            "slope kink at text edge: {left_slope} vs {right_slope}"
+        );
+
+        // Flat landing at the right edge (no visible cutoff line).
+        let end = under_width + tail_width;
+        let end_slope = (banner_shade_strength(end, under_width, tail_width)
+            - banner_shade_strength(end - eps, under_width, tail_width))
+            / eps;
+        assert!(end_slope.abs() < 1e-4, "steep cutoff at end: {end_slope}");
+
+        // Narrow window stops stay within the banner width.
+        let (fade_width, stops, len) = banner_shade_stops(700.0, 650.0, theme::VIEWER_BG);
+        assert_eq!(fade_width, 700.0);
+        assert!((2..=MAX_BANNER_SHADE_STOPS).contains(&len));
+        assert_eq!(stops[0].0, 0.0);
+        assert_eq!(stops[len - 1].0, 1.0);
+    }
 }

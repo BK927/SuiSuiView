@@ -165,6 +165,30 @@ pub(in crate::app) fn paint_fade(ui: &egui::Ui, rect: Rect, corners: [Color32; 4
     ui.painter().add(mesh);
 }
 
+/// A horizontal fade across `rect` through `(fraction, color)` stops, drawn as
+/// one vertex-colored mesh with no texture.
+pub(in crate::app) fn paint_horizontal_fade(ui: &egui::Ui, rect: Rect, stops: &[(f32, Color32)]) {
+    let width = rect.width();
+    if width <= 0.0 || rect.height() <= 0.0 || stops.len() < 2 {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(stops.len() * 2);
+    mesh.indices.reserve((stops.len() - 1) * 6);
+    for (index, &(fraction, color)) in stops.iter().enumerate() {
+        let x = rect.left() + width * fraction.clamp(0.0, 1.0);
+        mesh.colored_vertex(pos2(x, rect.top()), color);
+        mesh.colored_vertex(pos2(x, rect.bottom()), color);
+        if index > 0 {
+            let prev = ((index - 1) * 2) as u32;
+            let curr = (index * 2) as u32;
+            mesh.add_triangle(prev, curr, prev + 1);
+            mesh.add_triangle(prev + 1, curr, curr + 1);
+        }
+    }
+    ui.painter().add(mesh);
+}
+
 /// Fills `area` with the middle of a picture, whatever is lost at its sides.
 pub(in crate::app) fn paint_backdrop(
     ui: &egui::Ui,
