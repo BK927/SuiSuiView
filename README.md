@@ -50,9 +50,10 @@ Windows x64용 무료 실행 파일(포터블 ZIP, 관리자 권한이 필요 �
 릴리즈 페이지의 `SHA256SUMS.txt`와 파일의 SHA-256을 비교한 뒤 실행해 주세요.
 같은 핵심 뷰어를 담은 유료 Microsoft Store판은 준비 중입니다.
 
-![SuiSuiView showing an original sample in two-page reading mode](./assets/site/reading-spread.png)
+![SuiSuiView showing a colour spread from Give My Regards to Black Jack in two-page reading mode](./assets/site/reading-spread.webp)
 
-The reading samples were made for this project and opened in the actual app.
+Give My Regards to Black Jack · SHUHO SATO. An actual app capture, shown under the
+work's free-use terms.
 
 ## Why SuiSuiView?
 
