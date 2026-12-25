@@ -1,10 +1,12 @@
 //! Page tools of plugins: an upscaler redraws pages that are shown larger than
 //! their source.
 //!
-//! The page appears as always and the tool's picture takes its place when it
-//! is ready, on the WGPU paint path only (`page_visual`). The pages on screen
-//! go first. Starting a program costs more than a page, so the following ones
-//! are prepared several at a time, and only when few are left. A run starts
+//! The page appears with plain enlargement while the tool works and the tool's
+//! picture takes its place when it is ready, on the WGPU paint path only
+//! (`page_visual`). No built-in upscaler steps in while the tool is active; a
+//! chosen built-in upscaler takes over only if the tool pauses. The pages on
+//! screen go first. Starting a program costs more than a page, so the following
+//! ones are prepared several at a time, and only when few are left. A run starts
 //! once the pages on screen have held still for a moment, and one that no
 //! longer helps is ended. The program ends with its run: nothing stays loaded.
 //! The plugin lists the scales its tool can make and every page asks for one of
@@ -51,8 +53,8 @@ const AHEAD_TURNS: usize = 5;
 const MAX_FAILURES: u32 = 3;
 /// Pictures kept, besides the byte limit in `prune_tool_pictures`.
 const MAX_PICTURES: usize = 12;
-/// What enlarges a tool's picture further, and a page that waits for its picture
-/// while the GPU upscaler is off: nothing that redraws.
+/// What enlarges a tool's picture further, and a page waiting for its picture
+/// while the tool is active: nothing that redraws.
 pub(in crate::app) const PLAIN_ENLARGEMENT: WgpuUpscaleMethod = WgpuUpscaleMethod::WgslBilinear;
 /// How long the app waits for a run to end when it is closed.
 const EXIT_WAIT: Duration = Duration::from_secs(2);
@@ -196,6 +198,12 @@ pub(in crate::app) struct ExternalTool {
     failures: u32,
     /// Why the tool rests.
     paused: Option<ToolError>,
+}
+
+impl ExternalTool {
+    pub(in crate::app) fn is_paused(&self) -> bool {
+        self.paused.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

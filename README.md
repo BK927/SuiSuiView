@@ -449,13 +449,13 @@ the switches of their upscalers, Add plugin and the plugin settings. It can be
 hidden under View > Toolbar.
 
 To add one, drop its `plugin.json` or its folder on the window, or use Add plugin
-in that menu. One window shows what it is and which program it starts;
-**Test and turn on** does the rest. Writing one takes no more than a
-`plugin.json` if a command-line tool already does the work:
+in that menu. One window shows what it is, with the program and exact command
+under **Details**; **Add** checks it, adds it and turns it on. Writing one takes
+no more than a `plugin.json` if a command-line tool already does the work:
 [PLUGINS.md](PLUGINS.md) is the guide for authors.
 
 - Plugins run with your user permissions, so add only what you trust. No program
-  starts before you press the button, and the window shows the exact command.
+  starts before you press **Add**, and **Details** shows the exact command.
   Declared permissions are shown but not enforced.
 - A plugin that is not used costs nothing. An upscaler is started for a few pages
   and ends with them; a book source starts when a book first needs it and stops
@@ -473,9 +473,9 @@ in that menu. One window shows what it is and which program it starts;
 - The plugin lists the scales its tool can make, and SuiSuiView asks for the
   smallest one that is large enough for the page. The tool's picture is only
   resized to the window after that; no other upscaler is applied to it.
-- Until the picture is ready the page is drawn with the upscaler you chose, and
-  the toolbar says what comes next. With the upscaler set to None, the page is
-  enlarged plainly until then.
+- Until the picture is ready the page is enlarged plainly (no built-in upscaler
+  runs in between), and the toolbar says what comes next. If the plugin stops
+  after repeated errors, the built-in upscaler you chose takes over.
 - It needs GPU acceleration (WGPU) and works in fit-page, fit-width and
   fit-height views. Manual zoom and original size show the page's own pixels.
 - Pages are written to a temporary folder in the app's cache only while the tool

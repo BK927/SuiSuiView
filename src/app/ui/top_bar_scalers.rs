@@ -23,10 +23,10 @@ pub(in crate::app::ui) enum UpscaleBadgeKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::app::ui) struct UpscaleStatusBadge {
+pub(in crate::app) struct UpscaleStatusBadge {
     pub(in crate::app::ui) kind: UpscaleBadgeKind,
-    pub(in crate::app::ui) chip_text: String,
-    pub(in crate::app::ui) status_line: String,
+    pub(in crate::app) chip_text: String,
+    pub(in crate::app) status_line: String,
 }
 
 impl UpscaleStatusBadge {
@@ -159,7 +159,7 @@ pub(in crate::app::ui) fn resolve_upscale_status_badge(
 }
 
 impl SuiSuiViewApp {
-    pub(in crate::app::ui) fn current_upscale_status_badge(
+    pub(in crate::app) fn current_upscale_status_badge(
         &self,
         ctx: &egui::Context,
     ) -> UpscaleStatusBadge {
@@ -189,24 +189,31 @@ impl SuiSuiViewApp {
             };
         }
         let refine = crate::app::gpu_paint::refine::status(ctx);
+        let refine_pending = refine.pending > 0
+            && tool
+                .as_ref()
+                .is_none_or(|(_, status)| matches!(status, ToolStatus::Paused(_)));
         let mut badge = resolve_upscale_status_badge(
             view,
             &self.settings,
             self.fit_mode,
-            refine.pending > 0,
+            refine_pending,
             i18n,
         );
         // Says that the look is about to change, and to what.
         if let (Some((name, ToolStatus::Working)), true) =
             (&tool, badge.kind != UpscaleBadgeKind::Unknown)
         {
+            let waiting = compact_wgpu_upscale_label(external_tool::PLAIN_ENLARGEMENT);
             badge.status_line = i18n.with_vars(
                 "topbar.scale.status_tool_waiting",
-                &[("tool", name.clone()), ("method", badge.chip_text.clone())],
+                &[("tool", name.clone()), ("method", waiting.clone())],
             );
-            if ctx.screen_rect().width() >= WAITING_CHIP_MIN_WIDTH {
-                badge.chip_text = format!("{} \u{2192} {}", badge.chip_text, short_tool_name(name));
-            }
+            badge.chip_text = if ctx.screen_rect().width() >= WAITING_CHIP_MIN_WIDTH {
+                format!("{waiting} \u{2192} {}", short_tool_name(name))
+            } else {
+                waiting
+            };
         }
         badge
     }

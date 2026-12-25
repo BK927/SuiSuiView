@@ -61,17 +61,17 @@ impl SuiSuiViewApp {
         {
             return WgpuUpscaleMethod::None;
         }
-        match wgpu_upscale_method_from_settings(self.settings.wgpu_upscale_method) {
-            // Without a GPU upscaler the page is enlarged on the CPU while it is
-            // decoded, and a connected tool needs the page's own pixels. The
-            // user wants no upscaler besides the tool, so none stands in.
-            WgpuUpscaleMethod::None
-                if chosen_upscaler(&self.settings, &self.page_tools).is_some() =>
-            {
-                PLAIN_ENLARGEMENT
-            }
-            method => method,
+        let method = wgpu_upscale_method_from_settings(self.settings.wgpu_upscale_method);
+        if chosen_upscaler(&self.settings, &self.page_tools).is_some()
+            && (!self.external_tool.is_paused() || method == WgpuUpscaleMethod::None)
+        {
+            // While a plugin upscaler is active, enlarge waiting pages plainly
+            // instead of flashing a built-in upscaler first. If it pauses, fall
+            // back to the chosen built-in upscaler (or keep plain enlargement
+            // when None is selected so decoded pages stay at native size).
+            return PLAIN_ENLARGEMENT;
         }
+        method
     }
 
     /// The debanding strength active for the current view, or `Off`. Gated on the

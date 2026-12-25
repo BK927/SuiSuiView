@@ -31,8 +31,10 @@ turned on not even the folder is read.
 | **Your program** | The result |
 | **The user** | Which program file is started, and whether the plugin is on |
 
-While a page tool is on, its picture is not passed through another upscaler. What
-the user sees is your tool's work, only resized to fit the window.
+While a page tool is on, neither the waiting page nor its result is passed
+through a built-in upscaler: plain enlargement stands in until the result is
+ready, and a built-in upscaler takes over only if the tool pauses. What the user
+sees is your tool's work, only resized to fit the window.
 
 ## A complete page tool
 
@@ -168,9 +170,10 @@ tool is paused and the user is told.
 
 ### Setup
 
-Some tools need a download before their first use. With `setup`, a user whose
-test failed gets a button that runs your program with these arguments in a
-visible console window, and the test is repeated when it ends. Nothing is
+Some programs need a download before their first use. With `setup`, when every
+scale fails on the first check, SuiSuiView asks to run one-time setup with a
+**Start setup** button that runs your program with these arguments in a visible
+console window, and checks again automatically when it ends. Nothing is
 downloaded without that click.
 
 ## How users add it
@@ -179,9 +182,9 @@ downloaded without that click.
 2. SuiSuiView looks for your `program` in the same folder and one folder below.
    If you put `plugin.json` into your own download, users never have to look for
    anything.
-3. One window shows what the plugin is, which program is started and the exact
-   command. **Test and turn on** runs a small generated page through every entry
-   in `scales` and turns the plugin on.
+3. One window shows what the plugin is, with the program and exact command under
+   **Details**. **Add** checks a small generated page through every entry in
+   `scales`, adds the plugin and turns it on.
 
 A plugin with a `command` is copied with its whole folder, which must be named
 like its `id`. One with a `program` is only its `plugin.json`; the program stays

@@ -25,6 +25,49 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 static SCAN_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone)]
+struct ProgramCheck {
+    path: String,
+    exists: Option<bool>,
+}
+
+/// Background existence checks for user-chosen plugin programs so the UI thread
+/// never touches the filesystem.
+static PROGRAM_CHECKS: Mutex<BTreeMap<String, ProgramCheck>> = Mutex::new(BTreeMap::new());
+
+fn program_is_missing(ctx: &egui::Context, plugin_id: &str, path: &str) -> bool {
+    let mut checks = lock(&PROGRAM_CHECKS);
+    if let Some(entry) = checks.get(plugin_id) {
+        if entry.path == path {
+            return entry.exists == Some(false);
+        }
+    }
+    checks.insert(
+        plugin_id.to_owned(),
+        ProgramCheck {
+            path: path.to_owned(),
+            exists: None,
+        },
+    );
+    drop(checks);
+    let ctx = ctx.clone();
+    let id = plugin_id.to_owned();
+    let checked_path = path.to_owned();
+    let _ = std::thread::Builder::new()
+        .name("suisuiview-plugin-program-check".to_owned())
+        .spawn(move || {
+            let exists = std::path::Path::new(&checked_path).is_file();
+            let mut checks = lock(&PROGRAM_CHECKS);
+            if let Some(entry) = checks.get_mut(&id) {
+                if entry.path == checked_path {
+                    entry.exists = Some(exists);
+                }
+            }
+            ctx.request_repaint();
+        });
+    false
+}
 /// Lists plugins and links the guide for authors.
 const PLUGINS_URL: &str = "https://github.com/BK927/SuiSuiView#plugins";
 /// Tall enough for the Details button, so the name is level with it.
@@ -186,9 +229,18 @@ fn show_plugin(
             switched
         })
         .inner;
+    let program_missing = manifest.program.is_some()
+        && draft
+            .tool_programs
+            .get(id)
+            .map(|path| path.trim())
+            .filter(|path| !path.is_empty())
+            .is_some_and(|path| program_is_missing(ui.ctx(), id, path));
     if switched {
         match &upscaler {
-            Some(tool) if on && !(known && tool_program(draft, tool).is_some()) => {
+            Some(tool)
+                if on && !(known && tool_program(draft, tool).is_some() && !program_missing) =>
+            {
                 // Not agreed to yet, or its program is missing.
                 add_plugin::request(ui.ctx(), plugin.dir.clone());
             }
@@ -220,6 +272,19 @@ fn show_plugin(
         });
         if upscaler.is_some() && !matches!(draft.renderer_mode, RendererMode::Wgpu) {
             ui.label(muted(i18n.text("settings.plugins.needs_wgpu")));
+        }
+        if program_missing {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(i18n.text("settings.plugins.program_not_found"))
+                        .color(egui::Color32::from_rgb(240, 164, 142)),
+                );
+                if ui.button(i18n.text("plugin.add.program.choose")).clicked() {
+                    if let Some(program) = add_plugin::pick_program(i18n) {
+                        add_plugin::request_with_program(ui.ctx(), plugin.dir.clone(), program);
+                    }
+                }
+            });
         }
         if !manifest.ignored_extensions.is_empty() {
             ui.label(muted(i18n.with_vars(
@@ -783,6 +848,7 @@ pub(in crate::app) fn problem_text(reason: &ProblemReason, i18n: I18n) -> String
 }
 
 fn request_scan(ctx: &egui::Context) {
+    lock(&PROGRAM_CHECKS).clear();
     if SCAN_IN_FLIGHT.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -865,6 +931,87 @@ mod tests {
         assert_eq!(
             super::format_ignored_extensions(&extensions),
             ".avif, .heic, .nef"
+        );
+    }
+
+    #[test]
+    fn missing_chosen_program_is_shown_outside_details() {
+        let manifest = PluginManifest::parse(
+            json!({
+                "id": "upscaler-missing-test",
+                "name": "Upscaler",
+                "version": "1.0.0",
+                "protocol": "1",
+                "homepage": "https://example.com/upscaler",
+                "program": "upscaler.exe",
+                "contributes": {
+                    "pageTools": [{
+                        "id": "upscale",
+                        "kind": "upscale",
+                        "scales": [2],
+                        "run": ["{in}", "{out}"]
+                    }]
+                }
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let plugin = InstalledPlugin {
+            dir: std::env::temp_dir(),
+            manifest,
+            settings: serde_json::Map::new(),
+            settings_problem: None,
+            program: None,
+        };
+        let runtime = crate::core::plugin::runtime::PluginRuntime::with_registry(
+            None,
+            std::collections::BTreeSet::new(),
+            Language::EnUs,
+        );
+        let mut draft = crate::core::state::AppSettings::default();
+        draft.tool_programs.insert(
+            "upscaler-missing-test".to_owned(),
+            std::env::temp_dir()
+                .join("definitely-missing-upscaler-999999.exe")
+                .display()
+                .to_string(),
+        );
+        let ctx = egui::Context::default();
+        let i18n = I18n::from_language(Language::EnUs);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut shown = String::new();
+        while std::time::Instant::now() < deadline {
+            let mut changed = false;
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::show_plugin(ui, &runtime, &plugin, &mut draft, &mut changed, i18n);
+                });
+            });
+            shown.clear();
+            fn collect(shape: &egui::Shape, out: &mut String) {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        out.push_str(text.galley.text());
+                        out.push('\n');
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+                    _ => {}
+                }
+            }
+            for clipped in &output.shapes {
+                collect(&clipped.shape, &mut shown);
+            }
+            if shown.contains("Program not found") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(shown.contains("Program not found"), "{shown}");
+        assert!(shown.contains("Choose location..."), "{shown}");
+        assert!(
+            !shown.contains("Change program or test again..."),
+            "set_up_again must stay collapsed inside Details: {shown}"
         );
     }
 }

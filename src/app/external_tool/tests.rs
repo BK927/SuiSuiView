@@ -287,6 +287,101 @@ mod runs {
     }
 
     #[test]
+    fn setup_is_offered_once_before_reporting_failure() {
+        let dir = TestDir::new("setup-once");
+        let ctx = egui::Context::default();
+        let mut app = app_with_enlarged_pages(&dir, &ctx);
+        app.settings = Default::default();
+        app.settings.language = crate::core::state::Language::EnUs;
+
+        let failing_plugin = |with_setup: bool| {
+            let mut doc = document();
+            doc["contributes"]["pageTools"][0]["scales"] = serde_json::json!([2]);
+            doc["contributes"]["pageTools"][0]["run"] =
+                serde_json::json!(["/d", "/c", "echo", "missing model", "&rem", "{in}", "{out}"]);
+            if with_setup {
+                doc["setup"] = serde_json::json!(["/d", "/c", "rem"]);
+            }
+            doc
+        };
+
+        // Without setup: first failure goes straight to TestFailed.
+        let file = dir.0.join("plugin.json");
+        std::fs::write(&file, failing_plugin(false).to_string()).unwrap();
+        assert!(app.open_plugin_window(&ctx, &file));
+        if let Some(PluginWindow::Add(add)) = &mut app.plugin_window {
+            add.program = Some(cmd());
+            add.step = Step::Ready;
+        }
+        app.confirm_plugin_window(&ctx);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while matches!(
+            &app.plugin_window,
+            Some(PluginWindow::Add(add)) if add.step == Step::Testing
+        ) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+            frame(&mut app, &ctx);
+        }
+        assert!(matches!(
+            &app.plugin_window,
+            Some(PluginWindow::Add(add)) if matches!(add.step, Step::TestFailed(_))
+        ));
+
+        // With setup: first failure offers NeedsSetup; after setup runs and
+        // re-testing still fails, it reports TestFailed.
+        std::fs::write(&file, failing_plugin(true).to_string()).unwrap();
+        assert!(app.open_plugin_window(&ctx, &file));
+        if let Some(PluginWindow::Add(add)) = &mut app.plugin_window {
+            add.program = Some(cmd());
+            add.step = Step::Ready;
+        }
+        app.confirm_plugin_window(&ctx);
+        while matches!(
+            &app.plugin_window,
+            Some(PluginWindow::Add(add)) if add.step == Step::Testing
+        ) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+            frame(&mut app, &ctx);
+        }
+        assert!(matches!(
+            &app.plugin_window,
+            Some(PluginWindow::Add(add)) if matches!(add.step, Step::NeedsSetup(_)) && !add.setup_ran
+        ));
+
+        // Pressing Enter in NeedsSetup runs setup, then automatically re-tests
+        // and lands on TestFailed.
+        let enter = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 800.0),
+            )),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(enter, |ctx| app.update_frame(ctx));
+        while matches!(
+            &app.plugin_window,
+            Some(PluginWindow::Add(add)) if matches!(add.step, Step::SettingUp | Step::Testing)
+        ) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+            frame(&mut app, &ctx);
+        }
+        assert!(matches!(
+            &app.plugin_window,
+            Some(PluginWindow::Add(add)) if matches!(add.step, Step::TestFailed(_)) && add.setup_ran
+        ));
+    }
+
+    #[test]
     fn a_wrong_picture_is_named_instead_of_the_progress() {
         let dir = TestDir::new("progress");
         let made = dir.0.join("small.png");
@@ -471,14 +566,25 @@ fn a_connected_tool_gets_pages_the_cpu_has_not_enlarged() {
     let mut app = app_with_enlarged_pages(&dir, &ctx);
     app.settings.wgpu_upscale_method = WgpuUpscaleMethod::None;
     assert!(!app.decode_options().allow_display_upscale);
-    // "None" means no upscaler besides the tool, not even while it works.
-    let stand_in = app.active_wgpu_upscale_method();
-    assert_eq!(stand_in, WgpuUpscaleMethod::WgslBilinear);
-    app.settings.wgpu_upscale_method = WgpuUpscaleMethod::WgslFsr1EasuRcas;
-    let chosen = app.active_wgpu_upscale_method();
-    assert_eq!(chosen, WgpuUpscaleMethod::WgslFsr1EasuRcas);
+    assert_eq!(app.active_wgpu_upscale_method(), PLAIN_ENLARGEMENT);
 
+    // While the plugin upscaler is active (not paused), no built-in upscaler
+    // stands in while waiting for its picture.
+    app.settings.wgpu_upscale_method = WgpuUpscaleMethod::WgslFsr1EasuRcas;
+    assert_eq!(app.active_wgpu_upscale_method(), PLAIN_ENLARGEMENT);
+    app.settings.wgpu_upscale_method = WgpuUpscaleMethod::WgslAnime4kV32CnnX2M;
+    assert_eq!(app.active_wgpu_upscale_method(), PLAIN_ENLARGEMENT);
+
+    // Only when the plugin pauses does the chosen built-in upscaler take over,
+    // while None keeps plain enlargement so decoded pages remain native-sized.
+    app.rest_tool(ToolError::Start("gone".to_owned()));
+    assert_eq!(
+        app.active_wgpu_upscale_method(),
+        WgpuUpscaleMethod::WgslAnime4kV32CnnX2M
+    );
     app.settings.wgpu_upscale_method = WgpuUpscaleMethod::None;
+    assert_eq!(app.active_wgpu_upscale_method(), PLAIN_ENLARGEMENT);
+
     app.settings.upscale_tool.clear();
     assert!(app.decode_options().allow_display_upscale);
     assert_eq!(app.active_wgpu_upscale_method(), WgpuUpscaleMethod::None);
@@ -613,8 +719,8 @@ fn a_page_shown_larger_asks_for_the_next_scale_and_keeps_its_picture() {
     assert_eq!(asked_scale(&app), None);
 }
 
-/// Whoever turns the tool on sees the tool's work, not another upscaler's on
-/// top of it.
+/// Whoever turns the tool on sees plain enlargement while waiting and the
+/// tool's work once ready, never a built-in upscaler unless the tool pauses.
 #[test]
 fn no_other_upscaler_touches_the_picture() {
     let dir = TestDir::new("alone");
@@ -632,10 +738,89 @@ fn no_other_upscaler_touches_the_picture() {
     };
     app.settings.wgpu_upscale_method = WgpuUpscaleMethod::Recommended;
     app.drive_external_tool(&ctx);
-    assert_eq!(method(&mut app), WgpuUpscaleMethod::RECOMMENDED);
+    assert_eq!(method(&mut app), PLAIN_ENLARGEMENT);
     let book = app.gpu_paint_book_key();
     finish_run(&mut app, &ctx, book);
     assert_eq!(method(&mut app), PLAIN_ENLARGEMENT);
+
+    // After the tool pauses, an unprepared page falls back to the chosen built-in upscaler.
+    app.session.tool_pages.pictures.clear();
+    app.rest_tool(ToolError::Start("gone".to_owned()));
+    assert_eq!(method(&mut app), WgpuUpscaleMethod::RECOMMENDED);
+}
+
+#[test]
+fn turning_to_an_unprepared_page_never_flashes_builtin_upscaler() {
+    let dir = TestDir::new("turn-unprepared");
+    let ctx = egui::Context::default();
+    let mut app = app_with_enlarged_pages(&dir, &ctx);
+    app.settings.wgpu_upscale_method = WgpuUpscaleMethod::WgslAnime4kV32CnnX2M;
+    app.drive_external_tool(&ctx);
+    let book = app.gpu_paint_book_key();
+    finish_run(&mut app, &ctx, book);
+
+    // Turn to page 1 (not prepared yet): the very first paint before
+    // `drive_external_tool` runs must use plain enlargement, not Anime4K.
+    app.session.current_page = 1;
+    let target = app.session.target_long_edge;
+    match app.page_visual(&ctx, 1, target) {
+        PageVisual::ReadyGpu {
+            image_size,
+            wgpu_upscale_method,
+            ..
+        } => {
+            assert_eq!(image_size, PAGE);
+            assert_eq!(wgpu_upscale_method, PLAIN_ENLARGEMENT);
+        }
+        _ => panic!("expected the page on the GPU path"),
+    }
+
+    // Even if current_view_state still holds Anime4K from an earlier frame,
+    // the waiting toolbar badge must report Linear, never Anime4K.
+    app.session.current_view_state = Some(crate::app::viewer::CurrentViewState {
+        page_index: 1,
+        decode_backend: DecodeBackend::ImageCrate,
+        prepare_scale: crate::app::viewer::PrepareScaleState::Native,
+        wgpu_scale: crate::app::viewer::WgpuScaleState::Upscale {
+            method: WgpuUpscaleMethod::WgslAnime4kV32CnnX2M,
+            substituted_below: None,
+        },
+        glow_kernel: None,
+        deband: crate::core::deband::ResolvedDeband::Off,
+        target_intent: crate::core::worker::PreparedTargetIntent::NormalNavigation,
+    });
+    let badge = app.current_upscale_status_badge(&ctx);
+    assert!(!badge.status_line.contains("Anime4K"), "{badge:?}");
+    assert!(!badge.chip_text.contains("Anime4K"), "{badge:?}");
+    assert!(badge.status_line.contains("Linear"), "{badge:?}");
+    assert!(badge.status_line.contains("MangaJaNai"), "{badge:?}");
+}
+
+#[test]
+fn turning_to_a_prepared_page_shows_plugin_picture_on_first_frame() {
+    let dir = TestDir::new("turn-prepared");
+    let ctx = egui::Context::default();
+    let mut app = app_with_enlarged_pages(&dir, &ctx);
+    app.settings.wgpu_upscale_method = WgpuUpscaleMethod::WgslAnime4kV32CnnX2M;
+    app.drive_external_tool(&ctx);
+    let book = app.gpu_paint_book_key();
+    finish_run_of(&mut app, &ctx, book, &[1], Ok(vec![Ok(gray([80, 120], 200))]));
+
+    // Turn to page 1: the very first paint before `drive_external_tool` runs
+    // must already draw the plugin's prepared picture.
+    app.session.current_page = 1;
+    let target = app.session.target_long_edge;
+    match app.page_visual(&ctx, 1, target) {
+        PageVisual::ReadyGpu {
+            image_size,
+            wgpu_upscale_method,
+            ..
+        } => {
+            assert_eq!(image_size, [80, 120]);
+            assert_eq!(wgpu_upscale_method, PLAIN_ENLARGEMENT);
+        }
+        _ => panic!("expected the prepared plugin picture on the GPU path"),
+    }
 }
 
 /// Pictures beyond the budget would be thrown away and made again forever.
@@ -913,4 +1098,157 @@ fn escape_quits_only_when_nothing_else_is_open() {
         frame(&mut app, &ctx);
     }
     assert!(escape(&mut app), "nothing was open any more");
+}
+
+#[test]
+fn add_plugin_window_keeps_details_collapsed_handles_setup_and_keys() {
+    let dir = TestDir::new("add-ui");
+    let ctx = egui::Context::default();
+    let mut app = app_with_enlarged_pages(&dir, &ctx);
+    app.settings = Default::default();
+    app.settings.language = crate::core::state::Language::EnUs;
+    app.settings.renderer_mode = RendererMode::Wgpu;
+
+    let folder = dir.0.join("downloads");
+    std::fs::create_dir_all(&folder).unwrap();
+    let program = folder.join("mangajanai.exe");
+    std::fs::write(&program, b"").unwrap();
+    let mut doc = document();
+    doc["description"] = serde_json::json!("Restores manga lines.");
+    doc["setup"] = serde_json::json!(["setup"]);
+    doc["permissions"] = serde_json::json!({ "network": ["example.com"] });
+    doc["extraTypo"] = serde_json::json!(true);
+    let manifest_file = folder.join("plugin.json");
+    std::fs::write(&manifest_file, doc.to_string()).unwrap();
+
+    assert!(app.open_plugin_window(&ctx, &manifest_file));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while matches!(
+        &app.plugin_window,
+        Some(PluginWindow::Add(add)) if add.step == Step::Searching
+    ) {
+        assert!(Instant::now() < deadline);
+        frame(&mut app, &ctx);
+    }
+
+    let texts = |app: &mut SuiSuiViewApp| {
+        (0..2).fold(String::new(), |_, _| frame_with_drop(app, &ctx, None))
+    };
+
+    // Found state: default view shows title, description, network warning,
+    // safety line, Details/Cancel/Add — not path, command, or unknown fields.
+    let shown = texts(&mut app);
+    for expected in [
+        "Add MangaJaNai?",
+        "Restores manga lines.",
+        "example.com",
+        "Details",
+        "Cancel",
+        "Add",
+    ] {
+        assert!(shown.contains(expected), "{expected} missing in {shown}");
+    }
+    for hidden in [
+        "Choose another location...",
+        "mangajanai.exe {in}",
+        "extraTypo",
+    ] {
+        assert!(!shown.contains(hidden), "{hidden} leaked in {shown}");
+    }
+
+    // Opening Details reveals path, change-location, command, and unknown fields.
+    if let Some(PluginWindow::Add(add)) = &mut app.plugin_window {
+        add.details_open = true;
+    }
+    let expanded = texts(&mut app);
+    for expected in [
+        "Choose another location...",
+        "mangajanai.exe {in}",
+        "mangajanai.exe setup",
+        "extraTypo",
+    ] {
+        assert!(
+            expanded.contains(expected),
+            "{expected} missing in {expanded}"
+        );
+    }
+
+    // NeedsSetup: calm prompt + Start setup button; failure reason stays inside Details.
+    let failure = vec![(2, Err(ToolError::NoPicture("missing model".to_owned())))];
+    if let Some(PluginWindow::Add(add)) = &mut app.plugin_window {
+        add.details_open = false;
+        add.step = Step::NeedsSetup(failure.clone());
+    }
+    let setup_view = texts(&mut app);
+    assert!(setup_view.contains("One-time setup is needed"), "{setup_view}");
+    assert!(setup_view.contains("Start setup"), "{setup_view}");
+    assert!(!setup_view.contains("missing model"), "{setup_view}");
+    assert!(!setup_view.contains("It did not work"), "{setup_view}");
+
+    if let Some(PluginWindow::Add(add)) = &mut app.plugin_window {
+        add.details_open = true;
+    }
+    let setup_details = texts(&mut app);
+    assert!(setup_details.contains("missing model"), "{setup_details}");
+
+    // TestFailed: shows "It did not work", failure reason, Check again, and Choose another location.
+    if let Some(PluginWindow::Add(add)) = &mut app.plugin_window {
+        add.details_open = false;
+        add.setup_ran = true;
+        add.step = Step::TestFailed(failure);
+    }
+    let failed_view = texts(&mut app);
+    for expected in [
+        "It did not work",
+        "missing model",
+        "Check again",
+        "Choose another location...",
+    ] {
+        assert!(
+            failed_view.contains(expected),
+            "{expected} missing in {failed_view}"
+        );
+    }
+
+    // Missing program: Enter must not start testing while Add is disabled.
+    if let Some(PluginWindow::Add(add)) = &mut app.plugin_window {
+        add.program = None;
+        add.step = Step::Ready;
+    }
+    let send_key = |app: &mut SuiSuiViewApp, key: egui::Key| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 800.0),
+            )),
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.update_frame(ctx));
+    };
+    send_key(&mut app, egui::Key::Enter);
+    assert!(matches!(
+        &app.plugin_window,
+        Some(PluginWindow::Add(add)) if add.step == Step::Ready
+    ));
+
+    // Ready with program: Enter starts the primary action (Testing).
+    if let Some(PluginWindow::Add(add)) = &mut app.plugin_window {
+        add.program = Some(program);
+    }
+    send_key(&mut app, egui::Key::Enter);
+    assert!(matches!(
+        &app.plugin_window,
+        Some(PluginWindow::Add(add)) if add.step == Step::Testing
+    ));
+
+    // Escape cancels and closes the window.
+    send_key(&mut app, egui::Key::Escape);
+    assert!(app.plugin_window.is_none());
 }
