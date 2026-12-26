@@ -4,7 +4,7 @@ use super::{
     GpuPaintSourceKey, GpuPoolBudgets,
 };
 use crate::app::external_tool::{chosen_upscaler, PLAIN_ENLARGEMENT};
-use crate::app::{PageCacheKey, SuiSuiViewApp};
+use crate::app::{PageCacheKey, SuiSuiViewApp, ViewMode};
 use crate::core::deband::ResolvedDeband;
 use crate::core::state::{FitMode, GpuEffectMode, RendererMode, WgpuUpscaleMethod};
 use egui::Rect;
@@ -112,6 +112,17 @@ impl SuiSuiViewApp {
             .is_none_or(crate::app::gpu_paint::EffectShader::is_ready)
     }
 
+    /// Whether pages show a fast image first and the upscaler's result later.
+    pub(in crate::app) fn background_refine_active(&self) -> bool {
+        self.settings.background_refine || self.refine_replaces_foreground()
+    }
+
+    /// Whether that happens without being asked for, in place of upscaling
+    /// inside the frame.
+    pub(in crate::app) fn refine_replaces_foreground(&self) -> bool {
+        outgrows_a_frame(self.gpu_is_integrated, self.view_mode)
+    }
+
     pub(in crate::app) fn paint_wgsl_effects(
         &self,
         painter: &egui::Painter,
@@ -142,7 +153,7 @@ impl SuiSuiViewApp {
             zoom_in_motion: request.zoom_in_motion,
             size_in_motion: request.size_in_motion,
             linear_downscale: request.linear_downscale,
-            background_refine: self.settings.background_refine
+            background_refine: self.background_refine_active()
                 && crate::app::realtime_sr::background::BackgroundRefiner::supports(
                     request.wgpu_upscale_method,
                 ),
@@ -190,6 +201,13 @@ impl SuiSuiViewApp {
     }
 }
 
+/// The vertical view enlarges whole pages to the window's width, often two at a
+/// time. Doing that inside a frame froze the window for one to two seconds on
+/// an Intel UHD 620, so integrated GPUs always do it behind the first image.
+fn outgrows_a_frame(integrated_gpu: bool, view_mode: ViewMode) -> bool {
+    integrated_gpu && view_mode == ViewMode::VerticalStrip
+}
+
 pub(in crate::app) fn fit_mode_allows_display_upscale(fit_mode: FitMode) -> bool {
     !matches!(fit_mode, FitMode::Manual | FitMode::Original)
 }
@@ -202,5 +220,17 @@ pub(super) fn wgpu_upscale_method_from_settings(
         WgpuUpscaleMethod::None => WgpuUpscaleMethod::None,
         upscaler if upscaler.user_selectable() => upscaler.resolved(),
         _ => WgpuUpscaleMethod::RECOMMENDED,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_vertical_view_on_an_integrated_gpu_outgrows_a_frame() {
+        assert!(outgrows_a_frame(true, ViewMode::VerticalStrip));
+        assert!(!outgrows_a_frame(true, ViewMode::Single));
+        assert!(!outgrows_a_frame(false, ViewMode::VerticalStrip));
     }
 }

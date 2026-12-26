@@ -83,7 +83,7 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("adjust.advanced", "고급"),
     ("adjust.iterations", "반복 횟수"),
     ("adjust.background", "먼저 표시하고 보정 완료 후 교체"),
-    ("adjust.background_help", "수동으로 선택한 Anime4K·CuNNy·ACNet에서 사용합니다. 입력이 멈추면 보정을 진행하며, 전체 결과가 준비된 뒤 교체합니다."),
+    ("adjust.background_help", "수동으로 선택한 Anime4K·CuNNy·ACNet에서 사용합니다. 입력이 멈추면 보정을 진행하며, 전체 결과가 준비된 뒤 교체합니다. 내장 그래픽의 세로 보기에서는 항상 이렇게 동작합니다."),
     ("adjust.monitor", "SDR 모니터 색 관리 (WGPU)"),
     ("adjust.monitor.off", "모니터 색 관리 꺼짐"),
     ("adjust.monitor.loading", "모니터 프로필 준비 중"),

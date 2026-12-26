@@ -2,9 +2,16 @@
 //! finished before the next layer reads it; no partial result is published.
 use super::super::{RealtimeSrOutput, TEXTURE_FORMAT};
 use std::sync::Arc;
+use std::time::Duration;
 use wgpu::util::DeviceExt;
 
-pub(super) const BATCH_PIXELS: u32 = 16_384;
+/// The first batch of a graph, and the smallest: 2 ms on an Intel UHD 620.
+const MIN_BATCH_PIXELS: u32 = 16_384;
+const MAX_BATCH_PIXELS: u32 = 1 << 21;
+/// Batches grow below the first time and shrink above the second. A frame the
+/// reader asks for waits for the batch already on the queue, so it stays short.
+const SHORT_BATCH: Duration = Duration::from_millis(4);
+const LONG_BATCH: Duration = Duration::from_millis(12);
 
 pub(super) enum Layer {
     Render {
@@ -31,6 +38,7 @@ pub(super) struct TextureGraph {
     pub(super) bytes: usize,
     layer: usize,
     row: u32,
+    batch_pixels: u32,
 }
 
 impl TextureGraph {
@@ -47,7 +55,13 @@ impl TextureGraph {
             bytes,
             layer: 0,
             row: 0,
+            batch_pixels: MIN_BATCH_PIXELS,
         }
+    }
+
+    /// Sizes the next batch by how long the last one took to finish.
+    pub(super) fn pace(&mut self, took: Duration) {
+        self.batch_pixels = next_batch_pixels(self.batch_pixels, took);
     }
 
     /// Returns true only after encoding the very last batch. Its output still
@@ -67,7 +81,7 @@ impl TextureGraph {
                 target,
                 size,
             } => {
-                let rows = (BATCH_PIXELS / size[0].max(1))
+                let rows = (self.batch_pixels / size[0].max(1))
                     .max(1)
                     .min(size[1] - self.row);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -104,7 +118,7 @@ impl TextureGraph {
             } => {
                 // Start rows are always workgroup aligned. Only the final
                 // dispatch overhangs; the original shader's size guard clips it.
-                let rows = ((BATCH_PIXELS / size[0].max(1) / workgroup).max(1) * workgroup)
+                let rows = ((self.batch_pixels / size[0].max(1) / workgroup).max(1) * workgroup)
                     .min(size[1] - self.row);
                 let uniform = [
                     dimensions[0],
@@ -138,6 +152,17 @@ impl TextureGraph {
         }
         self.layer == self.layers.len()
     }
+}
+
+fn next_batch_pixels(current: u32, took: Duration) -> u32 {
+    let next = if took < SHORT_BATCH {
+        current * 2
+    } else if took > LONG_BATCH {
+        current / 2
+    } else {
+        current
+    };
+    next.clamp(MIN_BATCH_PIXELS, MAX_BATCH_PIXELS)
 }
 
 pub(super) fn texture(
@@ -232,5 +257,20 @@ pub(super) fn binding(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroup
     wgpu::BindGroupEntry {
         binding,
         resource: wgpu::BindingResource::TextureView(view),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batches_follow_the_speed_of_the_gpu_within_their_limits() {
+        let ms = Duration::from_millis;
+        assert_eq!(next_batch_pixels(MIN_BATCH_PIXELS, ms(1)), 32_768);
+        assert_eq!(next_batch_pixels(65_536, ms(8)), 65_536);
+        assert_eq!(next_batch_pixels(65_536, ms(20)), 32_768);
+        assert_eq!(next_batch_pixels(MIN_BATCH_PIXELS, ms(500)), MIN_BATCH_PIXELS);
+        assert_eq!(next_batch_pixels(MAX_BATCH_PIXELS, ms(0)), MAX_BATCH_PIXELS);
     }
 }

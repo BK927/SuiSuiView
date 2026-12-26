@@ -109,21 +109,9 @@ pub(super) fn run_worker(
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 output_bytes(&request).ok_or("invalid_size")?;
                 let allowance = graph_allowance(current, &request).ok_or("memory_budget")?;
-                // A stacked graph's peak includes its full 2x input retained
-                // while the 4x model runs. Reject before allocating stage one.
+                // Reject a stacked graph before allocating its first stage.
                 if request.stack_passes == 2 {
-                    let next = [
-                        request.source_size[0]
-                            .checked_mul(2)
-                            .ok_or("size_overflow")?,
-                        request.source_size[1]
-                            .checked_mul(2)
-                            .ok_or("size_overflow")?,
-                    ];
-                    let peak = programs::graph_bytes(request.method.second_2x_pass(), next)
-                        .and_then(|bytes| {
-                            bytes.checked_add(next[0].checked_mul(next[1])?.checked_mul(4)?)
-                        })
+                    let peak = peak_bytes(request.method, request.source_size, 2)
                         .ok_or("size_overflow")?;
                     if peak > allowance {
                         return Err("memory_budget");
@@ -195,6 +183,7 @@ pub(super) fn run_worker(
             continue;
         }
         queue.submit(Some(encoder.finish()));
+        let submitted = Instant::now();
         let (done_tx, done_rx) = bounded(1);
         queue.on_submitted_work_done(move || {
             let _ = done_tx.try_send(());
@@ -207,11 +196,15 @@ pub(super) fn run_worker(
                 ctx.request_repaint();
                 return;
             }
-            match done_rx.recv_timeout(Duration::from_millis(2)) {
-                Ok(()) | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
-                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+            match done_rx.try_recv() {
+                Ok(()) | Err(crossbeam_channel::TryRecvError::Disconnected) => break,
+                // Not `recv_timeout`: Windows rounds a wait this short up to its
+                // 15.6 ms timer tick, so two pages took 48 s for 4 s of GPU
+                // work. `sleep` uses a high-resolution timer.
+                Err(crossbeam_channel::TryRecvError::Empty) => std::thread::sleep(BATCH_POLL),
             }
         }
+        job.graph.pace(submitted.elapsed());
         if !finished {
             continue;
         }

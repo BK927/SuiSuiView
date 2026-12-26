@@ -82,7 +82,7 @@ pub(in crate::app::ui) fn resolve_upscale_status_badge(
             status_line: i18n.text("topbar.scale.current_unknown"),
         };
     };
-    let summary = if settings.background_refine && refine_pending {
+    let summary = if refine_pending {
         "FSR1 EASU + RCAS".to_owned()
     } else {
         top_bar_scaler_summary(Some(view), i18n)
@@ -94,9 +94,7 @@ pub(in crate::app::ui) fn resolve_upscale_status_badge(
             status_line: i18n.text("topbar.scale.status_wgpu_off"),
         };
     }
-    if (settings.background_refine && refine_pending)
-        || matches!(view.wgpu_scale, WgpuScaleState::Upscale { .. })
-    {
+    if refine_pending || matches!(view.wgpu_scale, WgpuScaleState::Upscale { .. }) {
         return UpscaleStatusBadge {
             kind: UpscaleBadgeKind::GpuUpscale,
             chip_text: summary.clone(),
@@ -189,7 +187,8 @@ impl SuiSuiViewApp {
             };
         }
         let refine = crate::app::gpu_paint::refine::status(ctx);
-        let refine_pending = refine.pending > 0
+        let refine_pending = self.background_refine_active()
+            && refine.pending > 0
             && tool
                 .as_ref()
                 .is_none_or(|(_, status)| matches!(status, ToolStatus::Paused(_)));
@@ -238,7 +237,7 @@ impl SuiSuiViewApp {
         } else if matches!(self.fit_mode, FitMode::Manual | FitMode::Original) {
             tooltip.push_str(&format!("\n{}", i18n.text("adjust.inspection_bypass")));
         }
-        if self.settings.background_refine {
+        if self.background_refine_active() {
             tooltip.push_str(&format!("\n{}", self.refinement_status_text(ctx)));
         }
         let chip_widget = icons::icon_text(icons::RESIZE_SMALL, &badge.chip_text);

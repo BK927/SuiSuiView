@@ -83,7 +83,7 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("adjust.advanced", "Advanced"),
     ("adjust.iterations", "Iterations"),
     ("adjust.background", "Display first, replace when refined"),
-    ("adjust.background_help", "Available with manually selected Anime4K, CuNNy and ACNet. Refinement resumes after input settles and replaces the image when the complete result is ready."),
+    ("adjust.background_help", "Available with manually selected Anime4K, CuNNy and ACNet. Refinement resumes after input settles and replaces the image when the complete result is ready. Vertical view on an integrated GPU always works this way."),
     ("adjust.monitor", "SDR monitor color management (WGPU)"),
     ("adjust.monitor.off", "Monitor color management off"),
     ("adjust.monitor.loading", "Preparing monitor profile"),

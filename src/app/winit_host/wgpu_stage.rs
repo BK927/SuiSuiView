@@ -84,9 +84,15 @@ impl WinitHostApp {
         }
         self.metrics.wgpu_set_window_ms = Some(elapsed_ms(set_window_started.elapsed()));
 
-        let (target_format, device) = painter
+        let (target_format, device, device_type) = painter
             .render_state()
-            .map(|state| (state.target_format, state.device.clone()))
+            .map(|state| {
+                (
+                    state.target_format,
+                    state.device.clone(),
+                    state.adapter.get_info().device_type,
+                )
+            })
             .ok_or_else(|| {
                 HostStartFailure::new(
                     HostFailureStage::WgpuRenderState,
@@ -122,6 +128,7 @@ impl WinitHostApp {
         app.gpu_effects_available = true;
         app.gpu_target_format = Some(target_format);
         app.effect_shader = Some(effect_shader);
+        app.gpu_is_integrated = device_type == wgpu::DeviceType::IntegratedGpu;
 
         window.request_redraw();
         self.stage = Some(Stage::Wgpu {
