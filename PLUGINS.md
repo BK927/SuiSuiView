@@ -171,6 +171,27 @@ The pages of a failed run are tried again one by one, so a single difficult page
 does not cost the others. After three failed runs of a single page in a row the
 tool is paused and the user is told.
 
+### Making it fast
+
+SuiSuiView prepares the pages of the next turn while the current one is read, for
+every upscaler. If your program needs less time for a page than the user takes to
+read it, they rarely wait. Otherwise they see a plain enlargement first and your
+picture later. What helps most:
+
+- **Write PNG, with fast compression.** The files are read once and deleted, so
+  their size hardly matters, and only a PNG is shown before the whole run ends.
+  With one 1000 x 1500 grayscale page at scale 4, MangaJaNai's picture was on
+  screen after about 2.6 seconds as PNG and 5 seconds as WebP. If your program has
+  an option for the format, set it in `run`: `"--format", "png"`.
+- **Start quickly.** The program starts again for every run, so load only the
+  model this run needs, and check for updates somewhere else.
+- **Finish the pages in order**, `000` first. It is the one the user sees next.
+- **Offer a small scale too.** With only `4` in `scales`, a page shown at 1.5x
+  costs as much as one shown at 4x.
+
+The time shown when a plugin is added is for a small page (256 x 384). Real pages
+take longer, so try your program on a page of the size people read.
+
 ### Setup
 
 Some programs need a download before their first use. With `setup`, when every
