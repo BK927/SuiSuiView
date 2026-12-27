@@ -1,6 +1,5 @@
 use super::catalog::search_field_id;
 use super::commands::{collect_keyboard_actions, AppCommand, KeyboardAction, NavigationRelease};
-use super::edge_prompt::TurnInput;
 use super::{platform, SuiSuiViewApp, ViewMode};
 use crate::core::formats::OPENABLE_FILE_EXTENSIONS;
 use crate::core::worker::NavigationDirection;
@@ -167,20 +166,13 @@ impl SuiSuiViewApp {
 
     /// Key-event dispatch: sibling-book turns reserve differently for discrete
     /// taps and auto-repeat (the key release cancels only the latter), so they
-    /// keep the `repeat` flag. Every other command shares the pointer-driven
-    /// `apply_command` path, where only the prompt at the end of a book asks
-    /// whether the turn was a fresh press.
+    /// keep the `repeat` flag. Every other command ignores it and shares the
+    /// pointer-driven `apply_command` path.
     fn apply_keyboard_command(&mut self, ctx: &egui::Context, command: AppCommand, repeat: bool) {
         match command {
             AppCommand::NextBook if repeat => self.open_sibling_book_repeat(1),
             AppCommand::PreviousBook if repeat => self.open_sibling_book_repeat(-1),
-            _ => {
-                if repeat {
-                    self.turn_input = TurnInput::KeyRepeat;
-                }
-                self.apply_command(ctx, command);
-                self.turn_input = TurnInput::Press;
-            }
+            _ => self.apply_command(ctx, command),
         }
     }
 

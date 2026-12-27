@@ -287,8 +287,6 @@ pub struct SuiSuiViewApp {
     was_typing: bool,
     /// Whether the folder dropped last is a plugin's.
     dropped_folder: background_job::BackgroundJob<(PathBuf, bool)>,
-    /// What the page turn being applied came from.
-    turn_input: edge_prompt::TurnInput,
     /// The result of an "Open in external editor" still in progress.
     external_open: background_job::BackgroundJob<Result<(), String>>,
     /// The connected image tool and its run in progress.
@@ -465,7 +463,6 @@ impl SuiSuiViewApp {
             slideshow: None,
             was_typing: false,
             dropped_folder: Default::default(),
-            turn_input: edge_prompt::TurnInput::Press,
             external_open: Default::default(),
             external_tool: Default::default(),
             page_tools: external_tool::PageTools::current(),
@@ -3846,26 +3843,21 @@ mod tests {
     }
 
     #[test]
-    fn turning_once_more_at_the_end_opens_the_next_file() {
-        use super::edge_prompt::TurnInput;
+    fn turning_on_at_the_end_never_leaves_a_book_that_asks() {
         let dir = temp_test_dir("edge-once-more");
-        let (mut app, _ctx, _) = strip_test_app(&dir, "end-book", 3, false);
+        let (mut app, ctx, _) = strip_test_app(&dir, "end-book", 3, false);
         app.view_mode = ViewMode::Single;
         app.settings.archive_edge_page_action = crate::core::state::EdgePageAction::Ask;
         app.session.current_page = 2;
         app.next_page();
         assert!(app.session.edge_prompt.is_some());
-        // The rest of a quick run of taps stays at this book.
-        app.next_page();
-        assert!(app.session.edge_prompt.is_some() && !app.loader_pending);
-
-        std::thread::sleep(std::time::Duration::from_millis(450));
-        app.turn_input = TurnInput::KeyRepeat;
-        app.next_page();
-        assert!(app.session.edge_prompt.is_some() && !app.loader_pending);
-        app.turn_input = TurnInput::Press;
-        app.next_page();
-        assert!(app.session.edge_prompt.is_none());
+        // However late the next turn comes.
+        for _ in 0..2 {
+            std::thread::sleep(std::time::Duration::from_millis(450));
+            app.next_page();
+            assert!(app.session.edge_prompt.is_some() && !app.loader_pending);
+        }
+        app.apply_command(&ctx, AppCommand::NextBook);
         assert!(app.loader_pending, "the next file is being opened");
         drop(app);
         let _ = fs::remove_dir_all(&dir);

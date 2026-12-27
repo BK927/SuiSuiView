@@ -219,8 +219,6 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("navigation.edge.first", "첫 번째 이미지입니다."),
     ("navigation.edge.previous_file", "이전 파일"),
     ("navigation.edge.next_file", "다음 파일"),
-    ("navigation.edge.again_next", "한 번 더 넘기면 다음 파일로 이동합니다."),
-    ("navigation.edge.again_previous", "한 번 더 넘기면 이전 파일로 이동합니다."),
     ("delete.confirm.recycle.title", "파일을 휴지통으로 이동할까요?"),
     ("delete.confirm.recycle.detail", "현재 파일을 닫고 휴지통으로 이동합니다."),
     ("delete.confirm.recycle.action", "휴지통으로 이동"),

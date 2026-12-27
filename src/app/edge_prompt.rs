@@ -6,25 +6,10 @@ use std::time::{Duration, Instant};
 
 /// Long enough to read it and reach a button.
 const EDGE_PROMPT_AUTO_DISMISS: Duration = Duration::from_secs(4);
-/// A turn sooner than this still belongs to the run of turns that ended here.
-const EDGE_PROMPT_SETTLE: Duration = Duration::from_millis(400);
-
-/// What a page turn came from. Only the end-of-book prompt tells them apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(in crate::app) enum TurnInput {
-    /// A key press, a click or a command.
-    #[default]
-    Press,
-    /// A held key, or a turn it had queued.
-    KeyRepeat,
-    /// The wheel or strip scrolling, which arrive as a stream.
-    Wheel,
-}
 
 #[derive(Debug, Clone, Copy)]
 pub(in crate::app) struct EdgePrompt {
     pub(in crate::app) direction: NavigationDirection,
-    opened_at: Instant,
     /// When a turn last ran into this end.
     asked_at: Instant,
     /// The egui pass of the turn that last asked for this prompt. When that
@@ -35,28 +20,19 @@ pub(in crate::app) struct EdgePrompt {
 
 impl EdgePrompt {
     pub(in crate::app) fn new(direction: NavigationDirection, requested_pass: u64) -> Self {
-        let now = Instant::now();
         Self {
             direction,
-            opened_at: now,
-            asked_at: now,
+            asked_at: Instant::now(),
             requested_pass,
         }
     }
 
-    /// Another turn against the same end. `true` when the reader means to go
-    /// on to the next file: a new press after the prompt could be seen, not the
-    /// rest of a held key or a wheel flick. Any turn keeps the prompt open.
-    pub(in crate::app) fn turn_again(&mut self, input: TurnInput, now: Instant, pass: u64) -> bool {
-        let since_open = now.saturating_duration_since(self.opened_at);
-        let since_last = now.saturating_duration_since(self.asked_at);
+    /// Another turn against the same end keeps the prompt open and does no
+    /// more: a hand that is still turning pages must not leave the book. The
+    /// buttons and the next/previous file keys do that.
+    pub(in crate::app) fn turn_again(&mut self, now: Instant, pass: u64) {
         self.asked_at = now;
         self.requested_pass = pass;
-        match input {
-            TurnInput::Press => since_open >= EDGE_PROMPT_SETTLE,
-            TurnInput::Wheel => since_last >= EDGE_PROMPT_SETTLE,
-            TurnInput::KeyRepeat => false,
-        }
     }
 }
 
@@ -79,7 +55,7 @@ impl SuiSuiViewApp {
         let width = available_width.min(560.0).max(available_width.min(360.0));
         let pos = Pos2::new(
             screen.center().x - width * 0.5,
-            (screen.bottom() - 190.0).max(screen.top() + 80.0),
+            (screen.bottom() - 164.0).max(screen.top() + 80.0),
         );
         let response = egui::Area::new("edge_page_prompt".into())
             .order(egui::Order::Foreground)
@@ -109,16 +85,6 @@ impl SuiSuiViewApp {
                                     .size(24.0)
                                     .color(ui::theme::TEXT_PRIMARY)
                                     .strong(),
-                            );
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new(i18n.text(match prompt.direction {
-                                    NavigationDirection::Forward => "navigation.edge.again_next",
-                                    NavigationDirection::Backward => {
-                                        "navigation.edge.again_previous"
-                                    }
-                                }))
-                                .color(ui::theme::TEXT_MUTED),
                             );
                             ui.add_space(14.0);
                             ui.columns(2, |columns| {
@@ -207,68 +173,35 @@ fn edge_prompt_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        edge_prompt_should_auto_dismiss, EdgePrompt, TurnInput, EDGE_PROMPT_AUTO_DISMISS,
-        EDGE_PROMPT_SETTLE,
-    };
+    use super::{edge_prompt_should_auto_dismiss, EdgePrompt, EDGE_PROMPT_AUTO_DISMISS};
     use crate::core::worker::NavigationDirection;
 
     #[test]
     fn edge_prompt_auto_dismisses_after_timeout() {
-        let prompt = EdgePrompt::new(NavigationDirection::Forward, 0);
-        let opened_at = prompt.opened_at;
+        let mut prompt = EdgePrompt::new(NavigationDirection::Forward, 0);
+        let opened_at = prompt.asked_at;
+        let closing = opened_at + EDGE_PROMPT_AUTO_DISMISS;
 
         assert!(!edge_prompt_should_auto_dismiss(
             prompt,
             false,
             opened_at + EDGE_PROMPT_AUTO_DISMISS / 2
         ));
-        assert!(edge_prompt_should_auto_dismiss(
-            prompt,
-            false,
-            opened_at + EDGE_PROMPT_AUTO_DISMISS
-        ));
+        assert!(edge_prompt_should_auto_dismiss(prompt, false, closing));
+        // Every further turn keeps it open.
+        prompt.turn_again(opened_at + EDGE_PROMPT_AUTO_DISMISS / 2, 1);
+        assert!(!edge_prompt_should_auto_dismiss(prompt, false, closing));
     }
 
     #[test]
     fn edge_prompt_stays_visible_while_hovered() {
         let prompt = EdgePrompt::new(NavigationDirection::Forward, 0);
-        let opened_at = prompt.opened_at;
+        let opened_at = prompt.asked_at;
 
         assert!(!edge_prompt_should_auto_dismiss(
             prompt,
             true,
             opened_at + EDGE_PROMPT_AUTO_DISMISS
-        ));
-    }
-
-    #[test]
-    fn only_a_fresh_turn_goes_on_to_the_next_file() {
-        let settle = EDGE_PROMPT_SETTLE;
-        let new = || EdgePrompt::new(NavigationDirection::Forward, 0);
-        // The tap that follows at once was meant for a page.
-        let mut prompt = new();
-        let start = prompt.opened_at;
-        assert!(!prompt.turn_again(TurnInput::Press, start + settle / 2, 1));
-        assert!(prompt.turn_again(TurnInput::Press, start + settle, 2));
-
-        // However long a key is held, or a wheel keeps turning.
-        let mut held = new();
-        let mut wheel = new();
-        for step in 1..200u32 {
-            let now = start + settle / 4 * step;
-            assert!(!held.turn_again(TurnInput::KeyRepeat, now, 1));
-            assert!(!wheel.turn_again(TurnInput::Wheel, now, 1));
-        }
-        // Letting go and turning once more does.
-        let later = start + settle * 60;
-        assert!(held.turn_again(TurnInput::Press, later, 1));
-        assert!(wheel.turn_again(TurnInput::Wheel, later, 1));
-        // Every turn keeps the prompt open.
-        assert!(!edge_prompt_should_auto_dismiss(
-            held,
-            false,
-            later + settle
         ));
     }
 }

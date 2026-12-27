@@ -278,18 +278,8 @@ impl SuiSuiViewApp {
         }
         let pass = self.egui_ctx.cumulative_pass_nr();
         if !should_open_edge_prompt(self.session.edge_prompt, direction) {
-            let input = self.turn_input;
-            let go_on = self
-                .session
-                .edge_prompt
-                .as_mut()
-                .is_some_and(|prompt| prompt.turn_again(input, Instant::now(), pass));
-            if go_on {
-                self.session.edge_prompt = None;
-                self.open_sibling_book(match direction {
-                    NavigationDirection::Forward => 1,
-                    NavigationDirection::Backward => -1,
-                });
+            if let Some(prompt) = self.session.edge_prompt.as_mut() {
+                prompt.turn_again(Instant::now(), pass);
             }
             return;
         }
@@ -573,10 +563,7 @@ impl SuiSuiViewApp {
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
         } else {
-            // Queued while the last page was still being decoded.
-            self.turn_input = super::edge_prompt::TurnInput::KeyRepeat;
             self.handle_edge_page(direction);
-            self.turn_input = super::edge_prompt::TurnInput::Press;
         }
     }
 

@@ -241,7 +241,7 @@ copy, delete, and window actions.
 In a book with several pages, move the pointer to the bottom of the viewer for a
 bar that jumps to any page (Settings > View turns it off). In fullscreen the top
 bar appears only while the pointer is at the top. At the end of an archive, a
-prompt offers the next file; turning the page once more also opens it.
+prompt offers the next file; turning the page again does not open it.
 
 When `[` or `]` opens a neighboring book, the current view mode carries over if
 that book does not already have a saved reading position.

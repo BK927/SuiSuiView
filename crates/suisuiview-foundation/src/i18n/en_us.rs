@@ -219,8 +219,6 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("navigation.edge.first", "First image."),
     ("navigation.edge.previous_file", "Previous file"),
     ("navigation.edge.next_file", "Next file"),
-    ("navigation.edge.again_next", "Turn once more for the next file."),
-    ("navigation.edge.again_previous", "Turn once more for the previous file."),
     ("delete.confirm.recycle.title", "Move file to Recycle Bin?"),
     ("delete.confirm.recycle.detail", "The current file will be closed and moved to the Recycle Bin."),
     ("delete.confirm.recycle.action", "Move to Recycle Bin"),
