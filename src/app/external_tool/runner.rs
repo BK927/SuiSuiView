@@ -11,7 +11,7 @@ use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder};
 use std::borrow::Cow;
 use std::fs;
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,6 +24,8 @@ const RUN_PREFIX: &str = "run-";
 /// No run lasts this long, so an older folder belongs to a process that died.
 const STALE_AFTER: Duration = Duration::from_secs(10 * 60);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// How often finished pictures are looked for while the program runs.
+const LOOK_INTERVAL: Duration = Duration::from_millis(50);
 /// How long the removal of a run's folder is tried.
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(3);
 /// How much of the program's output is kept for an error message.
@@ -60,13 +62,19 @@ pub(in crate::app) struct ToolRun<'a> {
     pub(in crate::app) timeout: Duration,
 }
 
+/// Takes the picture of the page with this index.
+pub(in crate::app) type TakePicture<'a> = &'a mut dyn FnMut(usize, ToolImage);
+
 impl ToolRun<'_> {
-    /// One result per page, in order. `Err` for a page means the program ran
-    /// but this page came back missing or unusable.
+    /// Hands over pictures through `early` while the program still works on the
+    /// other pages, and returns one result for each page left, in order. `Err`
+    /// for a page means the program ran but this page came back missing or
+    /// unusable.
     pub(in crate::app) fn run(
         &self,
         pages: &[ToolImage],
         cancelled: &dyn Fn() -> bool,
+        early: Option<TakePicture<'_>>,
     ) -> Result<Vec<Result<ToolImage, String>>, ToolError> {
         remove_stale_runs(self.work_root, SystemTime::now());
         let files = |error: std::io::Error| ToolError::Files(error.to_string());
@@ -83,13 +91,23 @@ impl ToolRun<'_> {
                 .map_err(ToolError::Files)?;
         }
 
-        let last_line = self.run_program(&folder.0, &input, &output, cancelled)?;
+        let mut watch = OutputWatch {
+            folder: &output,
+            pages,
+            scale: self.scale,
+            files: vec![SeenFile::Growing(0); pages.len()],
+            looked: Instant::now(),
+            early,
+        };
+        let last_line = self.run_program(&folder.0, &input, &output, cancelled, &mut watch)?;
+        let taken = |index: usize| matches!(watch.files[index], SeenFile::Taken);
         let results: Vec<_> = pages
             .iter()
             .enumerate()
+            .filter(|(index, _)| !taken(*index))
             .map(|(index, page)| read_page(&output, &page_stem(index), page, self.scale))
             .collect();
-        if results.iter().all(Result::is_err) {
+        if results.len() == pages.len() && results.iter().all(Result::is_err) {
             // What is wrong with a picture says more than the program's last
             // words, which are often only its progress.
             let wrong = results
@@ -109,6 +127,7 @@ impl ToolRun<'_> {
         input: &Path,
         output: &Path,
         cancelled: &dyn Fn() -> bool,
+        watch: &mut OutputWatch<'_, '_>,
     ) -> Result<Option<String>, ToolError> {
         let mut command = Command::new(self.program);
         command
@@ -133,6 +152,7 @@ impl ToolRun<'_> {
             if started.elapsed() >= self.timeout {
                 break Some(ToolError::TimedOut);
             }
+            watch.look(cancelled);
             std::thread::sleep(POLL_INTERVAL);
         };
         // Also ends anything the program started and left running.
@@ -146,6 +166,72 @@ impl ToolRun<'_> {
         };
         Ok(stderr.and_then(tail).or_else(|| tail(stdout)))
     }
+}
+
+#[derive(Clone, Copy)]
+enum SeenFile {
+    /// Its size at the last look, 0 before there was a file.
+    Growing(u64),
+    /// Whole, but no usable picture. The end of the run says what is wrong.
+    Unusable,
+    Taken,
+}
+
+/// Takes finished pictures from the output folder of a running program.
+struct OutputWatch<'a, 't> {
+    folder: &'a Path,
+    pages: &'a [ToolImage],
+    scale: u32,
+    files: Vec<SeenFile>,
+    looked: Instant,
+    early: Option<TakePicture<'t>>,
+}
+
+impl OutputWatch<'_, '_> {
+    fn look(&mut self, cancelled: &dyn Fn() -> bool) {
+        let Some(take) = self.early.as_mut() else {
+            return;
+        };
+        if self.looked.elapsed() < LOOK_INTERVAL {
+            return;
+        }
+        for (index, page) in self.pages.iter().enumerate() {
+            // Reading a large picture takes a while.
+            if cancelled() {
+                return;
+            }
+            let SeenFile::Growing(before) = self.files[index] else {
+                continue;
+            };
+            let path = self.folder.join(format!("{}.png", page_stem(index)));
+            let size = fs::metadata(&path).map_or(0, |file| file.len());
+            self.files[index] = SeenFile::Growing(size);
+            if size == 0 || size != before || !is_whole_png(&path) {
+                continue;
+            }
+            self.files[index] = match read_picture(&path, page, self.scale) {
+                Ok(picture) => {
+                    take(index, picture);
+                    SeenFile::Taken
+                }
+                Err(_) => SeenFile::Unusable,
+            };
+        }
+        self.looked = Instant::now();
+    }
+}
+
+/// A PNG is the one format that shows by its last bytes that it was written to
+/// the end.
+fn is_whole_png(path: &Path) -> bool {
+    const END: [u8; 12] = *b"\0\0\0\0IEND\xAE\x42\x60\x82";
+    let mut tail = [0; END.len()];
+    fs::File::open(path)
+        .and_then(|mut file| {
+            file.seek(SeekFrom::End(-(END.len() as i64)))?;
+            file.read_exact(&mut tail)
+        })
+        .is_ok_and(|()| tail == END)
 }
 
 struct RunFolder(PathBuf);
@@ -215,6 +301,21 @@ fn has_transparency(page: &ToolImage) -> bool {
     }
 }
 
+/// Whether a page has neither color nor transparency, however it is stored. Its
+/// picture is kept at one byte per pixel.
+pub(super) fn is_gray(page: &PagePixels) -> bool {
+    match page {
+        PagePixels::Luma(_) => true,
+        // Whole blocks at a time: this runs on the UI thread, once per page.
+        PagePixels::Rgba(bytes) => bytes.as_chunks::<4>().0.chunks(1024).all(|block| {
+            let other = block.iter().fold(0, |other, [red, green, blue, alpha]| {
+                other | (red ^ green) | (green ^ blue) | !alpha
+            });
+            other == 0
+        }),
+    }
+}
+
 /// Opaque pages are written without an alpha channel, which some tools treat
 /// as a second picture.
 fn write_page(path: &Path, page: &ToolImage) -> Result<(), String> {
@@ -257,6 +358,10 @@ fn read_page(folder: &Path, stem: &str, page: &ToolImage, scale: u32) -> Result<
         .map(|entry| entry.path())
         .find(|path| path.is_file() && path.file_stem().is_some_and(|name| name == stem))
         .ok_or_else(|| MISSING.to_owned())?;
+    read_picture(&path, page, scale)
+}
+
+fn read_picture(path: &Path, page: &ToolImage, scale: u32) -> Result<ToolImage, String> {
     let mut reader = image::ImageReader::open(path)
         .and_then(image::ImageReader::with_guessed_format)
         .map_err(|error| error.to_string())?;
@@ -274,7 +379,7 @@ fn read_page(folder: &Path, stem: &str, page: &ToolImage, scale: u32) -> Result<
     }
     // Many tools write RGB for every page. A gray page stays gray, which also
     // keeps its picture as small as the page cache expects.
-    let gray = page.pixels.is_luma() || (!color.has_alpha() && !color.has_color());
+    let gray = is_gray(&page.pixels) || (!color.has_alpha() && !color.has_color());
     let bytes_per_pixel = if gray { 1 } else { 4 };
     if size[0]
         .checked_mul(size[1])

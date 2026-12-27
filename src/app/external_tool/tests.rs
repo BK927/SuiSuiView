@@ -102,7 +102,7 @@ mod runs {
             work_root: root,
             timeout,
         }
-        .run(pages, cancelled)
+        .run(pages, cancelled, None)
     }
 
     fn folder_is_empty(root: &Path) -> bool {
@@ -142,6 +142,69 @@ mod runs {
         assert_eq!(first.pixels.as_slice(), vec![90; 96]);
         assert!(results[1].is_err());
         assert!(folder_is_empty(&work));
+    }
+
+    #[test]
+    fn a_finished_picture_does_not_wait_for_the_other_pages() {
+        let dir = TestDir::new("early");
+        let made = dir.0.join("made.png");
+        image::GrayImage::from_pixel(8, 12, image::Luma([90]))
+            .save(&made)
+            .unwrap();
+        let whole = std::fs::read(&made).unwrap();
+        let path = made.display().to_string();
+        // Copies the first page's picture, then works on for `seconds`. The run
+        // is cancelled at `limit`, or once `stop` pictures came.
+        let run = |seconds: &str, stop: usize, limit: Duration| {
+            let tool = tool_with(&[
+                "/d",
+                "/c",
+                "copy",
+                &path,
+                "{out}\\000.png",
+                "&",
+                "ping",
+                "-n",
+                seconds,
+                "127.0.0.1",
+                "&rem",
+                "{in}",
+            ]);
+            let came = std::cell::RefCell::new(Vec::new());
+            let started = Instant::now();
+            let result = ToolRun {
+                tool: &tool.tool,
+                program: &cmd(),
+                scale: 2,
+                work_root: &dir.0.join("work"),
+                timeout: Duration::from_secs(60),
+            }
+            .run(
+                &[gray([4, 6], 10), gray([4, 6], 20)],
+                &|| came.borrow().len() >= stop || started.elapsed() > limit,
+                Some(&mut |index, picture: ToolImage| {
+                    came.borrow_mut().push((index, picture.size));
+                }),
+            );
+            (came.into_inner(), result)
+        };
+        let long = Duration::from_secs(40);
+        let (came, result) = run("60", 1, long);
+        assert_eq!(came, [(0, [8, 12])]);
+        assert!(matches!(result, Err(ToolError::Cancelled)));
+
+        // The page that came early is not told again, the other one is missing.
+        let (came, result) = run("4", 2, long);
+        assert_eq!(came.len(), 1);
+        let left = result.expect("the program made a picture");
+        assert!(left.len() == 1 && left[0].is_err());
+
+        // Not while it is being written, nor when it has the wrong size.
+        let short = Duration::from_secs(1);
+        std::fs::write(&made, &whole[..whole.len() - 1]).unwrap();
+        assert!(run("60", 1, short).0.is_empty());
+        image::GrayImage::new(4, 6).save(&made).unwrap();
+        assert!(run("60", 1, short).0.is_empty());
     }
 
     /// The app asked for 2x; another shape or another scale is not that.
@@ -452,7 +515,7 @@ mod runs {
             work_root: &dir.0.join("work"),
             timeout: Duration::from_secs(5),
         }
-        .run(&[gray([4, 6], 10)], &|| false);
+        .run(&[gray([4, 6], 10)], &|| false, None);
         assert!(matches!(result, Err(ToolError::Start(_))));
     }
 }
@@ -605,7 +668,7 @@ fn finish_run_of(
 ) {
     let tool = app.external_tool.tool.clone().expect("the tool is on");
     let target = app.session.target_long_edge;
-    let pages = pages
+    let pages: Vec<_> = pages
         .iter()
         .map(|page| (app.page_key_at(*page, target).unwrap().into(), PAGE))
         .collect();
@@ -613,6 +676,7 @@ fn finish_run_of(
         tool,
         book,
         scale: 2,
+        single: pages.len() == 1,
         pages,
         result,
     });
@@ -825,21 +889,109 @@ fn turning_to_a_prepared_page_shows_plugin_picture_on_first_frame() {
 
 /// Pictures beyond the budget would be thrown away and made again forever.
 #[test]
-fn only_pages_whose_pictures_fit_are_prepared_in_advance() {
+fn only_pages_whose_pictures_fit_are_prepared_further_ahead() {
     let dir = TestDir::new("budget");
     let ctx = egui::Context::default();
     let app = app_with_enlarged_pages(&dir, &ctx);
     let page = visible_candidates(&app).remove(0);
-    let bytes = page.picture_bytes();
+    let bytes = picture_bytes(PAGE, 1, 2);
     assert_eq!(bytes, 82 * 122);
-    let kept = |visible: usize, budget: usize| {
+    let kept = |certain: usize, budget: usize| {
         let pages = |count: usize| vec![page.clone(); count];
-        pages_that_fit(pages(visible), pages(4), budget).len()
+        pages_that_fit(pages(certain), pages(4), budget, |_| bytes).len()
     };
     assert_eq!(kept(1, bytes * 3), 3);
     assert_eq!(kept(1, bytes * 3 - 1), 2);
-    assert_eq!(kept(2, 0), 2, "the pages on screen always count");
+    assert_eq!(kept(2, 0), 2, "these always count");
     assert_eq!(kept(MAX_PICTURES + 3, usize::MAX), MAX_PICTURES);
+}
+
+/// One large picture can be more than the whole budget. The reader still turns
+/// to a finished page.
+#[test]
+fn the_next_turn_keeps_its_picture_whatever_the_budget() {
+    let dir = TestDir::new("next-turn");
+    let ctx = egui::Context::default();
+    let mut app = app_with_enlarged_pages(&dir, &ctx);
+    app.settings.cache_memory_mode = crate::core::state::CacheMemoryMode::Saver;
+    let side = 8000;
+    assert!(side * side > app.tool_picture_budget());
+    let target = app.session.target_long_edge;
+    let key = |app: &SuiSuiViewApp, page| ToolPageKey::from(app.page_key_at(page, target).unwrap());
+    app.session.current_page = 1;
+    app.drive_external_tool(&ctx);
+    for page in [3, 2, 1, 0] {
+        let picture = ToolPicture::new(PAGE, 2, gray([side, side], 0));
+        let key = key(&app, page);
+        app.session.tool_pages.pictures.put(key, picture);
+    }
+    app.prune_tool_pictures();
+    let kept: Vec<_> = (0..4)
+        .filter(|page| app.session.tool_pages.pictures.contains(&key(&app, *page)))
+        .collect();
+    assert_eq!(kept, [1, 2]);
+
+    // A spread turns by two pages.
+    app.view_mode = ViewMode::DoubleLeftToRight;
+    app.drive_external_tool(&ctx);
+    assert_eq!(app.external_tool.certain, 4);
+}
+
+#[test]
+fn the_strip_prepares_the_page_that_is_scrolled_in_next() {
+    let dir = TestDir::new("strip");
+    let ctx = egui::Context::default();
+    let mut app = app_with_enlarged_pages(&dir, &ctx);
+    app.view_mode = ViewMode::VerticalStrip;
+    app.session.strip_visible_indices = vec![2, 3];
+    assert_eq!(app.next_turns_indices(2), [4, 5]);
+    app.strip_last_scroll_dir = NavigationDirection::Backward;
+    assert_eq!(app.next_turns_indices(5), [1, 0]);
+    app.settings.prefetch_enabled = false;
+    assert!(app.next_turns_indices(5).is_empty());
+}
+
+#[test]
+fn a_page_without_color_is_known_however_it_is_saved() {
+    let rgba = |last: [u8; 4]| {
+        let mut bytes = [9, 9, 9, 255].repeat(3000);
+        bytes.extend(last);
+        PagePixels::Rgba(Arc::new(bytes))
+    };
+    assert!(runner::is_gray(&gray([2, 2], 9).pixels));
+    assert!(runner::is_gray(&rgba([0, 0, 0, 255])));
+    assert!(!runner::is_gray(&rgba([9, 9, 10, 255])));
+    assert!(!runner::is_gray(&rgba([9, 9, 9, 254])));
+}
+
+/// The first of several pages is shown while the program works on the others.
+#[test]
+fn an_early_picture_is_shown_before_its_run_ends() {
+    let dir = TestDir::new("early-shown");
+    let ctx = egui::Context::default();
+    let mut app = app_with_enlarged_pages(&dir, &ctx);
+    app.drive_external_tool(&ctx);
+    let target = app.session.target_long_edge;
+    let [first, second] =
+        [0, 1].map(|page| ToolPageKey::from(app.page_key_at(page, target).unwrap()));
+    let arrive = |app: &mut SuiSuiViewApp, book: u64| {
+        let (sender, pictures) = crossbeam_channel::unbounded();
+        app.external_tool.early = Some(EarlyPictures {
+            tool: app.external_tool.tool.clone().unwrap(),
+            book,
+            pictures,
+        });
+        app.external_tool.running = vec![first, second];
+        let picture = ToolPicture::new(PAGE, 2, gray([80, 120], 200));
+        sender.send((first, picture)).unwrap();
+        app.collect_tool_run();
+    };
+    let book = app.gpu_paint_book_key();
+    arrive(&mut app, book ^ 1);
+    assert_eq!(painted(&mut app, &ctx).0, PAGE, "another book's picture");
+    arrive(&mut app, book);
+    assert_eq!(painted(&mut app, &ctx).0, [80, 120]);
+    assert_eq!(app.external_tool.running, [second]);
 }
 
 /// The same program with other arguments makes other pictures.
@@ -1054,6 +1206,7 @@ fn frames_alone_start_the_tool_and_show_its_picture_at_once() {
             tool,
             book,
             scale: 2,
+            single: false,
             pages: vec![(shown, PAGE), (other, PAGE)],
             result: Ok(vec![Ok(gray([80, 120], 200)), Ok(gray([80, 120], 200))]),
         };

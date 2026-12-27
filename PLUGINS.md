@@ -145,7 +145,10 @@ List only scales your tool really makes well. If it has one 2x model, write
    per side. A 700 x 1000 page at scale 4 is 2800 x 4000.
 5. A transparent page must come back with transparency. A grayscale page is shown
    in grayscale, also if your file is RGB.
-6. Exit when you are done. Results are read after the program has ended.
+6. Exit when you are done. A finished PNG is shown while the program still works
+   on the next page, so write each result as soon as you have it, the pages in
+   order, and do not change it afterwards. Other formats are read after the
+   program has ended.
 
 All pages in a run use the same scale. If one result is missing or wrong, only
 that page keeps its normal look.

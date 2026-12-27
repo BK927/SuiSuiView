@@ -5,8 +5,10 @@
 //! picture takes its place when it is ready, on the WGPU paint path only
 //! (`page_visual`). No built-in upscaler steps in while the tool is active; a
 //! chosen built-in upscaler takes over only if the tool pauses. The pages on
-//! screen go first. Starting a program costs more than a page, so the following
-//! ones are prepared several at a time, and only when few are left. A run starts
+//! screen go first, then those of the next turn, whatever the memory budget
+//! says: a turned page must not change its look a moment later. Starting a
+//! program costs more than a page, so the ones after them are prepared several
+//! at a time as the budget allows, and only when few are left. A run starts
 //! once the pages on screen have held still for a moment, and one that no
 //! longer helps is ended. The program ends with its run: nothing stays loaded.
 //! The plugin lists the scales its tool can make and every page asks for one of
@@ -26,7 +28,8 @@ use crate::core::plugin::page_tool::{PageTool, PageToolContribution, PageToolKin
 use crate::core::plugin::runtime::{self, PluginRuntime};
 use crate::core::source::PageId;
 use crate::core::state::{AppSettings, FitMode, RendererMode, WgpuUpscaleMethod};
-use crate::core::worker::{DecodeOptions, PagePixels, PreparedPage};
+use crate::core::worker::{DecodeOptions, NavigationDirection, PagePixels, PreparedPage};
+use crossbeam_channel::Receiver;
 use lru::LruCache;
 use runner::ToolRun;
 pub(in crate::app) use runner::{ToolError, ToolImage};
@@ -108,31 +111,30 @@ struct ToolPage {
     scale: u32,
 }
 
-impl ToolPage {
-    fn picture_bytes(&self) -> usize {
-        picture_bytes(&self.page, self.scale)
-    }
-}
-
 /// The most memory a page's picture can take.
-fn picture_bytes(page: &PreparedPage, scale: u32) -> usize {
-    page.image_size()
-        .map(|side| {
-            side.saturating_mul(scale as usize)
-                .saturating_add(runner::SIZE_SLACK)
-        })
-        .into_iter()
-        .fold(page.pixels.bytes_per_pixel(), usize::saturating_mul)
+fn picture_bytes(size: [usize; 2], bytes_per_pixel: usize, scale: u32) -> usize {
+    size.map(|side| {
+        side.saturating_mul(scale as usize)
+            .saturating_add(runner::SIZE_SLACK)
+    })
+    .into_iter()
+    .fold(bytes_per_pixel, usize::saturating_mul)
 }
 
-/// The pages on screen always count, the next ones only as far as their
-/// pictures fit beside them. More would push each other out of memory and be
-/// made again and again.
-fn pages_that_fit(visible: Vec<ToolPage>, upcoming: Vec<ToolPage>, budget: usize) -> Vec<ToolPage> {
-    let mut used: usize = visible.iter().map(ToolPage::picture_bytes).sum();
-    let mut wanted = visible;
-    wanted.extend(upcoming.into_iter().take_while(|page| {
-        used = used.saturating_add(page.picture_bytes());
+/// The pages on screen and those of the next turn are `certain`: without its
+/// picture a turned page changes its look a moment later. The ones after them
+/// count only as far as their pictures fit beside these. More would push each
+/// other out of memory and be made again and again.
+fn pages_that_fit(
+    certain: Vec<ToolPage>,
+    later: Vec<ToolPage>,
+    budget: usize,
+    mut bytes: impl FnMut(&ToolPage) -> usize,
+) -> Vec<ToolPage> {
+    let mut used: usize = certain.iter().map(&mut bytes).sum();
+    let mut wanted = certain;
+    wanted.extend(later.into_iter().take_while(|page| {
+        used = used.saturating_add(bytes(page));
         used <= budget
     }));
     wanted.truncate(MAX_PICTURES);
@@ -150,6 +152,9 @@ pub(in crate::app) struct ToolPages {
     /// Pages of a run that failed. One of them, or too many at once for this
     /// computer, may be the reason, so each gets a run of its own.
     alone: HashSet<ToolPageKey>,
+    /// Pages without color, whose pictures take a quarter of the memory. Many
+    /// black and white pages are saved in color.
+    gray: HashMap<ToolPageKey, bool>,
 }
 
 impl ToolPages {
@@ -166,6 +171,7 @@ impl Default for ToolPages {
             pictures: LruCache::new(NonZeroUsize::new(MAX_PICTURES).unwrap()),
             refused: HashMap::new(),
             alone: HashSet::new(),
+            gray: HashMap::new(),
         }
     }
 }
@@ -181,17 +187,30 @@ struct FinishedRun {
     tool: ToolChoice,
     book: u64,
     scale: u32,
+    /// The program was given one page only.
+    single: bool,
+    /// The pages whose pictures did not come early.
     pages: Vec<(ToolPageKey, [usize; 2])>,
     result: Result<Vec<Result<ToolImage, String>>, ToolError>,
+}
+
+/// Pictures that arrive while their run still works on other pages.
+struct EarlyPictures {
+    tool: ToolChoice,
+    book: u64,
+    pictures: Receiver<(ToolPageKey, ToolPicture)>,
 }
 
 #[derive(Default)]
 pub(in crate::app) struct ExternalTool {
     job: BackgroundJob<FinishedRun>,
-    /// Pages of the run in progress.
+    early: Option<EarlyPictures>,
+    /// Pages the run in progress still owes a picture.
     running: Vec<ToolPageKey>,
     /// Pages whose pictures are kept before all others, most important first.
     wanted: Vec<ToolPageKey>,
+    /// How many of them, from the first, are kept whatever the budget.
+    certain: usize,
     tool: Option<ToolChoice>,
     /// The pages on screen and since when they have been there.
     settled: Option<(Vec<usize>, Instant)>,
@@ -363,14 +382,29 @@ impl SuiSuiViewApp {
 
         let on_screen = self.visible_page_indices();
         let visible = self.tool_candidates(&tool.tool.tool, &on_screen);
-        let ahead = self.next_turns_indices(AHEAD_TURNS);
-        let upcoming = self.tool_candidates(&tool.tool.tool, &ahead);
         let visible_count = visible.len().min(MAX_PICTURES);
-        let wanted = pages_that_fit(visible, upcoming, self.tool_picture_budget());
+        let ahead = self.next_turns_indices(AHEAD_TURNS);
+        let (next, later) = ahead.split_at(self.next_turns_indices(1).len());
+        let mut certain = visible;
+        certain.extend(self.tool_candidates(&tool.tool.tool, next));
+        let later = self.tool_candidates(&tool.tool.tool, later);
+        let budget = self.tool_picture_budget();
+        let gray = &mut self.session.tool_pages.gray;
+        self.external_tool.certain = certain.len();
+        let wanted = pages_that_fit(certain, later, budget, |page| {
+            let pixels = &page.page.pixels;
+            let gray = *gray
+                .entry(page.key)
+                .or_insert_with(|| runner::is_gray(pixels));
+            let bytes_per_pixel = if gray { 1 } else { pixels.bytes_per_pixel() };
+            picture_bytes(page.page.image_size(), bytes_per_pixel, page.scale)
+        });
         self.external_tool.wanted = wanted.iter().map(|page| page.key).collect();
         if self.external_tool.job.pending() {
             let running = &self.external_tool.running;
-            let useful = wanted.iter().any(|page| running.contains(&page.key));
+            // With all its pictures here, the program is left to end by itself.
+            let useful =
+                running.is_empty() || wanted.iter().any(|page| running.contains(&page.key));
             if !useful {
                 self.external_tool.job.cancel();
                 self.external_tool.running.clear();
@@ -444,8 +478,12 @@ impl SuiSuiViewApp {
         })
     }
 
-    /// The pages of the next `turns` page turns, nearest first.
+    /// The pages of the next `turns` page turns, nearest first. In the vertical
+    /// strip a turn is the next page to be scrolled in.
     fn next_turns_indices(&self, turns: usize) -> Vec<usize> {
+        if self.view_mode == ViewMode::VerticalStrip {
+            return self.next_strip_indices(turns);
+        }
         let mut turn = self.upcoming_turn_indices();
         let mut indices = turn.clone();
         for _ in 1..turns {
@@ -463,6 +501,24 @@ impl SuiSuiViewApp {
             }
         }
         indices
+    }
+
+    fn next_strip_indices(&self, pages: usize) -> Vec<usize> {
+        let shown = &self.session.strip_visible_indices;
+        let (Some(source), Some(first), Some(last)) = (
+            self.session
+                .source
+                .as_ref()
+                .filter(|_| self.settings.prefetch_enabled),
+            shown.iter().min(),
+            shown.iter().max(),
+        ) else {
+            return Vec::new();
+        };
+        match self.strip_last_scroll_dir {
+            NavigationDirection::Forward => (last + 1..source.page_count()).take(pages).collect(),
+            NavigationDirection::Backward => (0..*first).rev().take(pages).collect(),
+        }
     }
 
     /// Pages among `indices` the tool can improve: decoded at their own size
@@ -491,7 +547,8 @@ impl SuiSuiViewApp {
                     let fits = |side: &usize| side.saturating_mul(scale as usize) <= max_side;
                     refused.is_none_or(|refused| scale < *refused)
                         && (max_side == 0 || size.iter().all(fits))
-                        && picture_bytes(page, scale) <= MAX_DECODED_IMAGE_BYTES
+                        && picture_bytes(size, page.pixels.bytes_per_pixel(), scale)
+                            <= MAX_DECODED_IMAGE_BYTES
                 })?;
                 Some(ToolPage {
                     key,
@@ -532,6 +589,13 @@ impl SuiSuiViewApp {
         };
         let book = self.gpu_paint_book_key();
         self.external_tool.running = pages.iter().map(|page| page.key).collect();
+        let (early, pictures) = crossbeam_channel::unbounded();
+        self.external_tool.early = Some(EarlyPictures {
+            tool: tool.clone(),
+            book,
+            pictures,
+        });
+        let repaint = ctx.clone();
         self.external_tool
             .job
             .request_cancellable(ctx, move |cancellation| {
@@ -542,6 +606,15 @@ impl SuiSuiViewApp {
                         size: page.page.image_size(),
                     })
                     .collect();
+                let mut came = vec![false; pages.len()];
+                let mut take = |index: usize, image| {
+                    let page = &pages[index];
+                    let picture = ToolPicture::new(page.page.image_size(), scale, image);
+                    came[index] = true;
+                    // Nobody listens any more once the book or the tool changed.
+                    let _ = early.send((page.key, picture));
+                    repaint.request_repaint();
+                };
                 let result = work_root().map_err(ToolError::Files).and_then(|root| {
                     ToolRun {
                         tool: &tool.tool.tool,
@@ -550,12 +623,19 @@ impl SuiSuiViewApp {
                         work_root: &root,
                         timeout: RUN_TIMEOUT,
                     }
-                    .run(&images, &|| cancellation.cancelled())
+                    .run(
+                        &images,
+                        &|| cancellation.cancelled(),
+                        Some(&mut take),
+                    )
                 });
                 FinishedRun {
+                    single: pages.len() == 1,
                     pages: pages
                         .iter()
-                        .map(|page| (page.key, page.page.image_size()))
+                        .zip(came)
+                        .filter(|(_, came)| !came)
+                        .map(|(page, _)| (page.key, page.page.image_size()))
                         .collect(),
                     tool,
                     book,
@@ -568,7 +648,10 @@ impl SuiSuiViewApp {
     /// Once per frame, before the viewer is painted: the frame a finished run
     /// asked for must already show its pictures, as no other may follow.
     pub(in crate::app) fn collect_tool_run(&mut self) {
-        let Some(finished) = self.external_tool.job.poll_detailed() else {
+        // The end is asked for first: all pictures sent before it are here then.
+        let finished = self.external_tool.job.poll_detailed();
+        self.collect_early_pictures();
+        let Some(finished) = finished else {
             return;
         };
         self.external_tool.running.clear();
@@ -590,7 +673,7 @@ impl SuiSuiViewApp {
         }
         self.promote_wanted_pictures();
         let pages = &mut self.session.tool_pages;
-        let single = run.pages.len() == 1;
+        let single = run.single;
         match run.result {
             Ok(images) => {
                 self.external_tool.failures = 0;
@@ -631,6 +714,29 @@ impl SuiSuiViewApp {
         }
     }
 
+    fn collect_early_pictures(&mut self) {
+        let Some(early) = &self.external_tool.early else {
+            return;
+        };
+        if self.external_tool.tool.as_ref() != Some(&early.tool)
+            || self.gpu_paint_book_key() != early.book
+        {
+            self.external_tool.early = None;
+            return;
+        }
+        let came: Vec<_> = early.pictures.try_iter().collect();
+        if came.is_empty() {
+            return;
+        }
+        self.external_tool.failures = 0;
+        self.promote_wanted_pictures();
+        for (key, picture) in came {
+            self.external_tool.running.retain(|page| *page != key);
+            self.session.tool_pages.pictures.put(key, picture);
+        }
+        self.prune_tool_pictures();
+    }
+
     fn rest_tool(&mut self, error: ToolError) {
         let i18n = self.i18n();
         let name = chosen_upscaler(&self.settings, &self.page_tools)
@@ -642,7 +748,8 @@ impl SuiSuiViewApp {
         self.external_tool.paused = Some(error);
     }
 
-    /// Pictures take at most half of the page cache's budget.
+    /// Pictures take at most half of the page cache's budget, apart from those
+    /// of the pages on screen and the next turn.
     fn tool_picture_budget(&self) -> usize {
         self.cpu_cache_budget_bytes() / 2
     }
@@ -654,12 +761,19 @@ impl SuiSuiViewApp {
         }
     }
 
-    /// Keeps the budget, but the pages on screen always keep theirs.
+    /// Keeps the budget, but the pages on screen and those of the next turn
+    /// always keep theirs.
     fn prune_tool_pictures(&mut self) {
         self.promote_wanted_pictures();
         let budget = self.tool_picture_budget();
-        let keep = self.visible_page_indices().len().max(1);
+        let on_screen = self.visible_page_indices().len();
         let pictures = &mut self.session.tool_pages.pictures;
+        let certain = self.external_tool.wanted.iter();
+        let certain = certain
+            .take(self.external_tool.certain)
+            .filter(|key| pictures.contains(key))
+            .count();
+        let keep = certain.max(on_screen).max(1);
         let mut bytes: usize = pictures
             .iter()
             .map(|(_, picture)| picture.image.pixels.byte_len())
@@ -760,7 +874,7 @@ pub(in crate::app) fn test_tool(
                 work_root: &root,
                 timeout: RUN_TIMEOUT,
             }
-            .run(std::slice::from_ref(&page), cancelled)
+            .run(std::slice::from_ref(&page), cancelled, None)
         });
         let result = match result.map(|mut pages| pages.pop()) {
             Ok(Some(Ok(_))) => Ok(started.elapsed().as_millis() as u64),

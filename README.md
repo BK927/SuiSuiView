@@ -469,7 +469,8 @@ no more than a `plugin.json` if a command-line tool already does the work:
 ### Upscalers
 
 - The page appears at once, and the tool's picture takes its place when it is
-  ready. The following pages are prepared in advance, a few at a time.
+  ready. The pages of the next turn are always prepared in advance, and as many
+  after them as the memory setting allows.
 - The plugin lists the scales its tool can make, and SuiSuiView asks for the
   smallest one that is large enough for the page. The tool's picture is only
   resized to the window after that; no other upscaler is applied to it.
