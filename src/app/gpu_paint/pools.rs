@@ -9,7 +9,6 @@ use super::{
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use crate::core::perf_trace::{self, PerfField};
 use crate::core::worker::PagePixels;
-use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -127,14 +126,11 @@ impl GpuPaintResources {
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         let upload_started = Instant::now();
         let [width, height] = image_size;
+        // VRAM is always RGBA.
         let byte_size = width.saturating_mul(height).saturating_mul(4);
-        // VRAM is always RGBA. Borrow canonical RGBA pixels; only luma pages
-        // need a temporary expansion, and only after a source-cache miss.
-        let rgba = source_upload_bytes(pixels, image_size);
-        if rgba.len() != byte_size {
+        if pixels.byte_len() / pixels.bytes_per_pixel() * 4 != byte_size {
             return false;
         }
-        let rgba = rgba.as_ref();
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("suisuiview-gpu-effect-source"),
             size: wgpu::Extent3d {
@@ -151,25 +147,32 @@ impl GpuPaintResources {
         });
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         let write_started = Instant::now();
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some((width * 4) as u32),
-                rows_per_image: Some(height as u32),
-            },
-            wgpu::Extent3d {
-                width: width as u32,
-                height: height as u32,
-                depth_or_array_layers: 1,
-            },
-        );
+        for_each_upload_band(pixels, width, |first_row, rgba| {
+            let rows = (rgba.len() / (width * 4)) as u32;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: first_row as u32,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some((width * 4) as u32),
+                    rows_per_image: Some(rows),
+                },
+                wgpu::Extent3d {
+                    width: width as u32,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+            );
+        });
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_gpu_texture_upload_stage("gpu_texture_write", write_started, width, height);
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -597,10 +600,31 @@ impl GpuPaintResources {
     }
 }
 
-pub(super) fn source_upload_bytes(pixels: &PagePixels, size: [usize; 2]) -> Cow<'_, [u8]> {
+/// Rows of a gray page that are widened to RGBA at a time.
+pub(super) const GRAY_UPLOAD_ROWS: usize = 256;
+
+/// Hands a page over as RGBA in bands of whole rows, each with the number of its
+/// first row. Canonical pixels are borrowed in one band. A gray page goes
+/// through one small buffer: a widened copy of a large page took several times
+/// as long as its upload, and the UI thread waits for both.
+pub(super) fn for_each_upload_band(
+    pixels: &PagePixels,
+    width: usize,
+    mut upload: impl FnMut(usize, &[u8]),
+) {
     match pixels {
-        PagePixels::Rgba(bytes) => Cow::Borrowed(bytes.as_slice()),
-        PagePixels::Luma(_) => Cow::Owned(pixels.to_rgba_vec(size[0], size[1])),
+        PagePixels::Rgba(bytes) => upload(0, bytes),
+        PagePixels::Luma(bytes) => {
+            let band = (width * GRAY_UPLOAD_ROWS).max(1);
+            let mut rgba = vec![255; band.min(bytes.len()) * 4];
+            for (index, gray) in bytes.chunks(band).enumerate() {
+                let rgba = &mut rgba[..gray.len() * 4];
+                for (pixel, gray) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(gray) {
+                    *pixel = [*gray, *gray, *gray, 255];
+                }
+                upload(index * GRAY_UPLOAD_ROWS, rgba);
+            }
+        }
     }
 }
 

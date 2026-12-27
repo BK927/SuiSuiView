@@ -1,27 +1,51 @@
 use super::*;
 use crate::core::source::PageId;
 use crate::core::worker::DecodeOptions;
-use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
 #[test]
 fn rgba_upload_borrows_canonical_pixels() {
     let pixels = PagePixels::Rgba(vec![17, 29, 53, 127, 255, 0, 91, 0].into());
-    let upload = pools::source_upload_bytes(&pixels, [2, 1]);
-    assert!(matches!(upload, Cow::Borrowed(_)));
-    assert_eq!(upload.as_ptr(), pixels.as_slice().as_ptr());
-    assert_eq!(upload.as_ref(), pixels.as_slice());
+    let mut bands = 0;
+    pools::for_each_upload_band(&pixels, 2, |first_row, upload| {
+        assert_eq!(first_row, 0);
+        assert_eq!(upload.as_ptr(), pixels.as_slice().as_ptr());
+        assert_eq!(upload, pixels.as_slice());
+        bands += 1;
+    });
+    assert_eq!(bands, 1);
 }
 
 #[test]
 fn luma_upload_expands_without_retaining_rgba() {
     let pixels = PagePixels::Luma(vec![0, 127, 255].into());
-    let upload = pools::source_upload_bytes(&pixels, [3, 1]);
-    assert_eq!(
-        upload.as_ref(),
-        &[0, 0, 0, 255, 127, 127, 127, 255, 255, 255, 255, 255]
-    );
+    pools::for_each_upload_band(&pixels, 3, |first_row, upload| {
+        assert_eq!(first_row, 0);
+        assert_eq!(
+            upload,
+            &[0, 0, 0, 255, 127, 127, 127, 255, 255, 255, 255, 255]
+        );
+    });
     assert_eq!(pixels.byte_len(), 3);
+}
+
+#[test]
+fn the_bands_of_a_tall_gray_page_make_the_whole_page() {
+    let (width, height) = (3, pools::GRAY_UPLOAD_ROWS * 2 + 7);
+    let gray: Vec<u8> = (0..width * height)
+        .map(|pixel| (pixel % 251) as u8)
+        .collect();
+    let pixels = PagePixels::Luma(gray.into());
+    let mut page = Vec::new();
+    let mut starts = Vec::new();
+    pools::for_each_upload_band(&pixels, width, |first_row, upload| {
+        assert_eq!(page.len(), first_row * width * 4);
+        starts.push(first_row);
+        page.extend_from_slice(upload);
+    });
+    let band = pools::GRAY_UPLOAD_ROWS;
+    assert_eq!(starts, [0, band, band * 2]);
+    assert_eq!(page, pixels.to_rgba_vec(width, height));
 }
 
 #[test]
@@ -41,9 +65,10 @@ fn rgba_upload_preparation_probe() {
             assert_eq!(copy.len(), pixels.byte_len());
             drop(copy);
             let start = Instant::now();
-            let upload = black_box(pools::source_upload_bytes(black_box(&pixels), size));
+            pools::for_each_upload_band(black_box(&pixels), size[0], |_, upload| {
+                black_box(upload);
+            });
             let borrowed_in = start.elapsed().as_nanos();
-            assert!(matches!(upload, Cow::Borrowed(_)));
             if iteration > 0 {
                 copy_ns.push(copied_in);
                 borrow_ns.push(borrowed_in);
