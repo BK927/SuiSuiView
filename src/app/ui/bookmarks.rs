@@ -1058,7 +1058,43 @@ fn empty_bookmark_message(ui: &mut egui::Ui, text: &str, max_height: f32) {
 #[cfg(test)]
 mod tests {
     use super::{empty_list_key, BookmarkFilter};
+    use crate::app::test_app::{strip_test_app, temp_test_dir};
     use crate::app::test_screen::Screen;
+    use crate::app::ui;
+    use std::fs;
+
+    /// The panel used to grow past its frame, which moved the close button off
+    /// the right edge.
+    #[test]
+    fn the_bookmark_panel_keeps_its_width_in_both_languages() {
+        let dir = temp_test_dir("bookmark-panel-width");
+        let (mut app, ctx, _) = strip_test_app(&dir, "panel-book", 3, false);
+        ui::theme::apply_app_theme(&ctx);
+        for language in [
+            crate::core::state::Language::KoKr,
+            crate::core::state::Language::EnUs,
+        ] {
+            app.settings.language = language;
+            app.bookmark_popover_open = true;
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 700.0),
+                    )),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| app.show_bookmark_popover(ctx));
+            }
+            let width = ctx
+                .memory(|memory| memory.area_rect(egui::Id::new("bookmark_popover")))
+                .expect("panel shown")
+                .width();
+            assert!((429.0..432.0).contains(&width), "{language:?}: {width}");
+        }
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_popover_opens_in_a_window_smaller_than_itself() {

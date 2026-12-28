@@ -2,15 +2,15 @@ use super::{
     align_to, read_texture_bytes, ByteStats, CunnyStageSample, GpuUpscaleOutput, FINAL_OUTPUT_SLOT,
     TEXTURE_FORMAT,
 };
-use crate::cunny_passes::{
-    CunnyPassSpec, CunnyVariantSource, CUNNY_INPUT_SLOTS, CUNNY_OUTPUT_SLOTS, CUNNY_VARIANTS,
-    DUMMY_OUT0, DUMMY_READ,
-};
-use crate::gpu_effect::color_image_to_rgba;
 use egui::ColorImage;
 use std::borrow::Cow;
 use std::sync::mpsc;
 use std::time::Instant;
+use suisuiview_render::cunny_passes::{
+    CunnyPassSpec, CunnyVariantSource, CUNNY_INPUT_SLOTS, CUNNY_OUTPUT_SLOTS, CUNNY_VARIANTS,
+    DUMMY_OUT0, DUMMY_READ,
+};
+use suisuiview_render::gpu_effect::color_image_to_rgba;
 use suisuiview_state::state::WgpuUpscaleMethod;
 use wgpu::util::DeviceExt;
 

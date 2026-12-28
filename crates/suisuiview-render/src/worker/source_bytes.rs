@@ -1,9 +1,9 @@
 use super::read_ahead::{consume_matching, ReadAhead};
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::{Duration, Instant};
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use suisuiview_foundation::{perf_trace, perf_trace::PerfField};
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use suisuiview_source::source::PageReadHint;
 use suisuiview_source::source::{PageId, SharedSource};
 
@@ -25,12 +25,12 @@ pub(super) fn read_source_bytes(
 ) -> Result<SourcePageBytes, String> {
     consume_matching(read_ahead, book_id, book_epoch, page_id)
         .unwrap_or_else(|| {
-            #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+            #[cfg(feature = "perf-diagnostics")]
             let read_hint = source.page_read_hint(index);
-            #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+            #[cfg(feature = "perf-diagnostics")]
             let read_started = Instant::now();
             let read_result = source.read_page(index).map_err(|error| error.to_string());
-            #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+            #[cfg(feature = "perf-diagnostics")]
             record_direct_page_read(
                 index,
                 book_epoch,
@@ -43,7 +43,7 @@ pub(super) fn read_source_bytes(
         .map(SourcePageBytes)
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 fn record_direct_page_read(
     index: usize,
     book_epoch: usize,
@@ -75,7 +75,7 @@ fn record_direct_page_read(
     );
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 fn size_hint_to_usize(size: Option<u64>) -> usize {
     size.and_then(|size| usize::try_from(size).ok())
         .unwrap_or_default()

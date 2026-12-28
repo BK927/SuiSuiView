@@ -602,7 +602,14 @@ mod tests {
         ViewTargetSignature, VIEW_TARGET_SETTLE_DELAY,
     };
     use super::{FitMode, ViewMode, WheelMode};
+    use crate::app::commands::AppCommand;
+    use crate::app::test_app::{
+        click_viewer, maximizes, strip_test_app, temp_test_dir, viewer_pass, NEXT_ARROW, VIEWER,
+    };
+    use crate::app::{PageMetrics, SuiSuiViewApp};
+    use crate::core::source::PageId;
     use egui::Vec2;
+    use std::fs;
     use std::time::Instant;
 
     #[test]
@@ -850,6 +857,146 @@ mod tests {
         );
         assert_eq!(base.mode, resized.mode);
         assert_ne!(base.viewport, resized.viewport);
+    }
+
+    #[test]
+    fn page_arrows_ignore_clicks_while_delete_is_in_progress() {
+        let dir = temp_test_dir("delete-guards-page-arrows");
+        let (mut app, ctx, book_path) = strip_test_app(&dir, "arrow-guard", 5, false);
+        app.view_mode = ViewMode::Single;
+        app.settings.show_page_arrows = true;
+        app.session.current_page = 1;
+        app.set_pending_delete_job_for_test(book_path);
+
+        // Click the right page arrow while the delete is running.
+        click_viewer(&mut app, &ctx, NEXT_ARROW, 0.0, false);
+
+        assert_eq!(app.session.current_page, 1);
+        assert!(app.session.pending_page_turn.is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn page_arrow_clicks_only_turn_pages() {
+        let dir = temp_test_dir("page-arrow-clicks");
+        let (mut app, ctx, _) = strip_test_app(&dir, "arrow-book", 9, false);
+        app.view_mode = ViewMode::Single;
+
+        // Two quick clicks are two turns, not the double-click command.
+        let mut commands = click_viewer(&mut app, &ctx, NEXT_ARROW, 1.0, false);
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(1));
+        commands.extend(click_viewer(&mut app, &ctx, NEXT_ARROW, 1.15, false));
+        assert_eq!(app.session.queued_page_turns.map(|q| q.remaining), Some(1));
+        assert!(!maximizes(&commands), "{commands:?}");
+
+        // Beside the arrow the double click still runs its command.
+        app.clear_pending_page_turns();
+        let middle = VIEWER.center();
+        let mut commands = click_viewer(&mut app, &ctx, middle, 5.0, false);
+        commands.extend(click_viewer(&mut app, &ctx, middle, 5.15, false));
+        assert!(maximizes(&commands), "{commands:?}");
+        assert!(app.session.pending_page_turn.is_none());
+
+        // A dialog above the arrow takes the click.
+        for time in [9.0, 10.0] {
+            click_viewer(&mut app, &ctx, NEXT_ARROW, time, true);
+        }
+        assert!(app.session.pending_page_turn.is_none());
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Between the turn and the next settled paint the page has no place yet.
+    #[test]
+    fn a_wheel_still_running_after_a_turn_does_not_turn_the_next_page() {
+        let dir = temp_test_dir("wheel-after-turn");
+        let (mut app, ctx, _) = strip_test_app(&dir, "wheel-book", 5, false);
+        app.view_mode = ViewMode::Single;
+        app.fit_mode = FitMode::Manual;
+        app.session.manual_zoom = 3.0;
+        app.settings.wheel_mode = crate::core::state::WheelMode::ScrollWhenZoomed;
+        let over_page = egui::Event::PointerMoved(VIEWER.center());
+        viewer_pass(&mut app, &ctx, vec![over_page], 1.0, false);
+        assert!(app.session.spread_overflows_height);
+        // What a page turn leaves behind.
+        app.session.painted_spread = None;
+        let notch = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -1.0),
+            modifiers: egui::Modifiers::NONE,
+        };
+        viewer_pass(&mut app, &ctx, vec![notch], 1.1, false);
+        assert!(app.session.pending_page_turn.is_none());
+        assert_eq!(app.session.current_page, 0);
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rotated_page_is_laid_out_and_decoded_as_it_lies() {
+        let dir = temp_test_dir("rotated-layout");
+        let (mut app, ctx, _) = strip_test_app(&dir, "rotated-book", 1, false);
+        let source = app.session.source.clone().unwrap();
+        let size = |width, height| PageMetrics { width, height };
+        app.session
+            .page_metrics
+            .insert(PageId(0), size(1000.0, 1500.0));
+        app.note_strip_dims_changed();
+        let height =
+            |app: &SuiSuiViewApp| app.strip_fallback_height(source.as_ref(), 1, 1000.0, 800.0);
+        assert!((height(&app) - 1500.0).abs() < 0.1);
+        app.apply_command(&ctx, AppCommand::RotateClockwise);
+        assert!((height(&app) - 666.7).abs() < 0.1);
+        app.apply_command(&ctx, AppCommand::RotateClockwise);
+        assert!((height(&app) - 1500.0).abs() < 0.1);
+
+        // In fit width it is the file's height that spans the window.
+        app.session
+            .page_metrics
+            .insert(PageId(0), size(6000.0, 4000.0));
+        app.note_strip_dims_changed();
+        app.session.strip_visible_indices = vec![0];
+        let window = egui::vec2(2560.0, 1440.0);
+        for mode in [ViewMode::Single, ViewMode::VerticalStrip] {
+            app.view_mode = mode;
+            assert_eq!(app.target_long_edge_for(window, 1.0), 2560, "{mode:?}");
+            app.apply_command(&ctx, AppCommand::RotateClockwise);
+            assert_eq!(app.target_long_edge_for(window, 1.0), 3840, "{mode:?}");
+            app.apply_command(&ctx, AppCommand::RotateCounterClockwise);
+        }
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_decode_size_follows_the_shifted_smart_pairs() {
+        let dir = temp_test_dir("smart-decode-size");
+        // With a lone cover the pairs are 1-2, 3-4 and so on. The size of a
+        // page is known up to `known`.
+        for (page_count, known, current, expected) in [
+            // The partner's size is still missing: count on a pair.
+            (10, 4, 3, 2),
+            // The last page of the last pair, as End leaves it.
+            (5, 5, 4, 2),
+            (10, 1, 0, 1),
+        ] {
+            let book = format!("shifted-{page_count}-{current}");
+            let (mut app, _ctx, _) = strip_test_app(&dir, &book, page_count, false);
+            app.view_mode = ViewMode::SmartDoubleLeftToRight;
+            app.session.smart_spread_phase = 1;
+            app.session.current_page = current;
+            for index in 0..known {
+                app.session.page_metrics.insert(
+                    PageId(index),
+                    PageMetrics {
+                        width: 700.0,
+                        height: 1000.0,
+                    },
+                );
+            }
+            assert_eq!(app.page_viewport_count_for_target(), expected, "{book}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn page_size(width: f32, height: f32) -> OriginalPageSize {

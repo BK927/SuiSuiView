@@ -7,9 +7,9 @@
 
 use super::storage::records;
 use super::{BookRecord, StateStore};
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::Instant;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use suisuiview_foundation::perf_trace::{self, PerfField};
 
 impl StateStore {
@@ -77,10 +77,10 @@ impl StateStore {
             suisuiview_foundation::stall_trace::Stage::ScanBookRecords,
         );
         if !self.books.borrow().all_loaded {
-            #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+            #[cfg(feature = "perf-diagnostics")]
             let started = Instant::now();
             let all = self.db.read(|tx| Ok(records::read_all_records(tx)?))?;
-            #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+            #[cfg(feature = "perf-diagnostics")]
             let scanned = all.len();
             let mut books = self.books.borrow_mut();
             books.records = all
@@ -90,7 +90,7 @@ impl StateStore {
             books.all_loaded = true;
             // Once per run, but it is the whole library and it blocks
             // whichever frame first asks a question about every book.
-            #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+            #[cfg(feature = "perf-diagnostics")]
             perf_trace::record_duration(
                 "book_records_scan",
                 started.elapsed(),

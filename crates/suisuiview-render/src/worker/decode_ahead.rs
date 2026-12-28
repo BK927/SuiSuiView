@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use suisuiview_foundation::{perf_trace, perf_trace::PerfField};
 use suisuiview_source::source::{PageId, SharedSource};
 
@@ -362,7 +362,7 @@ fn discard_finished_decode(pending: &mut Option<DecodeAhead>, reason: &'static s
     let _ = decode_ahead.finish(reason);
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 fn record_decode_join_wait(
     index: usize,
     book_epoch: usize,
@@ -383,7 +383,7 @@ fn record_decode_join_wait(
     );
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 fn record_decode_detach(index: usize, book_epoch: usize, reason: &'static str) {
     perf_trace::record_duration(
         "page_decode_ahead_detach",
@@ -396,10 +396,10 @@ fn record_decode_detach(index: usize, book_epoch: usize, reason: &'static str) {
     );
 }
 
-#[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+#[cfg(not(feature = "perf-diagnostics"))]
 fn record_decode_detach(_index: usize, _book_epoch: usize, _reason: &'static str) {}
 
-#[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+#[cfg(not(feature = "perf-diagnostics"))]
 fn record_decode_join_wait(
     _index: usize,
     _book_epoch: usize,

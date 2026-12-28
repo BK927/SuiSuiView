@@ -24,7 +24,6 @@ format-rar = []
 # PDF books open through app-local PDFium (suisuiview-source); the one
 # process-wide binding lives here, shared with `native-ai`.
 format-pdf = ["dep:pdfium-render"]
-perf-dev = []
 perf-diagnostics = []
 stall-diagnostics = []
 

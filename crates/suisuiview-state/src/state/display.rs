@@ -1,14 +1,6 @@
 use serde::{Deserialize, Serialize};
 use suisuiview_foundation::i18n::I18n;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum GpuEffectMode {
-    #[default]
-    Auto,
-    CpuOnly,
-    Wgsl,
-}
-
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WgpuUpscaleMethod {
     /// Whatever [`WgpuUpscaleMethod::RECOMMENDED`] names. Saved as "Auto", its
@@ -610,10 +602,6 @@ impl WgpuUpscaleMethod {
             Self::Cunny4x32Nvl => "cunny_4x32_nvl",
             Self::Cunny8x32Nvl => "cunny_8x32_nvl",
         }
-    }
-
-    pub fn is_benchmark_only(self) -> bool {
-        matches!(self, Self::NvidiaNis) || self.is_artcnn()
     }
 
     pub fn is_artcnn(self) -> bool {

@@ -147,7 +147,7 @@ impl SuiSuiViewApp {
         // Their results would be stale now; drop what they hold at once.
         self.retry_loader.cancel();
         self.seeded_loader.cancel();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         {
             self.open_to_first_visible_trace =
                 Some(perf::OpenToFirstVisibleTrace::new("async_open"));
@@ -305,7 +305,7 @@ impl SuiSuiViewApp {
                 self.loader_pending = false;
                 self.pending_bookmark_jump = None;
                 self.sibling_book_visual_pending = false;
-                #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+                #[cfg(feature = "perf-diagnostics")]
                 {
                     self.open_to_first_visible_trace = None;
                 }

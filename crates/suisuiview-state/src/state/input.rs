@@ -134,73 +134,6 @@ impl CommandId {
         Self::ToggleBookmarkPopover,
     ];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::OpenFile => "파일 열기",
-            Self::OpenFolder => "폴더 열기",
-            Self::CloseBook => "현재 책 닫기",
-            Self::Quit => "프로그램 종료",
-            Self::QuitFromEsc => "ESC로 종료",
-            Self::ToggleFullscreen => "전체화면 전환",
-            Self::ToggleMaximized => "최대화/복원",
-            Self::Minimize => "최소화",
-            Self::OpenSettings => "설정",
-            Self::OpenAbout => "정보",
-            Self::ToggleAlwaysOnTop => "항상 위 전환",
-            Self::NextPage => "다음 페이지",
-            Self::PreviousPage => "이전 페이지",
-            Self::MoveForward10 => "10페이지 앞으로",
-            Self::MoveBackward10 => "10페이지 뒤로",
-            Self::MoveForward100 => "100페이지 앞으로",
-            Self::MoveBackward100 => "100페이지 뒤로",
-            Self::ForceNextPage => "다음 페이지 강제 이동",
-            Self::ForcePreviousPage => "이전 페이지 강제 이동",
-            Self::Home => "첫 페이지",
-            Self::End => "마지막 페이지",
-            Self::RandomForward => "임의 페이지 앞으로",
-            Self::RandomBackward => "임의 페이지 뒤로",
-            Self::NextBook => "다음 책",
-            Self::PreviousBook => "이전 책",
-            Self::ToggleSlideshow => "슬라이드쇼 시작/중지",
-            Self::FitOriginal => "원본 크기",
-            Self::FitPage => "화면 맞춤",
-            Self::FitWidth => "너비 맞춤",
-            Self::FitHeight => "높이 맞춤",
-            Self::SetDoubleLeftToRight => "2장 보기 L -> R",
-            Self::SetDoubleRightToLeft => "2장 보기 R -> L",
-            Self::ToggleDouble => "1장/2장 전환",
-            Self::ToggleVerticalStrip => "세로 스크롤 전환",
-            Self::ToggleOverview => "썸네일 보기",
-            Self::ZoomIn => "확대",
-            Self::ZoomOut => "축소",
-            Self::ZoomFineIn => "미세 확대",
-            Self::ZoomFineOut => "미세 축소",
-            Self::RotateClockwise => "오른쪽 회전",
-            Self::RotateCounterClockwise => "왼쪽 회전",
-            Self::Rotate0 => "회전 0도",
-            Self::Rotate90 => "회전 90도",
-            Self::Rotate180 => "회전 180도",
-            Self::Rotate270 => "회전 270도",
-            Self::FlipHorizontal => "좌우 반전",
-            Self::FlipVertical => "상하 반전",
-            Self::ToggleInvert => "색 반전",
-            Self::FilterNone => "필터 없음",
-            Self::FilterSmooth => "부드럽게",
-            Self::FilterSmoothSharpen => "부드럽게+선명하게",
-            Self::ToggleGamma => "감마 보정",
-            Self::DeleteRecycle => "휴지통으로 삭제",
-            Self::DeletePermanent => "완전 삭제",
-            Self::OpenExplorer => "탐색기에서 보기",
-            Self::OpenInExternalEditor => "외부 편집기로 열기",
-            Self::Print => "인쇄",
-            Self::CopyPageImage => "현재 페이지 복사",
-            Self::CopyDisplayImage => "현재 표시 복사",
-            Self::CopyPath => "현재 경로 복사",
-            Self::ToggleCurrentPageBookmark => "현재 페이지 책갈피",
-            Self::ToggleBookmarkPopover => "책갈피 열기",
-        }
-    }
-
     pub fn label_i18n(self, i18n: I18n) -> String {
         i18n.text(self.label_key())
     }
@@ -691,18 +624,6 @@ impl MouseGesture {
         Self::CtrlWheelUp,
         Self::CtrlWheelDown,
     ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::DoubleClick => "더블클릭",
-            Self::MiddleClick => "가운데 버튼",
-            Self::CtrlMiddleClick => "Ctrl+가운데 버튼",
-            Self::WheelUp => "휠 위",
-            Self::WheelDown => "휠 아래",
-            Self::CtrlWheelUp => "Ctrl+휠 위",
-            Self::CtrlWheelDown => "Ctrl+휠 아래",
-        }
-    }
 
     pub fn label_i18n(self, i18n: I18n) -> String {
         let key = match self {

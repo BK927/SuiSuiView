@@ -6,3 +6,5 @@ pub mod cunny_stage_stats;
 pub mod effect_bench;
 pub mod perf;
 pub mod quality;
+pub mod upscale_bench;
+pub mod upscale_quality;

@@ -729,11 +729,15 @@ mod tests {
         can_begin_delete, current_index, delete_after_plan_for, delete_target_for, run_delete,
         same_delete_subject, should_confirm_delete, DeleteOpenPlan, DeleteOutcome, DeleteSuccessor,
     };
-    use crate::app::{commands::DeleteMode, OpenOrigin};
+    use crate::app::runtime::{AppRuntime, StartupReveal};
+    use crate::app::test_app::strip_test_app;
+    use crate::app::{commands::DeleteMode, ui, OpenOrigin, SuiSuiViewApp};
     use crate::core::source::{BookSource, SourceError};
+    use crate::core::state::StateStore;
     use crate::core::worker::NavigationDirection;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
     #[test]
     fn adjacent_entry_after_delete_picks_next_without_wrap() {
@@ -1153,6 +1157,324 @@ mod tests {
             repaints.load(Ordering::Relaxed) >= 1,
             "panicking delete thread must still request a UI repaint"
         );
+    }
+
+    fn write_synthetic_cbz(path: &Path, page_names: &[&str]) {
+        use image::{codecs::png::PngEncoder, ColorType, ImageEncoder};
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let file = fs::File::create(path).expect("create synthetic cbz");
+        let mut zip = zip::ZipWriter::new(file);
+        let options = SimpleFileOptions::default();
+        for (index, name) in page_names.iter().enumerate() {
+            let width = 16 + index as u32 * 4;
+            let pixels = vec![120u8; width as usize * 16 * 3];
+            let mut bytes = Vec::new();
+            PngEncoder::new(&mut bytes)
+                .write_image(&pixels, width, 16, ColorType::Rgb8.into())
+                .expect("encode synthetic png");
+            zip.start_file(*name, options).expect("zip start_file");
+            zip.write_all(&bytes).expect("zip write");
+        }
+        zip.finish().expect("zip finish");
+    }
+
+    #[test]
+    fn delete_archive_releases_open_handles_without_leaving_ghost_entry() {
+        let dir = temp_test_dir("delete-archive-handles");
+        let books_dir = dir.join("books");
+        fs::create_dir_all(&books_dir).expect("create books_dir");
+        let book1 = books_dir.join("book-1.cbz");
+        let book2 = books_dir.join("book-2.cbz");
+        write_synthetic_cbz(&book1, &["001.png"]);
+        write_synthetic_cbz(&book2, &["001.png"]);
+
+        let ctx = egui::Context::default();
+        let store = StateStore::open_in(&dir);
+        let mut app = SuiSuiViewApp::new(
+            AppRuntime::new(ctx.clone(), StartupReveal::HostManaged),
+            store,
+            None,
+            None,
+            None,
+        );
+        let source: crate::core::source::SharedSource =
+            Arc::new(crate::core::source::ZipCbzSource::open(&book1).expect("open book1"));
+        let source_weak = Arc::downgrade(&source);
+        let book_id = source.book_id().to_owned();
+        app.session.book_id = Some(book_id.clone());
+        app.session.open_origin = Some(OpenOrigin::ZipCbz);
+        app.session.opened_path = Some(book1.clone());
+        app.session.source = Some(source);
+
+        // Cache book1's archive handle in the bookmark thumbnail worker too.
+        let mut thumbs = ui::BookmarkThumbnails::new(ctx.clone());
+        let book1_str = book1.to_string_lossy().to_string();
+        let _ = thumbs.thumbnail(
+            None,
+            &book_id,
+            Some(&book1_str),
+            0,
+            Some("001.png"),
+            crate::core::worker::DecodeOptions::default(),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut thumb_ready = false;
+        while std::time::Instant::now() < deadline {
+            thumbs.drain(&ctx);
+            if matches!(
+                thumbs.thumbnail(
+                    None,
+                    &book_id,
+                    Some(&book1_str),
+                    0,
+                    Some("001.png"),
+                    crate::core::worker::DecodeOptions::default(),
+                ),
+                ui::BookmarkThumbnailState::Ready { .. }
+            ) {
+                thumb_ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            thumb_ready,
+            "bookmark thumbnail should load and cache source"
+        );
+        app.bookmark_thumbnails = Some(thumbs);
+
+        // On Windows, verify open OS handles currently block exclusive access
+        // (the same lock that breaks Recycle Bin moves and folder cleanup).
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let exclusive_before = fs::OpenOptions::new().read(true).share_mode(0).open(&book1);
+            assert!(
+                exclusive_before.is_err(),
+                "book1 should have open archive handles before delete"
+            );
+        }
+
+        // Releasing handles before delete must immediately drop both session
+        // and bookmark-thumbnail handles so exclusive OS access succeeds.
+        app.release_handles_for_delete(&book1, OpenOrigin::ZipCbz);
+        assert!(
+            source_weak.upgrade().is_none(),
+            "open archive SharedSource handle must be dropped before delete runs"
+        );
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let exclusive_after = fs::OpenOptions::new().read(true).share_mode(0).open(&book1);
+            assert!(
+                exclusive_after.is_ok(),
+                "after releasing handles, exclusive access to book1 must succeed: {exclusive_after:?}"
+            );
+        }
+
+        // Reinstall book1 and run the full end-to-end delete path as well.
+        let source2: crate::core::source::SharedSource =
+            Arc::new(crate::core::source::ZipCbzSource::open(&book1).expect("reopen book1"));
+        let source2_weak = Arc::downgrade(&source2);
+        app.session.source = Some(source2);
+        app.settings.confirm_delete = false;
+        let plan = app
+            .current_delete_after_plan()
+            .expect("delete plan for open cbz");
+        app.execute_delete_plan(DeleteMode::Permanent, plan);
+        let delete_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while app.delete_in_progress() && std::time::Instant::now() < delete_deadline {
+            app.poll_delete_job();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!app.delete_in_progress(), "delete job should finish");
+        assert!(
+            source2_weak.upgrade().is_none(),
+            "execute_delete_plan must drop open archive SharedSource handle"
+        );
+        assert!(!book1.exists(), "deleted archive must be gone");
+
+        // Removing book2 and the parent directory must succeed immediately.
+        fs::remove_file(&book2).expect("remove book2");
+        let remove_dir_res = fs::remove_dir(&books_dir);
+        assert!(
+            remove_dir_res.is_ok(),
+            "parent directory removal must succeed immediately once archive handles are released: {remove_dir_res:?}"
+        );
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A folder book of synthetic pages whose reads wait until `open` is set
+    /// (up to a few seconds), so a test can hold background workers busy.
+    /// Prefix reads return a tiny PNG; whole-page reads fail, so a thumbnail
+    /// worker never writes to the shared disk cache.
+    struct GatedFolderBook {
+        dir: PathBuf,
+        names: Vec<String>,
+        open: Arc<std::sync::atomic::AtomicBool>,
+        reads: Arc<std::sync::atomic::AtomicUsize>,
+        prefix_reads: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl GatedFolderBook {
+        fn new(dir: &Path, pages: usize, open: bool) -> Arc<Self> {
+            Arc::new(Self {
+                dir: dir.to_path_buf(),
+                names: (0..pages).map(|page| format!("{page:03}.png")).collect(),
+                open: Arc::new(std::sync::atomic::AtomicBool::new(open)),
+                reads: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                prefix_reads: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            })
+        }
+
+        fn wait_open(&self) {
+            use std::sync::atomic::Ordering;
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !self.open.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+
+        /// Page reads of any kind, counted when they start.
+        fn reads(&self) -> usize {
+            self.reads.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        /// Header reads, which only the strip prescan makes here.
+        fn prefix_reads(&self) -> usize {
+            self.prefix_reads.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl BookSource for GatedFolderBook {
+        fn title(&self) -> &str {
+            "gated"
+        }
+        fn source_path(&self) -> &Path {
+            &self.dir
+        }
+        fn book_id(&self) -> &str {
+            "gated-folder"
+        }
+        fn page_count(&self) -> usize {
+            self.names.len()
+        }
+        fn page_name(&self, index: usize) -> Option<&str> {
+            self.names.get(index).map(String::as_str)
+        }
+        fn page_file_path(&self, index: usize) -> Option<PathBuf> {
+            Some(self.dir.join(self.names.get(index)?))
+        }
+        fn read_page(&self, _index: usize) -> Result<Vec<u8>, crate::core::source::SourceError> {
+            self.wait_open();
+            Err(crate::core::source::SourceError::Unsupported(
+                "synthetic".to_owned(),
+            ))
+        }
+        fn read_page_prefix(
+            &self,
+            _index: usize,
+            _max_bytes: usize,
+        ) -> Result<Vec<u8>, crate::core::source::SourceError> {
+            self.prefix_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.wait_open();
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::new(2, 3)
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            Ok(png.into_inner())
+        }
+        fn reads_page_prefix_cheaply(&self) -> bool {
+            true
+        }
+    }
+
+    fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if condition() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        condition()
+    }
+
+    #[test]
+    fn delete_handle_release_waits_for_busy_workers_together_and_briefly() {
+        use std::time::{Duration, Instant};
+
+        let dir = temp_test_dir("delete-release-bounded");
+        let (mut app, ctx, _) = strip_test_app(&dir, "release-bounded", 4, false);
+        let book = GatedFolderBook::new(&dir, 4, false);
+        app.session.source = Some(book.clone());
+        app.session.open_origin = Some(OpenOrigin::Folder);
+        // Two workers busy on the book: the strip prescan and the bookmark
+        // thumbnail worker each wait inside a page read.
+        app.kick_strip_dim_scan();
+        assert!(wait_until(|| book.reads() >= 1));
+        let mut thumbnails = ui::BookmarkThumbnails::new(ctx.clone());
+        thumbnails.prewarm(
+            Some(book.clone()),
+            "gated-folder",
+            None,
+            0,
+            Some("000.png"),
+            crate::core::worker::DecodeOptions::default(),
+        );
+        assert!(wait_until(|| book.reads() >= 2));
+        app.bookmark_thumbnails = Some(thumbnails);
+
+        let started = Instant::now();
+        let pending = app.release_handles_for_delete(&dir.join("000.png"), OpenOrigin::Folder);
+        let waited = started.elapsed();
+
+        // Each worker used to get its own 200 ms in turn.
+        assert!(waited < Duration::from_millis(300), "UI waited {waited:?}");
+        assert_eq!(
+            pending.outstanding(),
+            2,
+            "busy workers are left to the delete thread"
+        );
+        book.open.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_page_delete_restarts_the_strip_prescan() {
+        let dir = temp_test_dir("delete-failure-prescan");
+        let (mut app, _ctx, _) = strip_test_app(&dir, "failure-prescan", 4, false);
+        let book = GatedFolderBook::new(&dir, 4, true);
+        app.session.source = Some(book.clone());
+        app.session.open_origin = Some(OpenOrigin::Folder);
+        app.session.current_page = 1;
+        app.kick_strip_dim_scan();
+        assert!(wait_until(|| book.prefix_reads() == 4));
+
+        // The page file was never written, so the delete fails and the book
+        // stays open.
+        let plan = app.current_delete_after_plan().expect("delete plan");
+        assert!(!plan.target.exists());
+        app.execute_delete_plan(DeleteMode::Permanent, plan);
+        assert!(wait_until(|| {
+            app.poll_delete_job();
+            !app.delete_in_progress()
+        }));
+        assert!(app.session.source.is_some());
+
+        assert!(
+            wait_until(|| book.prefix_reads() == 8),
+            "the strip must prescan the book again, read {} page headers",
+            book.prefix_reads()
+        );
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     struct FakeSource {

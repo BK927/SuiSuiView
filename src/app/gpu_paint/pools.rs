@@ -6,14 +6,14 @@ use super::{
     GpuPaintResources, GpuPaintSourceKey, GPU_DRAW_STATE_BYTES_LIVE,
     GPU_INTERMEDIATE_TEXTURE_BYTES_LIVE, GPU_SOURCE_TEXTURE_BYTES_LIVE,
 };
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use crate::core::perf_trace::{self, PerfField};
 use crate::core::worker::PagePixels;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::Duration;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::Instant;
 use wgpu::util::DeviceExt;
 
@@ -123,7 +123,7 @@ impl GpuPaintResources {
             // The page is not drawn rather than crashing the renderer.
             return false;
         }
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let upload_started = Instant::now();
         let [width, height] = image_size;
         // VRAM is always RGBA.
@@ -145,7 +145,7 @@ impl GpuPaintResources {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let write_started = Instant::now();
         for_each_upload_band(pixels, width, |first_row, rgba| {
             let rows = (rgba.len() / (width * 4)) as u32;
@@ -173,13 +173,13 @@ impl GpuPaintResources {
                 },
             );
         });
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         record_gpu_texture_upload_stage("gpu_texture_write", write_started, width, height);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let bind_group_started = Instant::now();
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = Arc::new(self.texture_bind_group_for(device, &view));
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         record_gpu_texture_upload_stage(
             "gpu_texture_bind_group",
             bind_group_started,
@@ -203,7 +203,7 @@ impl GpuPaintResources {
         }
         self.source_texture_bytes = self.source_texture_bytes.saturating_add(byte_size);
         self.prune_source_textures();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         perf_trace::record_duration(
             "gpu_texture_upload",
             upload_started.elapsed(),
@@ -545,6 +545,18 @@ impl GpuPaintResources {
         self.publish_gpu_pool_bytes();
     }
 
+    /// Only for a frame that has prepared no page yet: a page whose draw state
+    /// is gone is not painted.
+    pub(super) fn drop_all_textures(&mut self) {
+        self.source_textures.clear();
+        self.source_texture_bytes = 0;
+        self.draw_bind_groups.clear();
+        self.draw_state_intermediate_bytes = 0;
+        self.intermediate_textures.clear();
+        self.intermediate_texture_bytes = 0;
+        self.publish_gpu_pool_bytes();
+    }
+
     pub(super) fn prune_intermediate_textures(&mut self) {
         while (self.intermediate_texture_bytes > self.intermediate_texture_budget_bytes
             || self.intermediate_textures.len() > super::GPU_INTERMEDIATE_TEXTURE_CACHE_LIMIT)
@@ -628,7 +640,7 @@ pub(super) fn for_each_upload_band(
     }
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 fn record_gpu_texture_upload_stage(
     event: &'static str,
     started: Instant,
@@ -666,7 +678,7 @@ pub(super) fn mip_size(size: [usize; 2], level: u32) -> [usize; 2] {
 }
 
 #[cfg_attr(
-    not(any(feature = "perf-dev", feature = "perf-diagnostics")),
+    not(feature = "perf-diagnostics"),
     allow(dead_code)
 )]
 pub(super) fn texture_format_label(format: wgpu::TextureFormat) -> &'static str {

@@ -3,11 +3,11 @@ use super::PageCacheKey;
 use crate::core::deband::ResolvedDeband;
 use crate::core::effects::ViewEffects;
 use crate::core::gpu_effect::output_size_for_effects;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use crate::core::perf_trace::{self, PerfField};
 #[cfg(test)]
 use crate::core::state::FitMode;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use crate::core::state::WgpuScalePlan;
 use crate::core::state::{WgpuDownscaleMethod, WgpuUpscaleMethod};
 use crate::core::worker::PagePixels;
@@ -18,7 +18,7 @@ use pools::{GpuDrawState, GpuIntermediateTexture, GpuSourceTexture};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::Instant;
 
 mod accounting;
@@ -75,7 +75,7 @@ pub(crate) fn gpu_cached_texture_bytes_live() -> usize {
 /// Live GPU pool usage in bytes as `(source_textures, intermediate_textures, draw_states)`.
 /// Reflects the most recent state published by the render thread; returns zeros before any
 /// GPU paint resources exist.
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 pub(crate) fn gpu_pool_bytes_live() -> (usize, usize, usize) {
     (
         GPU_SOURCE_TEXTURE_BYTES_LIVE.load(Ordering::Relaxed),
@@ -149,9 +149,13 @@ pub(super) struct GpuPoolBudgets {
     pub(super) intermediate_texture_bytes: usize,
 }
 
-struct GpuOriginalInspectionCleanupCallback;
+struct GpuCleanupCallback {
+    /// The book is gone and all its textures with it. Otherwise only those of
+    /// an original-size inspection go.
+    book_closed: bool,
+}
 
-impl CallbackTrait for GpuOriginalInspectionCleanupCallback {
+impl CallbackTrait for GpuCleanupCallback {
     fn prepare(
         &self,
         _device: &wgpu::Device,
@@ -161,7 +165,11 @@ impl CallbackTrait for GpuOriginalInspectionCleanupCallback {
         callback_resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         if let Some(resources) = callback_resources.get_mut::<GpuPaintResources>() {
-            resources.drop_original_inspection_sources();
+            if self.book_closed {
+                resources.drop_all_textures();
+            } else {
+                resources.drop_original_inspection_sources();
+            }
         }
         Vec::new()
     }
@@ -225,11 +233,11 @@ impl CallbackTrait for GpuEffectCallback {
             label: Some("suisuiview-gpu-effect-prepare"),
         });
         let encoder = &mut prepare_encoder;
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let prepare_started = Instant::now();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let mut resources_created = false;
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let mut resources_recreated = false;
         if callback_resources.get::<GpuPaintResources>().is_none() {
             // `paint_wgsl_effects` adds no callback before the shader is there.
@@ -237,7 +245,7 @@ impl CallbackTrait for GpuEffectCallback {
                 return Vec::new();
             };
             callback_resources.insert(GpuPaintResources::with_pipelines(device, pipelines));
-            #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+            #[cfg(feature = "perf-diagnostics")]
             {
                 resources_created = true;
             }
@@ -247,7 +255,7 @@ impl CallbackTrait for GpuEffectCallback {
             .expect("GPU paint resources should be inserted before use");
         if resources.target_format != self.target_format {
             resources.set_target_format(device, self.target_format);
-            #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+            #[cfg(feature = "perf-diagnostics")]
             {
                 resources_recreated = true;
             }
@@ -265,7 +273,7 @@ impl CallbackTrait for GpuEffectCallback {
             self.image_size,
             &self.pixels,
         );
-        #[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+        #[cfg(not(feature = "perf-diagnostics"))]
         let _ = source_uploaded;
 
         resources.request_linear_downscale = self.linear_downscale;
@@ -291,7 +299,7 @@ impl CallbackTrait for GpuEffectCallback {
         resources.request_inspection = self
             .inspection
             .map(|inspection| (inspection, destination_rect, self.draw_id));
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let scale_plan = WgpuScalePlan::resolve(
             output_size,
             display_rect.full_size,
@@ -340,7 +348,7 @@ impl CallbackTrait for GpuEffectCallback {
             resources.insert_draw_state(self.draw_id, draw_state);
         }
         resources.display_scale_capture.publish(&self.ctx);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         perf_trace::record_duration(
             "gpu_effect_prepare",
             prepare_started.elapsed(),

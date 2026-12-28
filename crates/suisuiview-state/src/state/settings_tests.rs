@@ -1,8 +1,8 @@
 use super::{
     default_key_bindings, default_top_bar_cpu_scale_filters, default_top_bar_wgpu_upscale_methods,
     AppSettings, CacheMemoryMode, CommandId, CpuScaleFilter, DecodeMode, DecoderPreferences,
-    EdgePageAction, GpuEffectMode, KeyBinding, KeyCode, KeyShortcut, PageTransitionStyle,
-    PersistedState, RendererMode, TopBarItems, WgpuUpscaleMethod, WheelMode, WindowPlacement,
+    EdgePageAction, KeyBinding, KeyCode, KeyShortcut, PageTransitionStyle, PersistedState,
+    RendererMode, TopBarItems, WgpuUpscaleMethod, WheelMode, WindowPlacement,
     DEFAULT_MANUAL_CACHE_MB,
 };
 use suisuiview_foundation::i18n::Language;
@@ -76,12 +76,10 @@ fn settings_defaults_match_viewer_policy() {
     );
     assert_eq!(settings.image_edge_page_action, EdgePageAction::Wrap);
     assert_eq!(settings.archive_edge_page_action, EdgePageAction::Ask);
-    assert_eq!(settings.edge_page_action, EdgePageAction::Stop);
     assert_eq!(settings.decode_mode, DecodeMode::AutoFast);
     assert_eq!(settings.decoder_preferences, DecoderPreferences::default());
     assert!(settings.fast_sampled_scaled_decode);
     assert_eq!(settings.cpu_upscale_filter, CpuScaleFilter::CatmullRom);
-    assert_eq!(settings.gpu_effect_mode, GpuEffectMode::Auto);
     assert_eq!(settings.renderer_mode, RendererMode::Wgpu);
     assert_eq!(settings.wgpu_upscale_method, WgpuUpscaleMethod::Recommended);
     assert!(settings.prefetch_enabled);
@@ -386,10 +384,11 @@ fn old_settings_without_language_load_auto_default() {
 
 #[test]
 fn retired_wgpu_downscale_json_keys_are_ignored() {
-    // The WGPU downscaler is no longer user-configurable (fixed to PyramidLanczos3),
-    // so `wgpu_downscale_method` and `top_bar_wgpu_downscale_methods` were removed
-    // from AppSettings. Old state.json files still carry them; AppSettings has no
-    // `deny_unknown_fields`, so they must be ignored on load rather than erroring.
+    // The downscalers are chosen in `expert_downscale` now, so
+    // `wgpu_downscale_method`, `cpu_downscale_filter` and
+    // `top_bar_wgpu_downscale_methods` were removed from AppSettings. Old profiles
+    // still carry them; AppSettings has no `deny_unknown_fields`, so they must be
+    // ignored on load rather than erroring.
     let mut state: PersistedState = serde_json::from_str(
         r#"{"version":4,"settings":{"wgpu_downscale_method":"Hamming","cpu_downscale_filter":"Nearest","top_bar_wgpu_downscale_methods":["Bilinear","PyramidLanczos3"]},"books":{}}"#,
     )
@@ -427,10 +426,9 @@ fn app_settings_save_new_scaler_keys() {
 
     assert_eq!(object["fast_sampled_scaled_decode"], false);
     assert_eq!(object["cpu_upscale_filter"], "Lanczos3");
-    // The CPU downscale filter is fixed and no longer serialized.
+    // The downscalers are saved in `expert_downscale`, not under their old keys.
     assert!(!object.contains_key("cpu_downscale_filter"));
     assert_eq!(object["wgpu_upscale_method"], "WgslFsr1EasuRcas");
-    // The WGPU downscaler is fixed and no longer serialized.
     assert!(!object.contains_key("wgpu_downscale_method"));
     assert!(!object.contains_key("resize_filter"));
     assert!(!object.contains_key("display_upscaler"));
@@ -485,10 +483,9 @@ fn wgpu_upscale_method_settings_normalize_only_unselectable_methods_to_auto() {
 
 #[test]
 fn an_upscaler_this_build_dropped_costs_only_that_one_setting() {
-    // `StateStore::load` falls back to a default `PersistedState` on any parse
-    // error, so a name no longer in the enum has to read as absent rather than
-    // fail. Anything else and withdrawing an upscaler silently resets the window
-    // placement, the book list and every unrelated preference along with it.
+    // A name no longer in the enum reads as absent rather than failing the
+    // strict parse, so withdrawing an upscaler never leaves the unrelated
+    // preferences to the tolerant reader.
     for name in [
         "CunnyModelThisBuildNeverHad",
         // The three the porter can no longer regenerate, dropped with their
@@ -522,15 +519,21 @@ fn compare_is_hidden_by_default_but_explicit_preferences_survive() {
 }
 
 #[test]
-fn a_saved_cpu_only_effect_mode_is_normalized_to_auto() {
-    let mut settings = AppSettings {
-        gpu_effect_mode: GpuEffectMode::CpuOnly,
-        ..AppSettings::default()
-    };
+fn a_profile_with_removed_settings_keeps_the_others() {
+    let mut settings: AppSettings = serde_json::from_str(
+        r#"{"double_click_maximize":false,"middle_click_fullscreen":false,"gpu_effect_mode":"CpuOnly","edge_page_action":"Wrap","strip_wheel_scroll_pct":300}"#,
+    )
+    .unwrap();
 
     settings.normalize_product_choices();
 
-    assert_eq!(settings.gpu_effect_mode, GpuEffectMode::Auto);
+    assert_eq!(
+        settings,
+        AppSettings {
+            strip_wheel_scroll_pct: 300,
+            ..AppSettings::default()
+        }
+    );
 }
 
 /// "None" was the default nobody could choose; "Off" is what the user chooses

@@ -1,9 +1,9 @@
 use super::{align_to, GpuUpscaleOutput, TEXTURE_FORMAT};
-use crate::gpu_effect::color_image_to_rgba;
 use egui::ColorImage;
 use std::borrow::Cow;
 use std::sync::mpsc;
 use std::time::Instant;
+use suisuiview_render::gpu_effect::color_image_to_rgba;
 use wgpu::util::DeviceExt;
 
 const FEATURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -14,20 +14,22 @@ struct ConvParams {
     pass_id: [u32; 4],
 }
 
-pub(super) struct Anime4kBench {
+pub(super) struct Anime4kMBench {
     conv_pipeline: wgpu::RenderPipeline,
+    combine_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
     conv_bind_group_layout: wgpu::BindGroupLayout,
+    combine_bind_group_layout: wgpu::BindGroupLayout,
     final_bind_group_layout: wgpu::BindGroupLayout,
 }
 
-impl Anime4kBench {
+impl Anime4kMBench {
     pub(super) async fn try_new(device: &wgpu::Device) -> Option<Self> {
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let bench = Self::new(device);
         match device.pop_error_scope().await {
             Some(error) => {
-                eprintln!("Anime4K upscale bench candidate disabled: {error}");
+                eprintln!("Anime4K x2 M upscale bench candidate disabled: {error}");
                 None
             }
             None => Some(bench),
@@ -36,9 +38,9 @@ impl Anime4kBench {
 
     fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("suisuiview-anime4k-v32-cnn-x2-s-shader"),
+            label: Some("suisuiview-anime4k-v32-cnn-x2-m-shader"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!(
-                "../../anime4k_v32_cnn_x2_s.wgsl"
+                "../../../../suisuiview-render/src/anime4k_v32_cnn_x2_m.wgsl"
             ))),
         });
         let conv_bind_group_layout =
@@ -65,6 +67,19 @@ impl Anime4kBench {
                         },
                         count: None,
                     },
+                ],
+            });
+        let combine_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("suisuiview-anime4k-m-combine-bind-group-layout"),
+                entries: &[
+                    texture_entry(0),
+                    texture_entry(1),
+                    texture_entry(2),
+                    texture_entry(3),
+                    texture_entry(4),
+                    texture_entry(5),
+                    texture_entry(6),
                 ],
             });
         let final_bind_group_layout =
@@ -98,6 +113,12 @@ impl Anime4kBench {
             bind_group_layouts: &[&conv_bind_group_layout],
             push_constant_ranges: &[],
         });
+        let combine_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("suisuiview-anime4k-m-combine-pipeline-layout"),
+                bind_group_layouts: &[&combine_bind_group_layout],
+                push_constant_ranges: &[],
+            });
         let final_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("suisuiview-anime4k-final-pipeline-layout"),
@@ -116,6 +137,31 @@ impl Anime4kBench {
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs_conv_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: FEATURE_FORMAT,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let combine_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("suisuiview-anime4k-m-combine-pipeline"),
+            layout: Some(&combine_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_combine_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: FEATURE_FORMAT,
                     blend: Some(wgpu::BlendState::REPLACE),
@@ -157,8 +203,10 @@ impl Anime4kBench {
 
         Self {
             conv_pipeline,
+            combine_pipeline,
             final_pipeline,
             conv_bind_group_layout,
+            combine_bind_group_layout,
             final_bind_group_layout,
         }
     }
@@ -176,7 +224,7 @@ impl Anime4kBench {
             || output_height != source_height.saturating_mul(2)
         {
             return Err(format!(
-                "Anime4K v3.2 CNN x2 S requires exact 2x output, got {source_width}x{source_height} -> {output_width}x{output_height}"
+                "Anime4K v3.2 CNN x2 M requires exact 2x output, got {source_width}x{source_height} -> {output_width}x{output_height}"
             ));
         }
 
@@ -220,10 +268,23 @@ impl Anime4kBench {
         );
         let source_view = source_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let feature_a = self.feature_texture(device, source_extent, "feature-a");
-        let feature_b = self.feature_texture(device, source_extent, "feature-b");
-        let feature_a_view = feature_a.create_view(&wgpu::TextureViewDescriptor::default());
-        let feature_b_view = feature_b.create_view(&wgpu::TextureViewDescriptor::default());
+        let feature_0 = self.feature_texture(device, source_extent, "feature-0");
+        let feature_1 = self.feature_texture(device, source_extent, "feature-1");
+        let feature_2 = self.feature_texture(device, source_extent, "feature-2");
+        let feature_3 = self.feature_texture(device, source_extent, "feature-3");
+        let feature_4 = self.feature_texture(device, source_extent, "feature-4");
+        let feature_5 = self.feature_texture(device, source_extent, "feature-5");
+        let feature_6 = self.feature_texture(device, source_extent, "feature-6");
+        let combined_feature = self.feature_texture(device, source_extent, "feature-combined");
+        let feature_0_view = feature_0.create_view(&wgpu::TextureViewDescriptor::default());
+        let feature_1_view = feature_1.create_view(&wgpu::TextureViewDescriptor::default());
+        let feature_2_view = feature_2.create_view(&wgpu::TextureViewDescriptor::default());
+        let feature_3_view = feature_3.create_view(&wgpu::TextureViewDescriptor::default());
+        let feature_4_view = feature_4.create_view(&wgpu::TextureViewDescriptor::default());
+        let feature_5_view = feature_5.create_view(&wgpu::TextureViewDescriptor::default());
+        let feature_6_view = feature_6.create_view(&wgpu::TextureViewDescriptor::default());
+        let combined_feature_view =
+            combined_feature.create_view(&wgpu::TextureViewDescriptor::default());
 
         let output_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("suisuiview-anime4k-output"),
@@ -252,15 +313,32 @@ impl Anime4kBench {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("suisuiview-anime4k-encoder"),
         });
-        self.render_conv_pass(device, &mut encoder, &source_view, &feature_a_view, 0);
-        self.render_conv_pass(device, &mut encoder, &feature_a_view, &feature_b_view, 1);
-        self.render_conv_pass(device, &mut encoder, &feature_b_view, &feature_a_view, 2);
-        self.render_conv_pass(device, &mut encoder, &feature_a_view, &feature_b_view, 3);
+        self.render_conv_pass(device, &mut encoder, &source_view, &feature_0_view, 0);
+        self.render_conv_pass(device, &mut encoder, &feature_0_view, &feature_1_view, 1);
+        self.render_conv_pass(device, &mut encoder, &feature_1_view, &feature_2_view, 2);
+        self.render_conv_pass(device, &mut encoder, &feature_2_view, &feature_3_view, 3);
+        self.render_conv_pass(device, &mut encoder, &feature_3_view, &feature_4_view, 4);
+        self.render_conv_pass(device, &mut encoder, &feature_4_view, &feature_5_view, 5);
+        self.render_conv_pass(device, &mut encoder, &feature_5_view, &feature_6_view, 6);
+        self.render_combine_pass(
+            device,
+            &mut encoder,
+            [
+                &feature_0_view,
+                &feature_1_view,
+                &feature_2_view,
+                &feature_3_view,
+                &feature_4_view,
+                &feature_5_view,
+                &feature_6_view,
+            ],
+            &combined_feature_view,
+        );
         self.render_final_pass(
             device,
             &mut encoder,
             &source_view,
-            &feature_b_view,
+            &combined_feature_view,
             &output_view,
         );
 
@@ -379,6 +457,68 @@ impl Anime4kBench {
         pass.draw(0..3, 0..1);
     }
 
+    fn render_combine_pass(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        feature_views: [&wgpu::TextureView; 7],
+        output_view: &wgpu::TextureView,
+    ) {
+        let entries = [
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(feature_views[0]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(feature_views[1]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(feature_views[2]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(feature_views[3]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(feature_views[4]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(feature_views[5]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(feature_views[6]),
+            },
+        ];
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("suisuiview-anime4k-m-combine-bind-group"),
+            layout: &self.combine_bind_group_layout,
+            entries: &entries,
+        });
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("suisuiview-anime4k-m-combine-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: output_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(&self.combine_pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     fn render_final_pass(
         &self,
         device: &wgpu::Device,
@@ -419,5 +559,18 @@ impl Anime4kBench {
         pass.set_pipeline(&self.final_pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
+    }
+}
+
+fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
     }
 }

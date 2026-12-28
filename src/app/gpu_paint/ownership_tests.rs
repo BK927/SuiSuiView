@@ -212,6 +212,44 @@ fn current_pass_draw_survives_source_capacity_eviction() {
 
 #[test]
 #[ignore = "requires a local WGPU adapter; no app, user profile, or media files"]
+fn nothing_of_a_closed_book_stays_in_the_pools() {
+    pollster::block_on(async {
+        let (device, queue) = tests::smoke_device().await.expect("GPU adapter required");
+        let pixels = PagePixels::Rgba(vec![128; 64 * 64 * 4].into());
+        let mut resources = GpuPaintResources::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        resources.current_pass = 1;
+        resources.ensure_source_texture(&device, &queue, source_key(1), [64, 64], &pixels);
+        let source = resources.source_textures.peek(&source_key(1)).unwrap();
+        let lifetime = Arc::downgrade(&source.bind_group);
+        let binding = source.bind_group.clone();
+        insert_draw(&mut resources, &device, &queue, 1, binding, Vec::new());
+        resources.ensure_intermediate_texture(&device, 9, [32, 32]);
+        let intermediate = resources.intermediate_textures.peek(&9).unwrap().clone();
+        insert_draw(
+            &mut resources,
+            &device,
+            &queue,
+            9,
+            intermediate.bind_group.clone(),
+            vec![intermediate],
+        );
+        assert!(resources.draw_state_intermediate_bytes > 0);
+
+        resources.drop_all_textures();
+
+        assert!(resources.source_textures.is_empty());
+        assert!(resources.draw_bind_groups.is_empty());
+        assert!(resources.intermediate_textures.is_empty());
+        assert!(lifetime.upgrade().is_none());
+        assert_eq!(resources.source_texture_bytes, 0);
+        assert_eq!(resources.draw_state_intermediate_bytes, 0);
+        assert_eq!(resources.intermediate_texture_bytes, 0);
+        device.poll(wgpu::PollType::Wait).unwrap();
+    });
+}
+
+#[test]
+#[ignore = "requires a local WGPU adapter; no app, user profile, or media files"]
 fn source_above_the_texture_limit_is_skipped_not_allocated() {
     pollster::block_on(async {
         let (device, queue) = tests::smoke_device().await.expect("GPU adapter required");

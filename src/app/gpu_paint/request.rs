@@ -1,12 +1,12 @@
 //! App-side quality policy and assembly of immutable GPU paint callbacks.
 use super::{
-    draw_id, GpuEffectCallback, GpuOriginalInspectionCleanupCallback, GpuPaintRequest,
+    draw_id, gpu_cached_texture_bytes_live, GpuCleanupCallback, GpuEffectCallback, GpuPaintRequest,
     GpuPaintSourceKey, GpuPoolBudgets,
 };
 use crate::app::external_tool::{chosen_upscaler, PLAIN_ENLARGEMENT};
 use crate::app::{PageCacheKey, SuiSuiViewApp, ViewMode};
 use crate::core::deband::ResolvedDeband;
-use crate::core::state::{FitMode, GpuEffectMode, RendererMode, WgpuUpscaleMethod};
+use crate::core::state::{FitMode, RendererMode, WgpuUpscaleMethod};
 use egui::Rect;
 use std::hash::{Hash, Hasher};
 
@@ -56,7 +56,6 @@ impl SuiSuiViewApp {
         if !fit_mode_allows_display_upscale(fit_mode)
             || !self.gpu_effects_available
             || self.gpu_target_format.is_none()
-            || matches!(self.settings.gpu_effect_mode, GpuEffectMode::CpuOnly)
             || !matches!(self.settings.renderer_mode, RendererMode::Wgpu)
         {
             return WgpuUpscaleMethod::None;
@@ -76,14 +75,13 @@ impl SuiSuiViewApp {
 
     /// The debanding strength active for the current view, or `Off`. Gated on the
     /// same conditions as the display upscaler: WGPU backend live, GPU effects
-    /// available, WGSL not opted out, and a fit mode that is not the
-    /// Manual/Original source-inspection path (those must show true pixels).
+    /// available, and a fit mode that is not the Manual/Original
+    /// source-inspection path (those must show true pixels).
     pub(in crate::app) fn active_deband(&self) -> ResolvedDeband {
         if self.adjustments.uncorrected
             || !fit_mode_allows_display_upscale(self.fit_mode)
             || !self.gpu_effects_available
             || self.gpu_target_format.is_none()
-            || matches!(self.settings.gpu_effect_mode, GpuEffectMode::CpuOnly)
             || !matches!(self.settings.renderer_mode, RendererMode::Wgpu)
         {
             return ResolvedDeband::Off;
@@ -91,17 +89,11 @@ impl SuiSuiViewApp {
         ResolvedDeband::resolve(self.settings.deband, self.settings.custom_deband)
     }
 
-    /// WGSL painting is governed by `gpu_effect_mode` (`CpuOnly` is the explicit
-    /// opt-out) plus a usable `gpu_target_format`. The selected downscaler is
-    /// resolved by `WgpuScalePlan`, including its native-passthrough case, so no
-    /// per-effect/upscale gating is needed here.
+    /// WGSL painting needs working GPU effects and a usable `gpu_target_format`.
+    /// The selected downscaler is resolved by `WgpuScalePlan`, including its
+    /// native-passthrough case, so no per-effect/upscale gating is needed here.
     pub(in crate::app) fn can_paint_wgsl_effects(&self) -> bool {
-        self.gpu_effects_available
-            && matches!(
-                self.settings.gpu_effect_mode,
-                GpuEffectMode::Auto | GpuEffectMode::Wgsl
-            )
-            && self.gpu_target_format.is_some()
+        self.gpu_effects_available && self.gpu_target_format.is_some()
     }
 
     /// Whether the page shader can draw. Without a device, as in tests, nothing
@@ -185,18 +177,24 @@ impl SuiSuiViewApp {
         true
     }
 
-    pub(in crate::app) fn paint_pending_gpu_original_inspection_cleanup(
+    /// Call it before the frame paints a page: callbacks are prepared in the
+    /// order they are added, and this one may free what a page needs.
+    pub(in crate::app) fn paint_pending_gpu_cleanup(
         &mut self,
         painter: &egui::Painter,
         rect: Rect,
     ) {
-        if !self.pending_gpu_original_inspection_cleanup {
+        // Without textures there is nothing to free, as always under Glow,
+        // which knows no WGPU callbacks.
+        let book_closed = std::mem::take(&mut self.pending_gpu_book_cleanup)
+            && gpu_cached_texture_bytes_live() > 0;
+        let inspection_over = std::mem::take(&mut self.pending_gpu_original_inspection_cleanup);
+        if !book_closed && !inspection_over {
             return;
         }
-        self.pending_gpu_original_inspection_cleanup = false;
         painter.add(egui_wgpu::Callback::new_paint_callback(
             rect,
-            GpuOriginalInspectionCleanupCallback,
+            GpuCleanupCallback { book_closed },
         ));
     }
 }

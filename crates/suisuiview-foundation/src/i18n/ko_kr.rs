@@ -130,7 +130,6 @@ pub(super) const CATALOG_KO_KR: &[(&str, &str)] = &[
     ("state.off", "사용 안 함"),
     ("state.on", "켜짐"),
     ("state.experimental", "실험"),
-    ("state.slow", "느림"),
     ("state.manual", "직접"),
     ("state.cache.saver", "절약"),
     ("state.cache.standard", "표준"),

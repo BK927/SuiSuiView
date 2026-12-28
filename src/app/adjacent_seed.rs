@@ -381,7 +381,7 @@ impl SuiSuiViewApp {
         self.loader_generation = self.loader_generation.wrapping_add(1);
         let generation = self.loader_generation;
         self.clear_adjacent_seed_cache();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         {
             self.open_to_first_visible_trace =
                 Some(perf::OpenToFirstVisibleTrace::new(origin.perf_label()));

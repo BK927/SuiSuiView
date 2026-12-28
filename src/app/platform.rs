@@ -474,10 +474,50 @@ mod clipboard_tests {
             super::windows_explorer_select_arguments(Path::new(r"\\?\UNC\nas\comics\b.cbz"));
         assert_eq!(unc[1], OsStr::new(r"\\nas\comics\b.cbz"));
     }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn explorer_select_args_keep_switch_and_path_separate() {
+        use std::path::Path;
+
+        let path = Path::new(r"C:\Users\guest\Pictures\folder with space\image.png");
+        let args = super::windows_explorer_select_arguments(path);
+
+        assert_eq!(args[0], std::ffi::OsString::from("/select,"));
+        assert_eq!(args[1], path.as_os_str().to_os_string());
+        assert!(!args[0].to_string_lossy().contains("image.png"));
+    }
 }
 
 #[cfg(test)]
 mod font_tests {
+    use super::{
+        korean_bold_font_candidates, korean_font_candidates, map_first_font, sanitize_font_name,
+    };
+
+    #[test]
+    fn korean_font_candidates_include_windows_default() {
+        assert!(korean_font_candidates()
+            .iter()
+            .any(|path| path.ends_with("malgun.ttf")));
+        assert_eq!(
+            sanitize_font_name("C:\\Windows\\Fonts\\malgun.ttf"),
+            "C--Windows-Fonts-malgun-ttf"
+        );
+    }
+
+    #[test]
+    fn loads_a_system_korean_font_on_windows() {
+        if cfg!(target_os = "windows") {
+            let Some(regular) = map_first_font(korean_font_candidates()) else {
+                panic!("Windows should provide a Korean UI fallback font");
+            };
+            assert!(!regular.bytes.is_empty());
+            let bold = map_first_font(korean_bold_font_candidates());
+            assert!(bold.is_some_and(|bold| bold.name != regular.name));
+        }
+    }
+
     fn minimal_sfnt(magic: [u8; 4], face_offset: usize) -> Vec<u8> {
         let mut head = vec![0u8; 54];
         head[12..16].copy_from_slice(&[0x5F, 0x0F, 0x3C, 0xF5]);

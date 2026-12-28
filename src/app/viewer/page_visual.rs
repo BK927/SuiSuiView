@@ -100,7 +100,7 @@ impl SuiSuiViewApp {
                         page.original_height as f32,
                         self.display_effects().transform,
                     );
-                    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+                    #[cfg(feature = "perf-diagnostics")]
                     perf::record_open_to_first_visible_if_pending(
                         &mut self.open_to_first_visible_trace,
                         self.session.book_id.as_deref(),
@@ -131,7 +131,7 @@ impl SuiSuiViewApp {
             .expect("best page key should exist in decoded cache");
         if use_wgsl_effects {
             let wgpu_upscale_method = self.active_wgpu_upscale_method();
-            #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+            #[cfg(feature = "perf-diagnostics")]
             perf::record_open_to_first_visible_if_pending(
                 &mut self.open_to_first_visible_trace,
                 self.session.book_id.as_deref(),
@@ -239,7 +239,7 @@ impl SuiSuiViewApp {
             downscale_filter,
         ));
 
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let texture_started = Instant::now();
         let texture_byte_size = image
             .size
@@ -257,7 +257,7 @@ impl SuiSuiViewApp {
             texture_options_for_sampling(sampling),
         );
         ctx.request_repaint_after(crate::app::TEXTURE_PRESENT_REPAINT_DELAY);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         perf::record_texture_load(texture_started, index, best_key.target_long_edge);
         self.session.textures.put(
             texture_key,
@@ -269,16 +269,16 @@ impl SuiSuiViewApp {
         self.prune_texture_cache();
         let dropped_original = !page.is_animated
             && self.drop_original_after_texture_upload_if_enabled(best_key);
-        #[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+        #[cfg(not(feature = "perf-diagnostics"))]
         let _ = dropped_original;
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         self.record_cache_snapshot(if dropped_original {
             "original_texture_only_drop"
         } else {
             "texture_upload"
         });
 
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         perf::record_open_to_first_visible_if_pending(
             &mut self.open_to_first_visible_trace,
             self.session.book_id.as_deref(),
@@ -338,9 +338,9 @@ impl SuiSuiViewApp {
             .get(&texture_key)
             .map(|entry| entry.texture.clone())?;
         let metrics = self.session.page_metrics.get(&requested.page_id).copied()?;
-        #[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+        #[cfg(not(feature = "perf-diagnostics"))]
         let _ = index;
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         perf::record_open_to_first_visible_if_pending(
             &mut self.open_to_first_visible_trace,
             self.session.book_id.as_deref(),

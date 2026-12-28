@@ -5,8 +5,7 @@ use crate::core::plugin::locator::is_virtual_book_path;
 use crate::core::state::{BookRecord, CommandId, FitMode};
 use egui::containers::menu::{is_in_menu, MenuButton, MenuConfig, SubMenuButton};
 use egui::{
-    self, Align2, Button, Color32, FontId, Frame, Margin, PopupCloseBehavior, RichText, Sense,
-    Stroke, Vec2,
+    self, Align2, Button, Color32, Frame, Margin, PopupCloseBehavior, RichText, Sense, Stroke, Vec2,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -538,7 +537,7 @@ fn recent_open_menu_width(ui: &egui::Ui, recent_books: &[crate::core::state::Boo
     let longest_path_width = recent_books
         .iter()
         .filter_map(|book| Some(recent_label(&book.title, book.known_paths.last()?)))
-        .map(|label| text_width(ui, label, &font_id))
+        .map(|label| path_labels::text_width(ui, label, &font_id))
         .fold(0.0_f32, f32::max);
     recent_menu_width_for(longest_path_width, viewport_width)
 }
@@ -597,7 +596,14 @@ fn recent_path_row(ui: &mut egui::Ui, path: &str, menu_width: f32) -> egui::Resp
     let line_height = recent_row_line_height(font_id.size);
     let row_width = ui.available_width().max(menu_width);
     let text_width = (row_width - RECENT_ROW_HORIZONTAL_PADDING * 2.0).max(1.0);
-    let lines = recent_path_lines(ui, path, text_width, &font_id);
+    let lines = path_labels::wrap_path(
+        ui,
+        path,
+        text_width,
+        &font_id,
+        2,
+        path_labels::RECENT_PATH_LABEL_CHARS,
+    );
     let row_height = recent_row_height(lines.len().max(1), font_id.size);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(row_width, row_height), Sense::click());
 
@@ -635,118 +641,6 @@ fn recent_row_line_height(font_size: f32) -> f32 {
 
 fn recent_row_height(line_count: usize, font_size: f32) -> f32 {
     recent_row_line_height(font_size) * line_count.max(1) as f32 + RECENT_ROW_VERTICAL_PADDING * 2.0
-}
-
-fn recent_path_lines(ui: &egui::Ui, path: &str, width: f32, font_id: &FontId) -> Vec<String> {
-    let (lines, fits) = wrap_recent_path(ui, path, width, font_id, 2);
-    if fits {
-        return lines;
-    }
-
-    let char_count = path
-        .chars()
-        .count()
-        .min(path_labels::RECENT_PATH_LABEL_CHARS);
-    let mut best = 4_usize;
-    let mut low = 4_usize;
-    let mut high = char_count;
-    while low <= high {
-        let mid = low + (high - low) / 2;
-        let candidate = path_labels::compact_start_for_two_lines(path, mid);
-        let (_, candidate_fits) = wrap_recent_path(ui, &candidate, width, font_id, 2);
-        if candidate_fits {
-            best = mid;
-            low = mid + 1;
-        } else {
-            high = mid.saturating_sub(1);
-        }
-    }
-
-    let compact = path_labels::compact_start_for_two_lines(path, best);
-    wrap_recent_path(ui, &compact, width, font_id, 2).0
-}
-
-fn wrap_recent_path(
-    ui: &egui::Ui,
-    text: &str,
-    width: f32,
-    font_id: &FontId,
-    max_lines: usize,
-) -> (Vec<String>, bool) {
-    let mut lines = Vec::new();
-    let mut rest = text.trim();
-    while !rest.is_empty() && lines.len() < max_lines {
-        let (line, next) = take_wrapped_line(ui, rest, width, font_id);
-        if line.is_empty() {
-            break;
-        }
-        lines.push(line.to_owned());
-        rest = next.trim_start();
-    }
-    (lines, rest.is_empty())
-}
-
-fn take_wrapped_line<'a>(
-    ui: &egui::Ui,
-    text: &'a str,
-    width: f32,
-    font_id: &FontId,
-) -> (&'a str, &'a str) {
-    if text_width(ui, text, font_id) <= width {
-        return (text.trim_end(), "");
-    }
-
-    let char_ends: Vec<usize> = text
-        .char_indices()
-        .map(|(index, ch)| index + ch.len_utf8())
-        .collect();
-    let last_fit = largest_fitting_prefix(ui, text, width, font_id, &char_ends);
-
-    if last_fit == 0 {
-        return ("", text);
-    }
-
-    let last_break = text[..last_fit]
-        .char_indices()
-        .filter_map(|(index, ch)| {
-            matches!(ch, '\\' | '/' | ' ' | '|').then_some(index + ch.len_utf8())
-        })
-        .next_back();
-    let end = last_break.unwrap_or(last_fit);
-
-    (text[..end].trim_end(), &text[end..])
-}
-
-fn largest_fitting_prefix(
-    ui: &egui::Ui,
-    text: &str,
-    width: f32,
-    font_id: &FontId,
-    char_ends: &[usize],
-) -> usize {
-    let mut best = 0;
-    let mut low = 0;
-    let mut high = char_ends.len();
-
-    while low < high {
-        let mid = low + (high - low) / 2;
-        let end = char_ends[mid];
-        if text_width(ui, &text[..end], font_id) <= width {
-            best = end;
-            low = mid + 1;
-        } else {
-            high = mid;
-        }
-    }
-
-    best
-}
-
-fn text_width(ui: &egui::Ui, text: &str, font_id: &FontId) -> f32 {
-    ui.painter()
-        .layout_no_wrap(text.to_owned(), font_id.clone(), theme::TEXT_PRIMARY)
-        .size()
-        .x
 }
 
 pub(in crate::app::ui) fn toolbar_separator(ui: &mut egui::Ui) {

@@ -152,7 +152,7 @@ pub(in crate::app) struct ReaderSession {
     pub(in crate::app) zoom_from: Option<(Rect, Option<Pos2>)>,
     pub(in crate::app) queued_page_turns: Option<QueuedPageTurns>,
     pub(in crate::app) page_turn_paint_hold: bool,
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    #[cfg(feature = "perf-diagnostics")]
     pub(in crate::app) page_turn_started_at: Option<(usize, Instant)>,
 
     // Prompts and requests bound to this book.
@@ -219,7 +219,7 @@ impl ReaderSession {
             zoom_from: None,
             queued_page_turns: None,
             page_turn_paint_hold: false,
-            #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+            #[cfg(feature = "perf-diagnostics")]
             page_turn_started_at: None,
             edge_prompt: None,
             pending_delete_dialog: None,

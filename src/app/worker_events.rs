@@ -300,7 +300,7 @@ impl SuiSuiViewApp {
                     self.egui_ctx
                         .request_repaint_after(TEXTURE_PRESENT_REPAINT_DELAY);
                 }
-                #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+                #[cfg(feature = "perf-diagnostics")]
                 self.record_cache_snapshot("page_ready");
             }
             WorkerEvent::PageFailed {
@@ -366,7 +366,6 @@ impl SuiSuiViewApp {
     pub(in crate::app) fn decode_options_for_fit(&self, fit_mode: FitMode) -> DecodeOptions {
         let allow_display_upscale = should_allow_cpu_display_upscale(
             fit_mode,
-            self.session.manual_zoom,
             self.configured_wgpu_upscale_method_for_fit(fit_mode) != WgpuUpscaleMethod::None,
             self.glow_upscale_kernel_for_fit(fit_mode).is_some(),
             self.settings.cpu_upscale_filter,

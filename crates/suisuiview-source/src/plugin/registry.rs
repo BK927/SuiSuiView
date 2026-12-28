@@ -210,18 +210,6 @@ impl PluginRegistry {
         })
     }
 
-    pub fn source_for_scheme(
-        &self,
-        scheme: &str,
-    ) -> Option<(&InstalledPlugin, &SourceContribution)> {
-        self.find_source(|source| {
-            source
-                .scheme
-                .as_deref()
-                .is_some_and(|claimed| claimed.eq_ignore_ascii_case(scheme))
-        })
-    }
-
     fn find_source(
         &self,
         matches: impl Fn(&SourceContribution) -> bool,

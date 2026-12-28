@@ -49,7 +49,7 @@ impl SuiSuiViewApp {
         self.drop_original_inspection_cache_entries();
         self.pending_gpu_original_inspection_cleanup = true;
         ctx.request_repaint();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         self.record_cache_snapshot("leave_high_target_display");
     }
 

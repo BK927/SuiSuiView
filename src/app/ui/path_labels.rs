@@ -1,5 +1,7 @@
+use super::theme;
 use crate::core::formats::{descriptor_for_extension, is_built_in_archive_extension};
 use crate::core::source::readable_entry_name;
+use egui::{self, FontId};
 use std::path::{Path, PathBuf};
 
 pub(in crate::app) const RECENT_PATH_LABEL_CHARS: usize = 180;
@@ -26,6 +28,124 @@ pub(in crate::app) fn compact_start(text: &str, max_chars: usize) -> String {
 
 pub(in crate::app) fn compact_start_for_two_lines(text: &str, max_chars: usize) -> String {
     compact_start(text, max_chars)
+}
+
+/// At most `max_lines` lines of `width`. A text that needs more loses its
+/// beginning, down to at most `max_chars`, because its end says which file it is.
+pub(in crate::app::ui) fn wrap_path(
+    ui: &egui::Ui,
+    text: &str,
+    width: f32,
+    font_id: &FontId,
+    max_lines: usize,
+    max_chars: usize,
+) -> Vec<String> {
+    let (lines, fits) = wrap_lines(ui, text, width, font_id, max_lines);
+    if fits {
+        return lines;
+    }
+
+    let char_count = text.chars().count().min(max_chars);
+    let mut best = 4_usize;
+    let mut low = 4_usize;
+    let mut high = char_count;
+    while low <= high {
+        let mid = low + (high - low) / 2;
+        let candidate = compact_start_for_two_lines(text, mid);
+        let (_, candidate_fits) = wrap_lines(ui, &candidate, width, font_id, max_lines);
+        if candidate_fits {
+            best = mid;
+            low = mid + 1;
+        } else {
+            high = mid.saturating_sub(1);
+        }
+    }
+
+    let compact = compact_start_for_two_lines(text, best);
+    wrap_lines(ui, &compact, width, font_id, max_lines).0
+}
+
+fn wrap_lines(
+    ui: &egui::Ui,
+    text: &str,
+    width: f32,
+    font_id: &FontId,
+    max_lines: usize,
+) -> (Vec<String>, bool) {
+    let mut lines = Vec::new();
+    let mut rest = text.trim();
+    while !rest.is_empty() && lines.len() < max_lines {
+        let (line, next) = take_wrapped_line(ui, rest, width, font_id);
+        if line.is_empty() {
+            break;
+        }
+        lines.push(line.to_owned());
+        rest = next.trim_start();
+    }
+    (lines, rest.is_empty())
+}
+
+fn take_wrapped_line<'a>(
+    ui: &egui::Ui,
+    text: &'a str,
+    width: f32,
+    font_id: &FontId,
+) -> (&'a str, &'a str) {
+    if text_width(ui, text, font_id) <= width {
+        return (text.trim_end(), "");
+    }
+
+    let char_ends: Vec<usize> = text
+        .char_indices()
+        .map(|(index, ch)| index + ch.len_utf8())
+        .collect();
+    let last_fit = largest_fitting_prefix(ui, text, width, font_id, &char_ends);
+
+    if last_fit == 0 {
+        return ("", text);
+    }
+
+    let last_break = text[..last_fit]
+        .char_indices()
+        .filter_map(|(index, ch)| {
+            matches!(ch, '\\' | '/' | ' ' | '|').then_some(index + ch.len_utf8())
+        })
+        .next_back();
+    let end = last_break.unwrap_or(last_fit);
+
+    (text[..end].trim_end(), &text[end..])
+}
+
+fn largest_fitting_prefix(
+    ui: &egui::Ui,
+    text: &str,
+    width: f32,
+    font_id: &FontId,
+    char_ends: &[usize],
+) -> usize {
+    let mut best = 0;
+    let mut low = 0;
+    let mut high = char_ends.len();
+
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let end = char_ends[mid];
+        if text_width(ui, &text[..end], font_id) <= width {
+            best = end;
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+
+    best
+}
+
+pub(in crate::app::ui) fn text_width(ui: &egui::Ui, text: &str, font_id: &FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font_id.clone(), theme::TEXT_PRIMARY)
+        .size()
+        .x
 }
 
 pub(in crate::app) fn bookmark_display_parts(
@@ -129,8 +249,36 @@ fn parent_display(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        bookmark_display_parts, compact_start, compact_start_for_two_lines, RECENT_PATH_LABEL_CHARS,
+        bookmark_display_parts, compact_start, compact_start_for_two_lines, text_width, wrap_path,
+        RECENT_PATH_LABEL_CHARS,
     };
+    use egui::{self, FontId};
+
+    #[test]
+    fn a_long_path_loses_its_beginning_and_nothing_between_the_lines() {
+        let folders = "아주 긴 폴더 이름/".repeat(20);
+        let path = format!("C:/Users/guest/Pictures/{folders}wallpaper/sample01.png");
+        let font = FontId::proportional(14.0);
+        let width = 300.0;
+        let without_spaces = |text: &str| text.replace(' ', "");
+        let _ = egui::Context::default().run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let short = "C:/a.cbz";
+                assert_eq!(wrap_path(ui, short, width, &font, 2, 180), [short]);
+                for (max_lines, max_chars) in [(1, 240), (2, 180), (3, 240)] {
+                    let lines = wrap_path(ui, &path, width, &font, max_lines, max_chars);
+                    assert!((1..=max_lines).contains(&lines.len()), "{lines:?}");
+                    for line in &lines {
+                        assert!(text_width(ui, line, &font) <= width, "{line}");
+                    }
+                    let shown = without_spaces(&lines.concat());
+                    let tail = shown.strip_prefix("...").expect("a shortened path");
+                    assert!(tail.ends_with("sample01.png"), "{lines:?}");
+                    assert!(without_spaces(&path).ends_with(tail), "{lines:?}");
+                }
+            });
+        });
+    }
 
     #[test]
     fn compact_start_preserves_tail() {

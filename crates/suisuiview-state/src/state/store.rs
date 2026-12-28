@@ -180,20 +180,6 @@ impl StateStore {
         Ok(())
     }
 
-    pub fn record_fast_start_failure(
-        &mut self,
-        notice: FastStartFailureNotice,
-    ) -> std::io::Result<()> {
-        self.mutate_state_file(|state| {
-            let changed = state.fast_start_failure.as_ref() != Some(&notice);
-            state.fast_start_failure = Some(notice.clone());
-            ((), changed)
-        })?;
-        self.state.fast_start_failure = Some(notice);
-        self.state.version = 4;
-        Ok(())
-    }
-
     pub fn record_fast_start_failure_and_disable_gpu(
         &mut self,
         notice: FastStartFailureNotice,

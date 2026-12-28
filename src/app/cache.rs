@@ -1,4 +1,4 @@
-#[cfg(any(test, feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(any(test, feature = "perf-diagnostics"))]
 use super::perf;
 use super::viewer::ViewMode;
 use super::SuiSuiViewApp;
@@ -265,7 +265,7 @@ impl SuiSuiViewApp {
         }
     }
 
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    #[cfg(feature = "perf-diagnostics")]
     pub(in crate::app) fn record_cache_snapshot(&self, reason: &'static str) {
         let (gpu_source_texture_bytes, gpu_intermediate_texture_bytes, gpu_draw_state_bytes) =
             super::gpu_paint::gpu_pool_bytes_live();
@@ -604,7 +604,7 @@ impl SuiSuiViewApp {
         final_quality_page_key_in_cache(&self.session.decoded_pages, requested)
     }
 
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    #[cfg(feature = "perf-diagnostics")]
     pub(in crate::app) fn page_turn_cache_state(
         &self,
         requested: PageCacheKey,
@@ -627,12 +627,10 @@ impl SuiSuiViewApp {
 /// keep today's rule (native for Bilinear, which equals the free sampler).
 pub(in crate::app) fn should_allow_cpu_display_upscale(
     fit_mode: FitMode,
-    manual_zoom: f32,
     gpu_display_upscale_can_own_upscale: bool,
     glow_kernel_available: bool,
     cpu_upscale_filter: CpuScaleFilter,
 ) -> bool {
-    let _ = manual_zoom;
     // Manual zoom and original-size viewing never re-prepare at an enlarged size.
     if matches!(fit_mode, FitMode::Manual | FitMode::Original) {
         return false;
@@ -960,7 +958,7 @@ pub(in crate::app) fn touch_normal_navigation_page_keys(
     }
 }
 
-#[cfg(any(test, feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(any(test, feature = "perf-diagnostics"))]
 pub(in crate::app) fn page_cache_state_from_hit(
     hit: Option<PageCacheKey>,
     requested: PageCacheKey,
@@ -976,6 +974,9 @@ pub(in crate::app) fn page_cache_state_from_hit(
         Ordering::Greater => perf::PageCacheState::DecodedFallback,
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod prefetch_depth_tests {

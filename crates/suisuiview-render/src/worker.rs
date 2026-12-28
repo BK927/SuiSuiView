@@ -61,7 +61,7 @@ pub use resize::{color_image_within_texture_limit, fit_size_within_limit};
 #[cfg(all(windows, feature = "format-wic"))]
 pub use wic::installed_system_codec_extensions;
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use prepare::record_prepare_stage;
 use prepare::{
     decoded_byte_size, image_reader, prepared_page_from_luma, prepared_page_from_rgba,

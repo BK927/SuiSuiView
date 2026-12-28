@@ -6,11 +6,13 @@ use std::time::{Duration, Instant};
 use suisuiview_foundation::effects::{
     apply_effects_to_image, ImageFilter, ViewEffects, ViewTransform,
 };
-use suisuiview_render::gpu_effect::{image_diff, GpuEffectBench};
 use suisuiview_render::worker::{
     clamp_target_long_edge, prepare_image_with_strategy, DecodeStrategy,
 };
 use suisuiview_source::source::open_source_from_path;
+
+pub mod gpu;
+use gpu::{image_diff, GpuEffectBench};
 
 #[derive(Debug, Serialize)]
 pub struct EffectBenchReport {

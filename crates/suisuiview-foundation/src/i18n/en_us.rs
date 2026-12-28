@@ -130,7 +130,6 @@ pub(super) const CATALOG_EN_US: &[(&str, &str)] = &[
     ("state.off", "Off"),
     ("state.on", "On"),
     ("state.experimental", "Experimental"),
-    ("state.slow", "Slow"),
     ("state.manual", "Custom"),
     ("state.cache.saver", "Saver"),
     ("state.cache.standard", "Standard"),

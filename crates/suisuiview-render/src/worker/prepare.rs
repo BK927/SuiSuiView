@@ -13,10 +13,10 @@ use std::time::{Duration, Instant};
 use suisuiview_foundation::decoder_backend::{self, DecoderFormat};
 use suisuiview_foundation::formats::unsupported_content_for_bytes;
 use suisuiview_foundation::limits::{MAX_DECODED_IMAGE_BYTES, MAX_DECODE_DIMENSION};
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use suisuiview_foundation::{perf_trace, perf_trace::PerfField};
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 pub(in crate::worker) fn record_prepare_stage(
     stage: &'static str,
     backend: DecodeBackend,
@@ -69,20 +69,20 @@ pub(in crate::worker) fn prepare_page_with_perf(
     decode_ahead: bool,
     measure_prepare_timing: bool,
 ) -> Result<PreparedPageWithTiming, PageError> {
-    #[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+    #[cfg(not(feature = "perf-diagnostics"))]
     let _ = (book_epoch, decode_ahead);
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    #[cfg(feature = "perf-diagnostics")]
     let _ = measure_prepare_timing;
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    #[cfg(feature = "perf-diagnostics")]
     let prepare_started = Instant::now();
-    #[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+    #[cfg(not(feature = "perf-diagnostics"))]
     let prepare_started = measure_prepare_timing.then(Instant::now);
     let prepared = prepare_image_with_options(bytes, job.target_long_edge, decode);
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    #[cfg(feature = "perf-diagnostics")]
     let prepare_duration = Some(prepare_started.elapsed());
-    #[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+    #[cfg(not(feature = "perf-diagnostics"))]
     let prepare_duration = prepare_started.map(|started| started.elapsed());
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    #[cfg(feature = "perf-diagnostics")]
     perf_trace::record_duration_if_at_least(
         "page_prepare",
         prepare_duration.expect("diagnostic prepare timing should be recorded"),

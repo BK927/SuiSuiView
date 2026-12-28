@@ -1,7 +1,7 @@
 //! Creation and attachment-format changes for the shared paint resources.
 use super::passes::EffectOutput;
 use super::pipelines::EffectPipelines;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use super::pools::texture_format_label;
 use super::pools::INTERMEDIATE_TEXTURE_FORMAT;
 use super::{
@@ -9,13 +9,13 @@ use super::{
     GPU_SOURCE_TEXTURE_BUDGET_BYTES,
 };
 use crate::app::realtime_sr::RealtimeSrResources;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use crate::core::perf_trace::{self, PerfField};
 use lru::LruCache;
 use std::num::NonZeroUsize;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::Instant;
 
 impl GpuPaintResources {
@@ -25,7 +25,7 @@ impl GpuPaintResources {
     }
 
     pub(super) fn with_pipelines(device: &wgpu::Device, pipelines: EffectPipelines) -> Self {
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let started = Instant::now();
         let EffectPipelines {
             target_format,
@@ -81,7 +81,7 @@ impl GpuPaintResources {
             #[cfg(test)]
             params_buffer_creations: AtomicUsize::new(0),
         };
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         perf_trace::record_duration(
             "gpu_paint_resources_create",
             started.elapsed(),

@@ -1,10 +1,10 @@
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use crate::core::perf_trace::{self, PerfField};
 use crate::core::state::WgpuUpscaleMethod;
 use crossbeam_channel::{bounded, Receiver, TryRecvError};
 use std::borrow::Cow;
 use std::thread;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::{Duration, Instant};
 use suisuiview_render::cunny_passes::{
     CunnyPassSpec, CUNNY_INPUT_SLOTS, CUNNY_OUTPUT_SLOTS, CUNNY_VARIANTS, DUMMY_OUT0, DUMMY_READ,
@@ -603,7 +603,7 @@ fn compile_cunny_pipelines(
     shader: &'static str,
     entry_points: &'static [&'static str],
 ) -> Vec<wgpu::ComputePipeline> {
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    #[cfg(feature = "perf-diagnostics")]
     let compile_started = Instant::now();
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(name),
@@ -622,7 +622,7 @@ fn compile_cunny_pipelines(
             })
         })
         .collect();
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    #[cfg(feature = "perf-diagnostics")]
     perf_trace::record_duration_if_at_least(
         "realtime_sr_pipeline_compile",
         compile_started.elapsed(),

@@ -4,7 +4,7 @@ use crate::core::deband::ResolvedDeband;
 use crate::core::source::PageId;
 use crate::core::worker::DecodeOptions;
 use egui::{pos2, vec2};
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::Duration;
 
 #[test]
@@ -481,14 +481,6 @@ fn post_realtime_sr_downscale_preserves_requested_filter() {
     assert_eq!(
         post_realtime_sr_downscale_method(
             [2048, 2048],
-            [1536, 1536],
-            WgpuDownscaleMethod::HardwareMipmapLinear
-        ),
-        WgpuDownscaleMethod::HardwareMipmapLinear
-    );
-    assert_eq!(
-        post_realtime_sr_downscale_method(
-            [2048, 2048],
             [3072, 3072],
             WgpuDownscaleMethod::PyramidLanczos3
         ),
@@ -539,13 +531,12 @@ fn mip_helpers_match_expected_floor_chain() {
 #[test]
 #[ignore = "requires a local WGPU adapter and reads back large render targets"]
 fn wgpu_pyramid_downscalers_render_nonblank_output() {
+    // A zoom in motion draws from the hardware mip chain instead of the filter.
     let cases = [
-        WgpuDownscaleMethod::HardwareMipmapLinear,
-        WgpuDownscaleMethod::PyramidBoxTent,
-        WgpuDownscaleMethod::PyramidHamming,
-        WgpuDownscaleMethod::PyramidMitchell,
-        WgpuDownscaleMethod::PyramidLanczos2,
-        WgpuDownscaleMethod::PyramidLanczos3,
+        (WgpuDownscaleMethod::PyramidHamming, false),
+        (WgpuDownscaleMethod::PyramidMitchell, false),
+        (WgpuDownscaleMethod::PyramidLanczos3, false),
+        (WgpuDownscaleMethod::PyramidLanczos3, true),
     ];
     pollster::block_on(async {
         let Some((device, queue)) = smoke_device().await else {
@@ -553,12 +544,19 @@ fn wgpu_pyramid_downscalers_render_nonblank_output() {
             return;
         };
         for source_size in [[2048, 2048], [4096, 4096]] {
-            for downscaler in cases {
+            for (downscaler, zoom_in_motion) in cases {
                 assert!(
-                    render_downscale_smoke(&device, &queue, source_size, downscaler),
-                    "{} {:?} -> 1024x1024 produced a blank output",
+                    render_downscale_smoke(
+                        &device,
+                        &queue,
+                        source_size,
+                        downscaler,
+                        zoom_in_motion
+                    ),
+                    "{} {:?} -> 1024x1024 (zoom in motion: {}) produced a blank output",
                     downscaler.token(),
-                    source_size
+                    source_size,
+                    zoom_in_motion
                 );
             }
         }
@@ -584,7 +582,8 @@ fn wgpu_default_downscaler_timing_probe() {
                         &device,
                         &queue,
                         &mut fixture,
-                        downscaler
+                        downscaler,
+                        false
                     ));
                 }
                 let mut samples = Vec::with_capacity(12);
@@ -594,7 +593,8 @@ fn wgpu_default_downscaler_timing_probe() {
                         &device,
                         &queue,
                         &mut fixture,
-                        downscaler
+                        downscaler,
+                        false
                     ));
                     samples.push(started.elapsed().as_secs_f64() * 1000.0);
                 }
@@ -680,9 +680,10 @@ fn render_downscale_smoke(
     queue: &wgpu::Queue,
     source_size: [usize; 2],
     downscaler: WgpuDownscaleMethod,
+    zoom_in_motion: bool,
 ) -> bool {
     let mut fixture = DownscaleSmokeFixture::new(device, queue, source_size);
-    render_downscale_frame(device, queue, &mut fixture, downscaler)
+    render_downscale_frame(device, queue, &mut fixture, downscaler, zoom_in_motion)
 }
 
 pub(super) struct DownscaleSmokeFixture {
@@ -721,6 +722,7 @@ fn render_downscale_frame(
     queue: &wgpu::Queue,
     fixture: &mut DownscaleSmokeFixture,
     downscaler: WgpuDownscaleMethod,
+    zoom_in_motion: bool,
 ) -> bool {
     let output_size = fixture.source_size;
     render_gpu_frame(
@@ -731,6 +733,7 @@ fn render_downscale_frame(
         [1024, 1024],
         WgpuUpscaleMethod::None,
         downscaler,
+        zoom_in_motion,
     )
 }
 
@@ -751,9 +754,11 @@ fn render_realtime_sr_frame(
         target_size,
         upscaler,
         downscaler,
+        false,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_gpu_frame(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -762,6 +767,7 @@ fn render_gpu_frame(
     target_size: [u32; 2],
     upscaler: WgpuUpscaleMethod,
     downscaler: WgpuDownscaleMethod,
+    zoom_in_motion: bool,
 ) -> bool {
     let pixels = capture_gpu_frame(
         device,
@@ -771,6 +777,7 @@ fn render_gpu_frame(
         target_size,
         upscaler,
         downscaler,
+        zoom_in_motion,
     );
     pixels
         .as_chunks::<4>().0.iter()
@@ -779,6 +786,7 @@ fn render_gpu_frame(
 
 /// Render one composite frame through the real paint chain and return the
 /// tightly packed (unpadded) RGBA8 output of `target_size`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn capture_gpu_frame(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -787,6 +795,7 @@ pub(super) fn capture_gpu_frame(
     target_size: [u32; 2],
     upscaler: WgpuUpscaleMethod,
     downscaler: WgpuDownscaleMethod,
+    zoom_in_motion: bool,
 ) -> Vec<u8> {
     let resources = &mut fixture.resources;
     let source_key = fixture.source_key;
@@ -819,7 +828,7 @@ pub(super) fn capture_gpu_frame(
             full_size: target_size,
         },
         1.0,
-        false,
+        zoom_in_motion,
         false,
         ResolvedDeband::Off,
         &egui::Context::default(),
@@ -920,7 +929,7 @@ pub(super) fn render_draw_state(
     }
     drop(mapped);
     readback.unmap();
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    #[cfg(feature = "perf-diagnostics")]
     {
         let _ = crate::core::perf_trace::flush_timeout(Duration::from_secs(2));
     }
@@ -1103,6 +1112,7 @@ fn wgpu_translucent_pixels_keep_their_color_through_intermediate_passes() {
             target_size,
             WgpuUpscaleMethod::None,
             WgpuDownscaleMethod::PyramidLanczos3,
+            false,
         );
         let width = target_size[0] as usize;
         let center = ((target_size[1] as usize / 2) * width + width / 2) * 4;
@@ -1145,6 +1155,7 @@ fn wgpu_downscale_transparent_edge_avoids_dark_halo() {
             target_size,
             WgpuUpscaleMethod::None,
             WgpuDownscaleMethod::PyramidLanczos3,
+            false,
         );
         // Over a transparent target, clean straight-alpha white [255,255,255,a]
         // alpha-blends to [a, a, a, a]; straight-alpha dark-halo bleeds black in
@@ -1187,6 +1198,7 @@ fn wgpu_clipped_downscale_matches_unclipped_slice() {
             full_size,
             WgpuUpscaleMethod::None,
             WgpuDownscaleMethod::PyramidLanczos3,
+            false,
         );
         let resources = &mut fixture.resources;
         let source_key = fixture.source_key;
@@ -1262,6 +1274,7 @@ fn wgpu_output_dither_mixes_levels_and_tracks_ramp() {
             target_size,
             WgpuUpscaleMethod::None,
             WgpuDownscaleMethod::PyramidLanczos3,
+            false,
         );
         let width = target_size[0] as usize;
         let height = target_size[1] as usize;

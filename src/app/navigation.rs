@@ -1,4 +1,4 @@
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use super::perf;
 use super::{
     transition_screen_sign, worker_center_page_for_mode, EdgePrompt, OpenOrigin, PageTurnKind,
@@ -309,7 +309,7 @@ impl SuiSuiViewApp {
             Some(OpenOrigin::Folder | OpenOrigin::SingleImage) => {
                 self.settings.image_edge_page_action
             }
-            None => self.settings.edge_page_action,
+            None => EdgePageAction::Stop,
         }
     }
 
@@ -424,17 +424,17 @@ impl SuiSuiViewApp {
         direction: NavigationDirection,
         kind: PageTurnKind,
     ) {
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let turn_started = Instant::now();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let cache_state = self
             .page_key_at(target, self.session.target_long_edge)
             .map_or(perf::PageCacheState::Miss, |requested_key| {
                 self.page_turn_cache_state(requested_key)
             });
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         perf::record_page_turn_request(cache_state, target, self.session.target_long_edge);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         if cache_state.cached() {
             self.session.page_turn_started_at = None;
             perf::record_page_turn_ready(
@@ -446,7 +446,7 @@ impl SuiSuiViewApp {
         } else {
             self.session.page_turn_started_at = Some((target, turn_started));
         }
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         self.record_cache_snapshot("page_turn");
 
         if !self.page_turn_target_ready(target) {
@@ -586,7 +586,7 @@ impl SuiSuiViewApp {
         self.session.queued_page_turns = None;
         self.session.page_turn_paint_hold = false;
         self.restore_phase_on_screen();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         {
             self.session.page_turn_started_at = None;
         }
@@ -728,12 +728,12 @@ impl SuiSuiViewApp {
             PageTurnKind::Jump
         };
         self.session.last_nav_direction = direction;
-        self.session.pan = Vec2::ZERO;
+        let previous_pan = std::mem::replace(&mut self.session.pan, Vec2::ZERO);
         // A zoom from now on must not scale from the outgoing page's place.
         self.session.painted_spread = None;
         self.session.zoom_from = None;
 
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         if self
             .session
             .page_turn_started_at
@@ -759,6 +759,7 @@ impl SuiSuiViewApp {
         if transition_style != PageTransitionStyle::None {
             self.session.transition = Some(Transition {
                 from_indices: previous_indices,
+                from_pan: previous_pan,
                 target_long_edge: self.session.target_long_edge,
                 started_at: Instant::now(),
                 screen_sign: transition_screen_sign(self.reading_direction, direction),

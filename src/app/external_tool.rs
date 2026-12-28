@@ -358,9 +358,20 @@ impl SuiSuiViewApp {
             });
         let Some(tool) = tool else {
             if self.external_tool.tool.is_some() {
-                // Pictures stay with the book, so turning the tool off and on
-                // compares at once.
                 self.restart_external_tool();
+            }
+            if !self.session.tool_pages.pictures.is_empty() {
+                // Pictures stay as long as the pages do, so turning the tool
+                // off and on compares at once. Whoever reads on without it
+                // needs the memory more.
+                let on_screen = self.visible_page_indices();
+                match &self.external_tool.settled {
+                    Some((pages, _)) if *pages != on_screen => {
+                        self.session.tool_pages.pictures.clear();
+                    }
+                    Some(_) => {}
+                    None => self.external_tool.settled = Some((on_screen, Instant::now())),
+                }
             }
             return;
         };

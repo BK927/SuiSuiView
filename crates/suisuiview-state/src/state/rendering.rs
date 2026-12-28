@@ -11,13 +11,6 @@ pub enum RendererMode {
 impl RendererMode {
     pub const ALL: [Self; 2] = [Self::LowMemoryGlow, Self::Wgpu];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Wgpu => "고급 GPU 효과 (WGPU)",
-            Self::LowMemoryGlow => "저메모리 (OpenGL)",
-        }
-    }
-
     pub fn label_i18n(self, i18n: I18n) -> String {
         match self {
             Self::Wgpu => i18n.text("label.renderer.wgpu"),

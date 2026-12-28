@@ -6,7 +6,6 @@ publish = false
 
 # Enabled through the root package's features of the same names.
 [features]
-perf-dev = ["suisuiview-foundation/perf-dev"]
 perf-diagnostics = ["suisuiview-foundation/perf-diagnostics"]
 
 [dependencies]

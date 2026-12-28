@@ -2,7 +2,7 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(
-    not(any(feature = "perf-dev", feature = "perf-diagnostics")),
+    not(feature = "perf-diagnostics"),
     allow(dead_code)
 )]
 pub enum PerfField {
@@ -35,7 +35,7 @@ pub fn flush_timeout(timeout: Duration) -> bool {
     imp::flush_timeout(timeout)
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 mod imp {
     use super::PerfField;
     use crossbeam_channel::{bounded, unbounded, Sender};
@@ -169,7 +169,7 @@ mod imp {
     }
 }
 
-#[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+#[cfg(not(feature = "perf-diagnostics"))]
 mod imp {
     use super::PerfField;
     use std::time::Duration;

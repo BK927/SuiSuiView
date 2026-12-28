@@ -86,6 +86,7 @@ fn separable_downscale_scratch_is_not_pinned_by_the_draw_state() {
                 target,
                 WgpuUpscaleMethod::None,
                 downscaler,
+                false,
             )
         };
 
@@ -249,6 +250,7 @@ fn large_page_downscale_matches_cpu_lanczos3_at_2_4x() {
             target,
             WgpuUpscaleMethod::None,
             WgpuDownscaleMethod::PyramidLanczos3,
+            false,
         );
         // Against exact Lanczos3 (its full 7.2px support): the fallback's 4px tap
         // window truncates the kernel by up to 3 levels on this grating, the

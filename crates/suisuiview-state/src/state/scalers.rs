@@ -113,142 +113,57 @@ impl From<ResizeFilter> for CpuScaleFilter {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum WgpuDownscaleMethod {
-    Nearest,
     Bilinear,
-    Box,
     Hamming,
-    CatmullRom,
     Mitchell,
-    Lanczos2,
     Lanczos3,
+    /// Names what a zoom in motion draws with; never requested.
     HardwareMipmapLinear,
-    PyramidBoxTent,
     PyramidHamming,
     PyramidMitchell,
-    PyramidLanczos2,
     #[default]
     PyramidLanczos3,
 }
 
-/// The single display-downscaler used everywhere. Measurement showed the
-/// quality-first pyramid Lanczos3 is the right default for all content (per-frame
-/// cost differences are ~1ms), so the option is no longer user-configurable.
-pub const WGPU_DOWNSCALE_METHOD: WgpuDownscaleMethod = WgpuDownscaleMethod::PyramidLanczos3;
-/// Fixed CPU display-downscale filter (option retired 2026-07-09): measured on
-/// real webtoon pages, the quality family (CatmullRom/Lanczos2/3) is
-/// indistinguishable (SSIM >= 0.9989) and the whole sweep costs ~2ms/page once
-/// per page+zoom, so no tradeoff earns a user choice. CatmullRom over Lanczos3
-/// because the still-WebP scaled-decode fast path (worker/webp.rs) only engages
-/// for Hamming/CatmullRom, it is ~16% cheaper, and it matches the CPU upscaler
-/// default.
-pub const CPU_DOWNSCALE_FILTER: CpuScaleFilter = CpuScaleFilter::CatmullRom;
-
 impl WgpuDownscaleMethod {
-    pub const ALL: [Self; 14] = [
-        Self::Nearest,
-        Self::Bilinear,
-        Self::Box,
-        Self::Hamming,
-        Self::CatmullRom,
-        Self::Mitchell,
-        Self::Lanczos2,
-        Self::Lanczos3,
-        Self::HardwareMipmapLinear,
-        Self::PyramidBoxTent,
-        Self::PyramidHamming,
-        Self::PyramidMitchell,
-        Self::PyramidLanczos2,
-        Self::PyramidLanczos3,
-    ];
-
-    /// The subset of methods exposed as user-facing choices in the settings UI,
-    /// quick-pick pool, and top-bar filter. `ALL` remains the full set for
-    /// internal logic and tests. Serialization stays backward compatible: every
-    /// `ALL` variant still deserializes; non-selectable ones are folded onto a
-    /// `SELECTABLE` member by [`selectable_fallback`](Self::selectable_fallback)
-    /// during settings sanitize.
-    pub const SELECTABLE: [Self; 6] = [
-        Self::Bilinear,
-        Self::Hamming,
-        Self::CatmullRom,
-        Self::Lanczos3,
-        Self::PyramidHamming,
-        Self::PyramidLanczos3,
-    ];
-
-    /// Maps any method onto a [`SELECTABLE`](Self::SELECTABLE) member, preserving
-    /// perceptual/cost intent. `SELECTABLE` members map to themselves.
-    /// `HardwareMipmapLinear` folds to `Bilinear` (not a pyramid) to preserve its
-    /// low cost and avoid a zoom regression on low-end GPUs.
-    pub fn selectable_fallback(self) -> Self {
-        match self {
-            Self::Nearest => Self::Bilinear,
-            Self::Box => Self::Hamming,
-            Self::Mitchell => Self::CatmullRom,
-            Self::Lanczos2 => Self::Lanczos3,
-            Self::HardwareMipmapLinear => Self::Bilinear,
-            Self::PyramidBoxTent => Self::PyramidHamming,
-            Self::PyramidMitchell => Self::PyramidLanczos3,
-            Self::PyramidLanczos2 => Self::PyramidLanczos3,
-            selectable => selectable,
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
-            Self::Nearest => "Nearest",
             Self::Bilinear => "Bilinear",
-            Self::Box => "Box / Area",
             Self::Hamming => "Hamming",
-            Self::CatmullRom => "CatmullRom",
             Self::Mitchell => "Mitchell",
-            Self::Lanczos2 => "Lanczos2",
             Self::Lanczos3 => "Lanczos3",
             Self::HardwareMipmapLinear => "Hardware Mipmap Linear",
-            Self::PyramidBoxTent => "Pyramid Box/Tent",
             Self::PyramidHamming => "Pyramid + Hamming",
             Self::PyramidMitchell => "Pyramid + Mitchell",
-            Self::PyramidLanczos2 => "Pyramid + Lanczos2",
             Self::PyramidLanczos3 => "Pyramid + Lanczos3",
         }
     }
 
     pub fn token(self) -> &'static str {
         match self {
-            Self::Nearest => "nearest",
             Self::Bilinear => "bilinear",
-            Self::Box => "box",
             Self::Hamming => "hamming",
-            Self::CatmullRom => "catmullrom",
             Self::Mitchell => "mitchell",
-            Self::Lanczos2 => "lanczos2",
             Self::Lanczos3 => "lanczos3",
             Self::HardwareMipmapLinear => "hardware_mipmap_linear",
-            Self::PyramidBoxTent => "pyramid_box_tent",
             Self::PyramidHamming => "pyramid_hamming",
             Self::PyramidMitchell => "pyramid_mitchell",
-            Self::PyramidLanczos2 => "pyramid_lanczos2",
             Self::PyramidLanczos3 => "pyramid_lanczos3",
         }
     }
 
+    /// The kernel numbers `gpu_effect.wgsl` knows.
     pub fn shader_method_id(self) -> u32 {
         match self {
-            Self::Nearest => 1,
             Self::Bilinear => 2,
-            Self::Box => 3,
             Self::Hamming => 4,
-            Self::CatmullRom => 5,
             Self::Mitchell => 6,
-            Self::Lanczos2 => 7,
             Self::Lanczos3 => 8,
             Self::HardwareMipmapLinear => Self::Bilinear.shader_method_id(),
-            Self::PyramidBoxTent => Self::Bilinear.shader_method_id(),
             Self::PyramidHamming => Self::Hamming.shader_method_id(),
             Self::PyramidMitchell => Self::Mitchell.shader_method_id(),
-            Self::PyramidLanczos2 => Self::Lanczos2.shader_method_id(),
             Self::PyramidLanczos3 => Self::Lanczos3.shader_method_id(),
         }
     }
@@ -256,10 +171,8 @@ impl WgpuDownscaleMethod {
     pub fn base_filter(self) -> Self {
         match self {
             Self::HardwareMipmapLinear => Self::Bilinear,
-            Self::PyramidBoxTent => Self::Bilinear,
             Self::PyramidHamming => Self::Hamming,
             Self::PyramidMitchell => Self::Mitchell,
-            Self::PyramidLanczos2 => Self::Lanczos2,
             Self::PyramidLanczos3 => Self::Lanczos3,
             filter => filter,
         }
@@ -267,14 +180,10 @@ impl WgpuDownscaleMethod {
 
     pub fn pyramid_stage_filter(self) -> Self {
         match self {
-            Self::PyramidBoxTent => Self::Box,
             // Coarse >4x pre-halving stages use non-ringing Hamming so negative
             // lobes (Lanczos / Mitchell) never stack before the final separable
             // pass applies `base_filter()`.
-            Self::PyramidHamming
-            | Self::PyramidMitchell
-            | Self::PyramidLanczos2
-            | Self::PyramidLanczos3 => Self::Hamming,
+            Self::PyramidHamming | Self::PyramidMitchell | Self::PyramidLanczos3 => Self::Hamming,
             filter => filter,
         }
     }
@@ -282,16 +191,8 @@ impl WgpuDownscaleMethod {
     pub fn is_pyramid(self) -> bool {
         matches!(
             self,
-            Self::PyramidBoxTent
-                | Self::PyramidHamming
-                | Self::PyramidMitchell
-                | Self::PyramidLanczos2
-                | Self::PyramidLanczos3
+            Self::PyramidHamming | Self::PyramidMitchell | Self::PyramidLanczos3
         )
-    }
-
-    pub fn is_hardware_mipmap(self) -> bool {
-        matches!(self, Self::HardwareMipmapLinear)
     }
 
     pub fn resolve_for_downscale(self, output_size: [usize; 2], target_size: [u32; 2]) -> Self {

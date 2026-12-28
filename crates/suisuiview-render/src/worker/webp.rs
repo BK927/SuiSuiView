@@ -7,7 +7,7 @@ use libwebp_sys::{
     VP8StatusCode, WebPBitstreamFeatures, WebPDecode, WebPDecoderConfig, WebPGetFeatures,
     WebPRGBABuffer, WEBP_CSP_MODE,
 };
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::Instant;
 
 /// Decodes straight into the display-size RGBA buffer, shrinking on the way
@@ -59,10 +59,10 @@ pub(super) fn prepare_image_with_scaled_libwebp(
         DecodeBackend::LibWebp
     };
 
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    #[cfg(feature = "perf-diagnostics")]
     let decode_started = Instant::now();
     let raw = decode_rgba(bytes, display_width, display_height, scaled)?;
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    #[cfg(feature = "perf-diagnostics")]
     super::record_prepare_stage(
         if scaled {
             "libwebp_scaled_decode"

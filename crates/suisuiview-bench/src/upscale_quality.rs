@@ -1,11 +1,11 @@
 use crate::upscale_bench::{gpu::GpuUpscaleBench, gpu_methods_for_filter};
-use crate::worker::clamp_target_long_edge;
 use egui::ColorImage;
 use image::{imageops::FilterType, RgbaImage};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use suisuiview_render::worker::clamp_target_long_edge;
 use suisuiview_source::source::open_source_from_path;
 use suisuiview_state::state::{ResizeFilter, WgpuUpscaleMethod};
 

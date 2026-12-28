@@ -1,5 +1,5 @@
 use super::temp_test_dir;
-use crate::plugin::manifest::{ManifestError, SourceKind};
+use crate::plugin::manifest::ManifestError;
 use crate::plugin::registry::{PluginRegistry, ProblemReason};
 use serde_json::{json, Value};
 use std::fs;
@@ -96,8 +96,6 @@ fn scan_loads_valid_plugins_and_reports_the_rest() {
     let (plugin, source) = registry.source_for_extension(".CBA").unwrap();
     assert_eq!((plugin.id(), source.id.as_str()), ("good.ace", "ace"));
     assert!(registry.source_for_extension("zip").is_none());
-    let (plugin, source) = registry.source_for_scheme("arca").unwrap();
-    assert_eq!((plugin.id(), source.kind()), ("remote", SourceKind::Remote));
 
     let launcher = registry.get("good.ace").unwrap().launcher().unwrap();
     assert_eq!(

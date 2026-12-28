@@ -6,7 +6,7 @@ use lru::LruCache;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use suisuiview_foundation::{perf_trace, perf_trace::PerfField};
 use suisuiview_source::source::{PageId, PageReadHint, SharedSource};
 
@@ -207,6 +207,13 @@ pub(super) fn next_job(
         if options.app_cache_covers(page_id, job.target_long_edge) {
             return false;
         }
+        // Answered without its bytes; a read for it would hold the only lane.
+        if options
+            .app_native_page(published_app_cache_hints, page_id, job.target_long_edge)
+            .is_some()
+        {
+            return false;
+        }
         !should_skip_published_app_cache_hint(
             published_app_cache_hints,
             is_visible_page_index(job.index, center, visible_pages),
@@ -285,7 +292,7 @@ pub(super) fn clear_pending(pending: &mut Option<ReadAhead>, reason: &'static st
     }
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 pub(super) fn record_page_read(
     index: usize,
     book_epoch: usize,
@@ -319,7 +326,7 @@ pub(super) fn record_page_read(
     );
 }
 
-#[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+#[cfg(not(feature = "perf-diagnostics"))]
 pub(super) fn record_page_read(
     _index: usize,
     _book_epoch: usize,
@@ -331,13 +338,13 @@ pub(super) fn record_page_read(
 ) {
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 fn size_hint_to_usize(size: Option<u64>) -> usize {
     size.and_then(|size| usize::try_from(size).ok())
         .unwrap_or_default()
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 fn record_join_wait(
     index: usize,
     book_epoch: usize,
@@ -358,7 +365,7 @@ fn record_join_wait(
     );
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 fn record_detach(index: usize, book_epoch: usize, reason: &'static str) {
     perf_trace::record_duration(
         "page_read_ahead_detach",
@@ -371,10 +378,10 @@ fn record_detach(index: usize, book_epoch: usize, reason: &'static str) {
     );
 }
 
-#[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+#[cfg(not(feature = "perf-diagnostics"))]
 fn record_detach(_index: usize, _book_epoch: usize, _reason: &'static str) {}
 
-#[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+#[cfg(not(feature = "perf-diagnostics"))]
 fn record_join_wait(
     _index: usize,
     _book_epoch: usize,

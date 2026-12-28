@@ -12,14 +12,6 @@ pub enum DecodeMode {
 impl DecodeMode {
     pub const ALL: [Self; 3] = [Self::AutoFast, Self::Compatibility, Self::Custom];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::AutoFast => "Auto Fast",
-            Self::Compatibility => "호환성 우선",
-            Self::Custom => "커스텀",
-        }
-    }
-
     pub fn label_i18n(self, i18n: I18n) -> String {
         match self {
             Self::AutoFast => i18n.text("label.decode.auto_fast"),

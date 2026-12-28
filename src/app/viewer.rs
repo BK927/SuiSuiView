@@ -16,7 +16,7 @@ use egui::{
 };
 use std::sync::Arc;
 use std::time::Duration;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::Instant;
 
 mod interaction;
@@ -29,8 +29,6 @@ mod transition;
 pub(in crate::app) use interaction::{
     target_long_edge_for_view, OriginalPageSize, ViewTargetSettle,
 };
-#[cfg(test)]
-pub(in crate::app) use model::relative_difference;
 pub(in crate::app) use model::{
     double_spread_indices, ordered_spread_indices, page_visual_size,
     smart_spread_indices_for_metrics, spread_natural_size, worker_center_page_for_mode,
@@ -232,7 +230,7 @@ impl SuiSuiViewApp {
             // holds still lets them settle into the GPU quality caches.
             ctx.request_repaint();
         }
-        self.paint_pending_gpu_original_inspection_cleanup(&painter, rect);
+        self.paint_pending_gpu_cleanup(&painter, rect);
 
         painter.rect_filled(rect, 0.0, ui::theme::VIEWER_BG);
         if self.settings.show_main_border {
@@ -308,7 +306,8 @@ impl SuiSuiViewApp {
                     viewport: rect,
                     indices: &transition.from_indices,
                     target_long_edge: transition.target_long_edge,
-                    offset: paint.from_offset,
+                    // The turn reset the pan, and a drag moves the new page only.
+                    offset: paint.from_offset + transition.from_pan - self.session.pan,
                     scale: paint.from_scale,
                     alpha: paint.from_alpha,
                     allow_kernel: false,
@@ -954,8 +953,11 @@ fn filename_overlay_text(source: &dyn BookSource, page: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::filename_overlay_text;
+    use super::{filename_overlay_text, PageTransitionStyle, ViewMode};
+    use crate::app::test_app::{dummy_page, strip_test_app, temp_test_dir, viewer_pass};
     use crate::core::source::{BookSource, SourceError};
+    use crate::core::worker::NavigationDirection;
+    use egui::Vec2;
     use std::path::{Path, PathBuf};
 
     struct OnePageBook {
@@ -1006,5 +1008,44 @@ mod tests {
         };
         assert_eq!(filename_overlay_text(&archive, 0), "Book One | 012.jpg");
         assert_eq!(filename_overlay_text(&archive, 5), "Book One");
+    }
+
+    /// The textures live in the renderer and not in the session.
+    #[test]
+    fn a_closed_book_has_its_textures_freed_with_the_next_frame() {
+        let dir = temp_test_dir("gpu-book-cleanup");
+        let (mut app, ctx, _) = strip_test_app(&dir, "cleanup-book", 2, false);
+        app.view_mode = ViewMode::Single;
+        viewer_pass(&mut app, &ctx, vec![], 1.0, false);
+        assert!(!app.pending_gpu_book_cleanup);
+        app.close_book("closed");
+        assert!(app.pending_gpu_book_cleanup);
+        // Also with no book open.
+        viewer_pass(&mut app, &ctx, vec![], 1.1, false);
+        assert!(!app.pending_gpu_book_cleanup);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The turn moves the new page to the middle, not the old one.
+    #[test]
+    fn a_dragged_page_leaves_from_where_it_is() {
+        let dir = temp_test_dir("transition-pan");
+        let (mut app, _ctx, _) = strip_test_app(&dir, "pan-book", 2, false);
+        app.view_mode = ViewMode::Single;
+        app.settings
+            .set_page_transition_style(PageTransitionStyle::Fade);
+        let target = app.session.target_long_edge;
+        let next = app.page_key_at(1, target).unwrap();
+        app.session.decoded_pages.put(next, dummy_page(target));
+        let dragged = Vec2::new(40.0, -30.0);
+        app.session.pan = dragged;
+        app.jump_to_page(1, NavigationDirection::Forward);
+        assert_eq!(app.session.current_page, 1);
+        assert_eq!(app.session.pan, Vec2::ZERO);
+        let transition = app.session.transition.as_ref().expect("a transition");
+        assert_eq!(transition.from_pan, dragged);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -304,6 +304,68 @@ fn reading_on_decodes_each_prefetched_page_once() {
     assert!(worker.request_shutdown_within(TIMEOUT));
 }
 
+/// The first zoom step asks for a larger target. A page that is already at its
+/// own full size below the old one is answered with the pixels the app has.
+#[test]
+fn a_larger_target_decodes_only_the_pages_it_changes() {
+    #[cfg_attr(not(feature = "format-svg"), allow(unused_mut))]
+    let mut cases = vec![
+        (FixtureSource::new("small", 2, 600), 1),
+        // It may just as well have been reduced to the target.
+        (FixtureSource::new("exact", 2, 1024), 2),
+    ];
+    #[cfg(feature = "format-svg")]
+    {
+        let mut drawing = FixtureSource::new("drawing", 2, 8);
+        drawing.encoded = br##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><rect width="300" height="100" fill="#123456"/></svg>"##.to_vec();
+        cases.push((drawing, 2));
+    }
+    for (source, reads) in cases {
+        let source = Arc::new(source);
+        let mut worker = PageWorker::new(Default::default());
+        let request = |app_cached_pages| WorkerOptions {
+            cache_bytes: 64 * 1024 * 1024,
+            app_cached_pages,
+            ..options(true)
+        };
+        let forward = NavigationDirection::Forward;
+        worker.load_book(source.clone(), 0, forward, 1024, 1, request(Vec::new()));
+        // The visible page and a prefetched one, kept as the app keeps them.
+        let mut pages = Vec::new();
+        let mut refs = Vec::new();
+        for event in receive_through(&worker, 1) {
+            let WorkerEvent::PageReady {
+                page_id,
+                page,
+                decode,
+                ..
+            } = event
+            else {
+                panic!("a synthetic page failed");
+            };
+            refs.push(CachedPageRef::new(
+                CachedPageKey::new(page_id, 1024, decode),
+                &page,
+            ));
+            pages.push(page);
+        }
+        worker.set_page(0, forward, 2048, 1, request(refs));
+        let events = receive_through(&worker, 1);
+        assert_eq!(events.len(), 2, "{}", source.book);
+        for (index, event) in events.iter().enumerate() {
+            let WorkerEvent::PageReady { page, .. } = event else {
+                panic!("a synthetic page failed");
+            };
+            assert_eq!(page.target_long_edge, 2048);
+            assert_eq!(source.count(index), reads, "{}", source.book);
+            let before = pages[index].pixels.as_slice().as_ptr();
+            let shared = before == page.pixels.as_slice().as_ptr();
+            assert_eq!(shared, reads == 1, "{}", source.book);
+        }
+        assert!(worker.request_shutdown_within(TIMEOUT));
+    }
+}
+
 #[test]
 fn expired_app_cache_observation_cannot_hide_a_visible_request() {
     for clear_worker_cache in [false, true] {

@@ -33,7 +33,7 @@ pub use bookmarks::{
     PageBookmarkEntry, PageBookmarkPathRebase, ReadingPosition,
 };
 pub use decoders::{DecodeMode, DecoderPreference, DecoderPreferences};
-pub use display::{GpuEffectMode, WgpuUpscaleMethod};
+pub use display::WgpuUpscaleMethod;
 pub use fast_start::FastStartFailureNotice;
 pub use input::{
     adopt_default_bindings_for_new_commands, default_key_bindings, default_mouse_bindings,
@@ -43,7 +43,6 @@ pub use open_prepare::{BookRecordAdoptionHint, PrepareBookForOpenError, Prepared
 pub use rendering::RendererMode;
 pub use scalers::{
     CpuScaleFilter, ResizeFilter, WgpuDownscaleMethod, WgpuScaleDirection, WgpuScalePlan,
-    CPU_DOWNSCALE_FILTER, WGPU_DOWNSCALE_METHOD,
 };
 pub use storage::startup::StartupProblem;
 pub use suisuiview_foundation::deband::DebandStrength;
@@ -69,13 +68,6 @@ pub enum ReadingDirection {
 }
 
 impl ReadingDirection {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::LeftToRight => "L -> R",
-            Self::RightToLeft => "R -> L",
-        }
-    }
-
     pub fn label_i18n(self, i18n: I18n) -> String {
         match self {
             Self::LeftToRight => i18n.text("label.reading.ltr"),
@@ -103,16 +95,6 @@ impl FitMode {
         Self::Manual,
     ];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::FitPage => "Fit",
-            Self::FitWidth => "Width",
-            Self::FitHeight => "Height",
-            Self::Original => "1:1",
-            Self::Manual => "Zoom",
-        }
-    }
-
     pub fn label_i18n(self, i18n: I18n) -> String {
         match self {
             Self::FitPage => i18n.text("label.fit.page"),
@@ -135,15 +117,6 @@ pub enum EdgePageAction {
 
 impl EdgePageAction {
     pub const ALL: [Self; 4] = [Self::Stop, Self::Ask, Self::Wrap, Self::NextBook];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Stop => "아무것도 하지 않음",
-            Self::Ask => "무엇을 할지 물어보기",
-            Self::Wrap => "다시 처음으로 돌아가기",
-            Self::NextBook => "다음/이전 폴더/파일로 넘어가기",
-        }
-    }
 
     pub fn label_i18n(self, i18n: I18n) -> String {
         match self {
@@ -248,14 +221,6 @@ pub enum LargeImageAnchor {
 impl LargeImageAnchor {
     pub const ALL: [Self; 3] = [Self::Center, Self::Top, Self::TopLeft];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Center => "Center",
-            Self::Top => "Top",
-            Self::TopLeft => "Top left",
-        }
-    }
-
     pub fn label_i18n(self, i18n: I18n) -> String {
         match self {
             Self::Center => i18n.text("label.anchor.center"),
@@ -274,13 +239,6 @@ pub enum WheelMode {
 
 impl WheelMode {
     pub const ALL: [Self; 2] = [Self::PageTurn, Self::ScrollWhenZoomed];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::PageTurn => "Page turn",
-            Self::ScrollWhenZoomed => "Scroll when zoomed",
-        }
-    }
 
     pub fn label_i18n(self, i18n: I18n) -> String {
         match self {
@@ -310,17 +268,6 @@ impl PageTransitionStyle {
         Self::ZoomFade,
         Self::BookFlip2d,
     ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::None => "없음",
-            Self::SlideFade => "슬라이드 + 페이드",
-            Self::Fade => "페이드",
-            Self::Push => "밀기",
-            Self::ZoomFade => "줌 페이드",
-            Self::BookFlip2d => "책장 넘김",
-        }
-    }
 
     pub fn label_i18n(self, i18n: I18n) -> String {
         match self {
@@ -372,8 +319,6 @@ pub struct AppSettings {
     pub pixel_grid_enabled: bool,
     #[serde(default = "default_pixel_grid_min_zoom_pct")]
     pub pixel_grid_min_zoom_pct: u32,
-    #[serde(default)]
-    pub edge_page_action: EdgePageAction,
     #[serde(default = "default_image_edge_page_action")]
     pub image_edge_page_action: EdgePageAction,
     #[serde(default = "default_archive_edge_page_action")]
@@ -400,14 +345,11 @@ pub struct AppSettings {
     #[serde(default = "default_cpu_upscale_filter")]
     pub cpu_upscale_filter: CpuScaleFilter,
     #[serde(default)]
-    pub gpu_effect_mode: GpuEffectMode,
-    #[serde(default)]
     pub renderer_mode: RendererMode,
-    /// Falls back to the default rather than failing the parse: `load` drops the
-    /// whole file on any deserialization error, so an upscaler that a later
-    /// version withdraws would otherwise take the window placement, the book
-    /// list and every other setting with it. `normalize_product_choices` is
-    /// what settles on the replacement.
+    /// Falls back to the default rather than failing the parse, so an upscaler
+    /// that a later version withdraws costs only this field; `tolerant` is the
+    /// second net, for every field. `normalize_product_choices` is what settles
+    /// on the replacement.
     #[serde(default, deserialize_with = "deserialize_known_upscale_method")]
     pub wgpu_upscale_method: WgpuUpscaleMethod,
     /// Debanding strength for the WGPU display path; `Off` by default.
@@ -438,10 +380,6 @@ pub struct AppSettings {
     pub large_image_anchor: LargeImageAnchor,
     #[serde(default)]
     pub remember_zoom_per_book: bool,
-    #[serde(default = "default_true")]
-    pub double_click_maximize: bool,
-    #[serde(default = "default_true")]
-    pub middle_click_fullscreen: bool,
     #[serde(default)]
     pub wheel_mode: WheelMode,
     #[serde(default = "default_strip_wheel_scroll_pct")]
@@ -516,9 +454,6 @@ impl AppSettings {
         if !self.wgpu_upscale_method.user_selectable() {
             self.wgpu_upscale_method = WgpuUpscaleMethod::Recommended;
         }
-        // There is no setting for this any more; a saved CpuOnly would silently
-        // turn off every GPU effect, upscaler and deband pass.
-        self.gpu_effect_mode = GpuEffectMode::Auto;
 
         self.fixed_2x_sr_min_scale_pct = self
             .fixed_2x_sr_min_scale_pct
@@ -617,7 +552,6 @@ impl Default for AppSettings {
             show_page_seek_bar: true,
             pixel_grid_enabled: false,
             pixel_grid_min_zoom_pct: default_pixel_grid_min_zoom_pct(),
-            edge_page_action: EdgePageAction::Stop,
             image_edge_page_action: EdgePageAction::Wrap,
             archive_edge_page_action: default_archive_edge_page_action(),
             decode_mode: DecodeMode::AutoFast,
@@ -630,7 +564,6 @@ impl Default for AppSettings {
             background_refine: false,
             monitor_color_management: false,
             cpu_upscale_filter: default_cpu_upscale_filter(),
-            gpu_effect_mode: GpuEffectMode::Auto,
             renderer_mode: RendererMode::Wgpu,
             wgpu_upscale_method: WgpuUpscaleMethod::Recommended,
             deband: DebandStrength::Off,
@@ -644,8 +577,6 @@ impl Default for AppSettings {
             page_transition_style: PageTransitionStyle::SlideFade,
             large_image_anchor: LargeImageAnchor::Center,
             remember_zoom_per_book: false,
-            double_click_maximize: true,
-            middle_click_fullscreen: true,
             wheel_mode: WheelMode::PageTurn,
             strip_wheel_scroll_pct: default_strip_wheel_scroll_pct(),
             strip_drag_scroll_pct: default_strip_drag_scroll_pct(),

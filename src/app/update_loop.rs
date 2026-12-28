@@ -1,8 +1,8 @@
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use super::perf;
 use super::{KeyboardLayer, SuiSuiViewApp};
 use std::time::Duration;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::Instant;
 
 impl SuiSuiViewApp {
@@ -12,16 +12,20 @@ impl SuiSuiViewApp {
         }
         let _stall_scope =
             crate::core::stall_trace::scope(crate::core::stall_trace::Stage::UpdateFrame);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let update_started = Instant::now();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let mut phase_started = update_started;
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         macro_rules! record_update_phase {
             ($phase:literal) => {{
                 perf::record_app_update_phase(phase_started, $phase);
                 phase_started = Instant::now();
             }};
+        }
+        #[cfg(not(feature = "perf-diagnostics"))]
+        macro_rules! record_update_phase {
+            ($phase:literal) => {};
         }
 
         self.recover_from_lost_device(ctx);
@@ -29,29 +33,21 @@ impl SuiSuiViewApp {
         // follow its result in the same frame.
         self.poll_delete_job();
         self.drain_ipc_open_requests(ctx);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("drain_ipc_open_requests");
         self.drain_source_task();
         self.drain_loader_events();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("drain_loader_events");
         self.drain_refresh_outcomes();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("drain_refresh_outcomes");
         self.drain_worker_events();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("drain_worker_events");
         self.drain_strip_dim_scan_events();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("drain_strip_dim_scan_events");
         self.drain_debug_compare_events();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("drain_debug_compare_events");
         self.run_pending_adjacent_seed_prefetch();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("run_pending_adjacent_seed_prefetch");
         self.drain_adjacent_seed_events();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("drain_adjacent_seed_events");
         self.drain_pending_original_inspection_cache_cleanup(ctx);
         if let Some(thumbnails) = self.bookmark_thumbnails.as_mut() {
@@ -66,10 +62,8 @@ impl SuiSuiViewApp {
         if self.loader_pending {
             ctx.request_repaint_after(Duration::from_millis(25));
         }
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("background_maintenance");
         self.handle_dropped_files(ctx);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("handle_dropped_files");
         // Focused editors keep text input, while an app overlay always gets a
         // chance to block viewer shortcuts (and handle Escape) even if a search
@@ -83,25 +77,19 @@ impl SuiSuiViewApp {
         {
             self.handle_keyboard(ctx);
         }
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("handle_keyboard");
         self.drive_queued_sibling_book_turn(ctx);
         self.drive_slideshow(ctx);
         self.drive_animations(ctx);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("drive_queued_sibling_book_before_viewer");
         self.maintain_native_window_state(ctx);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("maintain_native_window_state");
         self.update_window_title(ctx);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("update_window_title");
         self.flush_deferred_state_save_if_due();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("flush_deferred_state_save");
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         self.drive_auto_page_turn_diagnostics(ctx);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("drive_auto_page_turn_diagnostics");
 
         self.show_top_bar(ctx);
@@ -114,7 +102,6 @@ impl SuiSuiViewApp {
         self.show_plugin_window(ctx);
         self.show_about_window(ctx);
         self.show_fast_start_failure_dialog(ctx);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("status_surfaces");
 
         self.drain_cpu_adjustments(ctx);
@@ -140,7 +127,6 @@ impl SuiSuiViewApp {
                 }
                 self.paint_refine_frame_finish(ui.painter(), ui.max_rect());
             });
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("show_viewer");
 
         self.prune_cpu_adjustments();
@@ -150,12 +136,11 @@ impl SuiSuiViewApp {
         self.block_pointer_while_deleting(ctx);
         self.drive_queued_page_turn_after_paint(ctx);
         self.drive_queued_sibling_book_turn(ctx);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         record_update_phase!("post_viewer");
         self.request_upcoming_cpu_adjustments();
         self.drive_external_tool(ctx);
         self.prewarm_neighbor_textures(ctx);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         perf::record_app_update_phase(phase_started, "prewarm_neighbor_textures");
 
         if self.session.transition.is_some() {
@@ -175,7 +160,7 @@ impl SuiSuiViewApp {
         }
         self.was_typing = ctx.wants_keyboard_input();
         self.reveal_startup_window_after_first_frame(ctx);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         perf::record_ui_update(
             update_started,
             self.session.source.is_some(),

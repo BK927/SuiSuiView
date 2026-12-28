@@ -5,7 +5,7 @@ use super::{
     FallbackFailure, PageError, PageNotice, PreparedPage,
 };
 use image::{GrayImage, RgbaImage};
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::Instant;
 use suisuiview_foundation::decoder_backend::{self, DecodedPixels, DecodedRgba, DecoderFormat};
 use suisuiview_foundation::formats::SystemCodec;
@@ -450,12 +450,12 @@ fn prepare_direct_or_image_fallback<T: Into<DecodedPixels>>(
     backend: DecodeBackend,
     decode: fn(&[u8]) -> Result<T, String>,
 ) -> Result<PreparedPage, PageError> {
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    #[cfg(feature = "perf-diagnostics")]
     let decode_started = Instant::now();
     match decode(bytes) {
         Ok(decoded) => {
             let decoded: DecodedPixels = decoded.into();
-            #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+            #[cfg(feature = "perf-diagnostics")]
             {
                 let (width, height) = decoded.dimensions();
                 super::record_prepare_stage(
@@ -700,12 +700,12 @@ pub(super) fn prepare_decoded_rgba(
     let display = if display_width == decoded.width && display_height == decoded.height {
         rgba
     } else {
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let resize_started = Instant::now();
         let resize_filter =
             options.scale_filter_for(decoded.width, decoded.height, display_width, display_height);
         let display = resize_rgba(&rgba, display_width, display_height, resize_filter);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         super::record_prepare_stage(
             "direct_resize",
             decode_backend,

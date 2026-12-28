@@ -39,7 +39,6 @@ format-wic = ["suisuiview-foundation/format-wic", "suisuiview-render/format-wic"
 native-webp = ["dep:webp", "suisuiview-foundation/native-webp", "suisuiview-render/native-webp"]
 native-avif = ["suisuiview-foundation/native-avif", "suisuiview-render/native-avif"]
 native-ai = ["suisuiview-foundation/native-ai", "suisuiview-source/native-ai", "suisuiview-render/native-ai"]
-perf-dev = ["suisuiview-foundation/perf-dev", "suisuiview-state/perf-dev", "suisuiview-render/perf-dev"]
 perf-diagnostics = ["suisuiview-foundation/perf-diagnostics", "suisuiview-state/perf-diagnostics", "suisuiview-render/perf-diagnostics"]
 stall-diagnostics = ["suisuiview-foundation/stall-diagnostics"]
 

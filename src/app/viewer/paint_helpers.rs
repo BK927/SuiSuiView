@@ -126,9 +126,9 @@ impl SuiSuiViewApp {
         );
         self.prune_texture_cache();
         let dropped_original = self.drop_original_after_texture_upload_if_enabled(source_key.page);
-        #[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+        #[cfg(not(feature = "perf-diagnostics"))]
         let _ = dropped_original;
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         self.record_cache_snapshot(if dropped_original {
             "original_texture_only_drop"
         } else {

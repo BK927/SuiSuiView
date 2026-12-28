@@ -336,18 +336,24 @@ pub(super) fn edit_effects(ui: &mut egui::Ui, effects: &mut ViewEffects, i18n: I
         .min_row_height(theme::CONTROL_HEIGHT)
         .show(ui, |ui| {
             ui.label(i18n.text("adjust.filter"));
-            egui::ComboBox::from_id_salt("adjust-filter")
-                .selected_text(effects.filter.label_i18n(i18n))
-                .show_ui(ui, |ui| {
-                    for filter in [
-                        ImageFilter::None,
-                        ImageFilter::Smooth,
-                        ImageFilter::SmoothSharpen,
-                        ImageFilter::RcasSharpen,
-                    ] {
-                        ui.selectable_value(&mut effects.filter, filter, filter.label_i18n(i18n));
-                    }
-                });
+            ui.scope(|ui| {
+                // As high as its row, or it would hang below its label. The
+                // sliders keep the lower size, which also sets their knobs.
+                ui.spacing_mut().interact_size.y = theme::CONTROL_HEIGHT;
+                egui::ComboBox::from_id_salt("adjust-filter")
+                    .selected_text(effects.filter.label_i18n(i18n))
+                    .show_ui(ui, |ui| {
+                        for filter in [
+                            ImageFilter::None,
+                            ImageFilter::Smooth,
+                            ImageFilter::SmoothSharpen,
+                            ImageFilter::RcasSharpen,
+                        ] {
+                            let label = filter.label_i18n(i18n);
+                            ui.selectable_value(&mut effects.filter, filter, label);
+                        }
+                    });
+            });
             ui.end_row();
             macro_rules! row {
                 ($field:ident, $range:expr, $default:expr, $key:literal) => {

@@ -12,7 +12,6 @@ format-wic = ["dep:windows", "suisuiview-foundation/format-wic"]
 native-webp = ["dep:libwebp-sys", "suisuiview-foundation/native-webp"]
 native-avif = ["suisuiview-foundation/native-avif"]
 native-ai = ["dep:pdfium-render", "suisuiview-foundation/native-ai", "suisuiview-source/native-ai"]
-perf-dev = ["suisuiview-foundation/perf-dev", "suisuiview-state/perf-dev"]
 perf-diagnostics = ["suisuiview-foundation/perf-diagnostics", "suisuiview-state/perf-diagnostics"]
 
 [dependencies]
@@ -31,17 +30,13 @@ libwebp-sys = { workspace = true, optional = true }
 lru.workspace = true
 pdfium-render = { workspace = true, optional = true }
 png.workspace = true
-pollster.workspace = true
 resvg = { workspace = true, optional = true }
 # `hooks` (progress handler) and `limits` bound queries on untrusted `.clip`
 # databases; both are compile-time switches inside rusqlite with no extra crates.
 rusqlite = { workspace = true, features = ["hooks", "limits"] }
-serde.workspace = true
-serde_json.workspace = true
 suisuiview-foundation.workspace = true
 suisuiview-source.workspace = true
 suisuiview-state.workspace = true
-wgpu.workspace = true
 zune-core.workspace = true
 zune-jpeg.workspace = true
 
@@ -49,6 +44,3 @@ zune-jpeg.workspace = true
 # native-avif) AVIF.
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, optional = true, features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
-
-[dev-dependencies]
-zip.workspace = true

@@ -149,29 +149,14 @@ fn bookmark_display_lines(
     max_lines: usize,
 ) -> Vec<String> {
     let static_display = static_bookmark_display(display_name);
-    let (lines, fits) = wrap_bookmark_display(ui, &static_display, width, font_id, max_lines);
-    if fits {
-        return lines;
-    }
-
-    let char_count = static_display.chars().count().min(TEXT_MAX_CHARS);
-    let mut best = 4_usize;
-    let mut low = 4_usize;
-    let mut high = char_count;
-    while low <= high {
-        let mid = low + (high - low) / 2;
-        let candidate = path_labels::compact_start_for_two_lines(&static_display, mid);
-        let (_, candidate_fits) = wrap_bookmark_display(ui, &candidate, width, font_id, max_lines);
-        if candidate_fits {
-            best = mid;
-            low = mid + 1;
-        } else {
-            high = mid.saturating_sub(1);
-        }
-    }
-
-    let compact = path_labels::compact_start_for_two_lines(&static_display, best);
-    wrap_bookmark_display(ui, &compact, width, font_id, max_lines).0
+    path_labels::wrap_path(
+        ui,
+        &static_display,
+        width,
+        font_id,
+        max_lines,
+        TEXT_MAX_CHARS,
+    )
 }
 
 fn static_bookmark_display(display_name: &str) -> Cow<'_, str> {
@@ -183,86 +168,4 @@ fn static_bookmark_display(display_name: &str) -> Cow<'_, str> {
             TEXT_MAX_CHARS,
         ))
     }
-}
-
-fn wrap_bookmark_display(
-    ui: &egui::Ui,
-    text: &str,
-    width: f32,
-    font_id: &FontId,
-    max_lines: usize,
-) -> (Vec<String>, bool) {
-    let mut lines = Vec::new();
-    let mut rest = text.trim();
-    while !rest.is_empty() && lines.len() < max_lines {
-        let (line, next) = take_bookmark_display_line(ui, rest, width, font_id);
-        if line.is_empty() {
-            break;
-        }
-        lines.push(line.to_owned());
-        rest = next.trim_start();
-    }
-    (lines, rest.is_empty())
-}
-
-fn take_bookmark_display_line<'a>(
-    ui: &egui::Ui,
-    text: &'a str,
-    width: f32,
-    font_id: &FontId,
-) -> (&'a str, &'a str) {
-    if text_width(ui, text, font_id) <= width {
-        return (text.trim_end(), "");
-    }
-
-    let char_ends: Vec<usize> = text
-        .char_indices()
-        .map(|(index, ch)| index + ch.len_utf8())
-        .collect();
-    let last_fit = largest_fitting_prefix(ui, text, width, font_id, &char_ends);
-    if last_fit == 0 {
-        return ("", text);
-    }
-
-    let last_break = text[..last_fit]
-        .char_indices()
-        .filter_map(|(index, ch)| {
-            matches!(ch, '\\' | '/' | ' ' | '|').then_some(index + ch.len_utf8())
-        })
-        .next_back();
-    let end = last_break.unwrap_or(last_fit);
-
-    (text[..end].trim_end(), &text[end..])
-}
-
-fn largest_fitting_prefix(
-    ui: &egui::Ui,
-    text: &str,
-    width: f32,
-    font_id: &FontId,
-    char_ends: &[usize],
-) -> usize {
-    let mut best = 0;
-    let mut low = 0;
-    let mut high = char_ends.len();
-
-    while low < high {
-        let mid = low + (high - low) / 2;
-        let end = char_ends[mid];
-        if text_width(ui, &text[..end], font_id) <= width {
-            best = end;
-            low = mid + 1;
-        } else {
-            high = mid;
-        }
-    }
-
-    best
-}
-
-fn text_width(ui: &egui::Ui, text: &str, font_id: &FontId) -> f32 {
-    ui.painter()
-        .layout_no_wrap(text.to_owned(), font_id.clone(), theme::TEXT_PRIMARY)
-        .size()
-        .x
 }

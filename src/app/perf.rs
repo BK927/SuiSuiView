@@ -1,33 +1,33 @@
 #![cfg_attr(
-    not(any(feature = "perf-dev", feature = "perf-diagnostics")),
+    not(feature = "perf-diagnostics"),
     allow(dead_code)
 )]
 
 use crate::core::perf_trace::{self, PerfField};
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::env;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use sysinfo::{ProcessesToUpdate, System};
 
 const SLOW_UI_UPDATE: Duration = Duration::from_millis(50);
 const SLOW_APP_UPDATE_PHASE: Duration = Duration::from_millis(8);
 const PERF_FLUSH_TIMEOUT: Duration = Duration::from_millis(200);
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 const AUTO_PAGE_TURNS_ENV: &str = "SUISUIVIEW_PERF_AUTO_PAGE_TURNS";
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 const AUTO_PAGE_TURN_INTERVAL_MS_ENV: &str = "SUISUIVIEW_PERF_AUTO_PAGE_TURN_INTERVAL_MS";
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 const AUTO_PAGE_TURN_CLOSE_DELAY_MS_ENV: &str = "SUISUIVIEW_PERF_AUTO_PAGE_TURN_CLOSE_DELAY_MS";
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 const START_PAGE_INDEX_ENV: &str = "SUISUIVIEW_PERF_START_PAGE_INDEX";
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 const AUTO_PAGE_TURN_INITIAL_DELAY: Duration = Duration::from_millis(1500);
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 const AUTO_PAGE_TURN_DEFAULT_INTERVAL: Duration = Duration::from_millis(220);
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 const AUTO_PAGE_TURN_DEFAULT_CLOSE_DELAY: Duration = Duration::from_millis(2500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +38,7 @@ pub(super) enum PageCacheState {
     Miss,
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 pub(super) struct AutoPageTurnDriver {
     remaining_turns: usize,
     interval: Duration,
@@ -47,14 +47,14 @@ pub(super) struct AutoPageTurnDriver {
     close_at: Option<Instant>,
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 pub(super) enum AutoPageTurnAction {
     Wait(Duration),
     Turn,
     Close,
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 impl AutoPageTurnDriver {
     pub(super) fn from_env() -> Option<Self> {
         let remaining_turns = parse_env_usize(AUTO_PAGE_TURNS_ENV)?;
@@ -113,14 +113,14 @@ impl PageCacheState {
     }
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 pub(super) struct OpenToFirstVisibleTrace {
     origin: &'static str,
     started_at: Instant,
     book_id: Option<String>,
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 impl OpenToFirstVisibleTrace {
     pub(super) fn new(origin: &'static str) -> Self {
         Self::new_at(origin, Instant::now())
@@ -144,34 +144,6 @@ pub(super) fn record_app_new(started: Instant) {
     );
 }
 
-pub(super) fn record_wgpu_render_state(render_state: &egui_wgpu::RenderState) {
-    let info = render_state.adapter.get_info();
-    #[cfg(not(target_arch = "wasm32"))]
-    let available_adapters = render_state.available_adapters.len();
-    #[cfg(target_arch = "wasm32")]
-    let available_adapters = 0;
-
-    perf_trace::record_duration(
-        "wgpu_render_state",
-        Duration::ZERO,
-        &[
-            PerfField::Str("backend", info.backend.to_str()),
-            PerfField::Str("device_type", wgpu_device_type_label(info.device_type)),
-            PerfField::U32("vendor", info.vendor),
-            PerfField::U32("device", info.device),
-            PerfField::Usize("available_adapters", available_adapters),
-            PerfField::U32(
-                "max_texture_dimension_2d",
-                render_state.device.limits().max_texture_dimension_2d,
-            ),
-            PerfField::Str(
-                "target_format",
-                wgpu_texture_format_label(render_state.target_format),
-            ),
-        ],
-    );
-}
-
 pub(super) fn record_open_source(started: Instant, origin: &'static str, success: bool) {
     perf_trace::record_duration_if_at_least(
         "open_source",
@@ -190,26 +162,6 @@ pub(super) fn record_startup_open_preload(origin: &'static str) {
         Duration::ZERO,
         &[PerfField::Str("origin", origin)],
     );
-}
-
-fn wgpu_device_type_label(device_type: wgpu::DeviceType) -> &'static str {
-    match device_type {
-        wgpu::DeviceType::Other => "other",
-        wgpu::DeviceType::IntegratedGpu => "integrated_gpu",
-        wgpu::DeviceType::DiscreteGpu => "discrete_gpu",
-        wgpu::DeviceType::VirtualGpu => "virtual_gpu",
-        wgpu::DeviceType::Cpu => "cpu",
-    }
-}
-
-fn wgpu_texture_format_label(format: wgpu::TextureFormat) -> &'static str {
-    match format {
-        wgpu::TextureFormat::Rgba8Unorm => "rgba8_unorm",
-        wgpu::TextureFormat::Rgba8UnormSrgb => "rgba8_unorm_srgb",
-        wgpu::TextureFormat::Bgra8Unorm => "bgra8_unorm",
-        wgpu::TextureFormat::Bgra8UnormSrgb => "bgra8_unorm_srgb",
-        _ => "other",
-    }
 }
 
 pub(super) fn record_startup_seed_prepare(
@@ -279,12 +231,12 @@ pub(super) fn record_adjacent_seed_prefetch_hit(hit: bool, target_long_edge: u32
     );
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 pub(super) fn forced_start_page_index() -> Option<usize> {
     parse_env_usize(START_PAGE_INDEX_ENV)
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 pub(super) fn arm_open_to_first_visible(
     trace: &mut Option<OpenToFirstVisibleTrace>,
     book_id: &str,
@@ -294,7 +246,7 @@ pub(super) fn arm_open_to_first_visible(
     }
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 pub(super) fn record_open_to_first_visible_if_pending(
     trace: &mut Option<OpenToFirstVisibleTrace>,
     active_book_id: Option<&str>,
@@ -380,7 +332,7 @@ pub(super) fn record_target_long_edge_update(
     );
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct AppCacheSnapshot {
     pub(super) reason: &'static str,
@@ -396,7 +348,7 @@ pub(super) struct AppCacheSnapshot {
     pub(super) gpu_draw_state_bytes: usize,
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 pub(super) fn record_app_cache_snapshot(snapshot: AppCacheSnapshot) {
     let process_memory_bytes = process_memory_bytes().unwrap_or(0);
     perf_trace::record_duration(
@@ -434,36 +386,6 @@ pub(super) fn record_close_book_worker_clear(started: Instant, completed: bool) 
     );
 }
 
-pub(super) fn record_page_effects_cpu(started: Instant, page: usize, target_long_edge: u32) {
-    perf_trace::record_duration_if_at_least(
-        "page_effects_cpu",
-        started.elapsed(),
-        Duration::from_millis(25),
-        &[
-            PerfField::Usize("page", page),
-            PerfField::U32("target_long_edge", target_long_edge),
-        ],
-    );
-}
-
-pub(super) fn record_color_image_prepare(
-    started: Instant,
-    page: usize,
-    target_long_edge: u32,
-    effects: bool,
-) {
-    perf_trace::record_duration_if_at_least(
-        "color_image_prepare",
-        started.elapsed(),
-        Duration::from_millis(8),
-        &[
-            PerfField::Usize("page", page),
-            PerfField::U32("target_long_edge", target_long_edge),
-            PerfField::Bool("effects", effects),
-        ],
-    );
-}
-
 pub(super) fn record_texture_load(started: Instant, page: usize, target_long_edge: u32) {
     perf_trace::record_duration_if_at_least(
         "texture_load",
@@ -488,7 +410,7 @@ pub(super) fn record_texture_prewarm(started: Instant, page: usize, target_long_
     );
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 fn process_memory_bytes() -> Option<usize> {
     static SYSTEM: OnceLock<Mutex<System>> = OnceLock::new();
 
@@ -502,12 +424,12 @@ fn process_memory_bytes() -> Option<usize> {
     usize::try_from(memory).ok()
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 fn parse_env_usize(name: &str) -> Option<usize> {
     env::var(name).ok()?.parse().ok()
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 fn parse_env_millis(name: &str) -> Option<Duration> {
     parse_env_usize(name).map(|millis| Duration::from_millis(millis as u64))
 }

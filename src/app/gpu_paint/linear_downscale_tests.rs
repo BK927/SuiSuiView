@@ -110,6 +110,7 @@ fn wgpu_linear_downscale_gamma_vs_linear_measurement() {
                 target,
                 WgpuUpscaleMethod::None,
                 WgpuDownscaleMethod::PyramidLanczos3,
+                false,
             )
         };
 

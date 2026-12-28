@@ -1,11 +1,11 @@
 use super::{GpuUpscaleOutput, TEXTURE_FORMAT};
-use crate::gpu_effect::color_image_to_rgba;
 use egui::ColorImage;
 use std::sync::mpsc;
 use std::time::Instant;
 use suisuiview_foundation::artcnn::{
     extent_for_size, validate_render_options, Artcnn, ArtcnnRenderOptions, ArtcnnVariant,
 };
+use suisuiview_render::gpu_effect::color_image_to_rgba;
 use suisuiview_state::state::WgpuUpscaleMethod;
 
 const TRANSIENT_BYTES_LIMIT: u64 = 768 * 1024 * 1024;

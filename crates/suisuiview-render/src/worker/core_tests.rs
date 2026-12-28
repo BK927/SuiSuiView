@@ -583,7 +583,7 @@ fn worker_publishes_completed_page_before_handling_queued_command() {
     shutdown_requested.store(true, Ordering::Release);
     let _ = command_tx.send(WorkerCommand::Shutdown);
     handle.join().unwrap();
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    #[cfg(feature = "perf-diagnostics")]
     assert!(suisuiview_foundation::perf_trace::flush_timeout(
         Duration::from_secs(1)
     ));

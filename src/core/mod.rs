@@ -11,7 +11,9 @@ pub use suisuiview_source::{package, plugin, profile, source};
 
 pub use suisuiview_state::state;
 
-pub use suisuiview_render::{gpu_effect, image_info, upscale_bench, upscale_quality, worker};
+pub use suisuiview_render::{gpu_effect, image_info, worker};
 
 #[cfg(feature = "dev-bench")]
-pub use suisuiview_bench::{cunny_probe, cunny_stage_stats, effect_bench, perf, quality};
+pub use suisuiview_bench::{
+    cunny_probe, cunny_stage_stats, effect_bench, perf, quality, upscale_bench, upscale_quality,
+};

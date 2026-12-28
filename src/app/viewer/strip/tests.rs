@@ -1,6 +1,13 @@
 use super::*;
-use crate::core::state::FitMode;
+use crate::app::commands::AppCommand;
+use crate::app::test_app::{strip_test_app, temp_test_dir, StripTestBook};
+use crate::app::{OpenOrigin, PageMetrics, SuiSuiViewApp};
+use crate::core::source::BookSource;
+use crate::core::state::{FitMode, StateStore};
 use egui::{pos2, vec2};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 fn viewport(height: f32) -> Rect {
     Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, height))
@@ -513,4 +520,446 @@ fn flick_decay_coasts_longer_than_wheel_decay() {
     assert!(
         frames_to_drain(STRIP_FLICK_DECAY_PER_SEC) > frames_to_drain(STRIP_SCROLL_DECAY_PER_SEC)
     );
+}
+
+#[test]
+fn strip_scroll_within_tall_page_persists_on_close_switch_and_exit() {
+    let dir = temp_test_dir("strip-scroll-persist");
+
+    // 1. Close book after scrolling 60% inside a single tall page.
+    let (mut app, _ctx, book_path) = strip_test_app(&dir, "vertical-close", 1, true);
+    app.session.page_metrics.insert(
+        PageId(0),
+        PageMetrics {
+            width: 1000.0,
+            height: 10000.0,
+        },
+    );
+    app.strip_jump_to_page(0);
+    app.flush_deferred_state_save();
+    app.strip_scroll_by(6000.0);
+    let current = app.session.strip_anchor.unwrap().offset_frac;
+    assert!((current - 0.6).abs() < 0.001);
+    assert!(app.session.strip_position_dirty);
+    app.close_book("closed");
+    drop(app);
+
+    let saved = StateStore::open_in(&dir)
+        .reading_position("vertical-close", &book_path, true)
+        .unwrap()
+        .strip_offset_frac;
+    assert_eq!(saved, Some(current));
+
+    // 2. App exit (Drop) without explicit close_book still flushes dirty scroll.
+    let (mut app, _ctx, exit_path) = strip_test_app(&dir, "vertical-exit", 1, true);
+    app.session.page_metrics.insert(
+        PageId(0),
+        PageMetrics {
+            width: 1000.0,
+            height: 10000.0,
+        },
+    );
+    app.strip_jump_to_page(0);
+    app.flush_deferred_state_save();
+    app.strip_scroll_by(4500.0);
+    let exit_offset = app.session.strip_anchor.unwrap().offset_frac;
+    assert!((exit_offset - 0.45).abs() < 0.001);
+    drop(app);
+
+    let saved_exit = StateStore::open_in(&dir)
+        .reading_position("vertical-exit", &exit_path, true)
+        .unwrap()
+        .strip_offset_frac;
+    assert_eq!(saved_exit, Some(exit_offset));
+
+    // 3. Switching to another book flushes outgoing book's scrolled offset.
+    let (mut app, _ctx, switch_path) = strip_test_app(&dir, "vertical-switch", 1, true);
+    app.session.page_metrics.insert(
+        PageId(0),
+        PageMetrics {
+            width: 1000.0,
+            height: 10000.0,
+        },
+    );
+    app.strip_jump_to_page(0);
+    app.flush_deferred_state_save();
+    app.strip_scroll_by(3000.0);
+    let switch_offset = app.session.strip_anchor.unwrap().offset_frac;
+    let next_path = dir.join("next-book");
+    let next_source: crate::core::source::SharedSource = Arc::new(StripTestBook {
+        path: next_path.clone(),
+        id: "next-book".to_owned(),
+        count: 2,
+    });
+    app.install_source(
+        next_source,
+        None,
+        crate::core::state::PreparedBookState {
+            adoption: crate::core::state::BookRecordAdoption::NotNeeded,
+            reading_position: None,
+            has_page_bookmarks: false,
+            record_unavailable: false,
+        },
+        OpenOrigin::ZipCbz,
+        next_path,
+        None,
+        NavigationDirection::Forward,
+        None,
+        None,
+    );
+    drop(app);
+
+    let saved_switch = StateStore::open_in(&dir)
+        .reading_position("vertical-switch", &switch_path, true)
+        .unwrap()
+        .strip_offset_frac;
+    assert_eq!(saved_switch, Some(switch_offset));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn strip_scroll_within_short_multi_page_view_persists_offset() {
+    let dir = temp_test_dir("strip-short-pages");
+    let (mut app, _ctx, book_path) = strip_test_app(&dir, "short-pages", 5, true);
+    for index in 0..5 {
+        app.session.page_metrics.insert(
+            PageId(index),
+            PageMetrics {
+                width: 1000.0,
+                height: 300.0,
+            },
+        );
+    }
+    app.strip_jump_to_page(0);
+    app.flush_deferred_state_save();
+    app.strip_scroll_by(150.0);
+    let anchor = app.session.strip_anchor.unwrap();
+    assert_eq!(anchor.page_id, PageId(0));
+    assert!((anchor.offset_frac - 0.5).abs() < 0.001);
+    app.close_book("closed");
+    drop(app);
+
+    let pos = StateStore::open_in(&dir)
+        .reading_position("short-pages", &book_path, true)
+        .unwrap();
+    assert_eq!(pos.last_page, 0);
+    assert_eq!(pos.strip_offset_frac, Some(anchor.offset_frac));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn strip_scroll_respects_disabled_auto_save() {
+    let dir = temp_test_dir("strip-autosave-off");
+    let (mut app, _ctx, book_path) = strip_test_app(&dir, "no-autosave", 1, false);
+    app.session.page_metrics.insert(
+        PageId(0),
+        PageMetrics {
+            width: 1000.0,
+            height: 10000.0,
+        },
+    );
+    app.strip_jump_to_page(0);
+    app.strip_scroll_by(6000.0);
+    assert!(app.pending_state_save_at.is_none());
+    app.close_book("closed");
+    drop(app);
+
+    let saved = StateStore::open_in(&dir).reading_position("no-autosave", &book_path, true);
+    assert!(saved.is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+struct CountingStripBook {
+    path: PathBuf,
+    count: usize,
+    page_id_calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl BookSource for CountingStripBook {
+    fn title(&self) -> &str {
+        "counting"
+    }
+    fn source_path(&self) -> &Path {
+        &self.path
+    }
+    fn book_id(&self) -> &str {
+        "counting"
+    }
+    fn page_count(&self) -> usize {
+        self.count
+    }
+    fn page_name(&self, index: usize) -> Option<&str> {
+        (index < self.count).then_some("page.png")
+    }
+    fn page_id(&self, index: usize) -> Option<PageId> {
+        self.page_id_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        (index < self.count).then_some(PageId(index as u32))
+    }
+    fn read_page(&self, _index: usize) -> Result<Vec<u8>, crate::core::source::SourceError> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn strip_scroll_and_paint_lookup_count_is_independent_of_book_length() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let measure = |page_count: usize| -> (usize, usize, Option<StripAnchor>) {
+        let dir = temp_test_dir(&format!("strip-o1-{page_count}"));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (mut app, ctx, book_path) =
+            strip_test_app(&dir, &format!("book-{page_count}"), page_count, false);
+        app.session.source = Some(Arc::new(CountingStripBook {
+            path: book_path,
+            count: page_count,
+            page_id_calls: calls.clone(),
+        }));
+        for i in 0..page_count as u32 {
+            app.session
+                .strip_dim_hints
+                .insert(PageId(i), [1000, 5000 + (i * 71) % 800]);
+        }
+        app.note_strip_dims_changed();
+        app.strip_jump_to_page(0);
+        let paint_once = |app: &mut SuiSuiViewApp| {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                let viewport =
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+                app.paint_strip(
+                    ctx,
+                    &ctx.layer_painter(egui::LayerId::background()),
+                    viewport,
+                );
+            });
+        };
+        // Warm the revision-keyed median caches on the first frame.
+        paint_once(&mut app);
+
+        calls.store(0, Ordering::Relaxed);
+        app.strip_scroll_by(52.0);
+        let scroll_calls = calls.swap(0, Ordering::Relaxed);
+        paint_once(&mut app);
+        let paint_calls = calls.swap(0, Ordering::Relaxed);
+        let anchor = app.session.strip_anchor;
+        let _ = fs::remove_dir_all(&dir);
+        (scroll_calls, paint_calls, anchor)
+    };
+
+    let (scroll_1k, paint_1k, anchor_1k) = measure(1_000);
+    let (scroll_10k, paint_10k, anchor_10k) = measure(10_000);
+    assert_eq!(scroll_1k, scroll_10k);
+    assert_eq!(paint_1k, paint_10k);
+    assert_eq!(anchor_1k, anchor_10k);
+    assert!(
+        scroll_10k + paint_10k < 32,
+        "expected O(visible) lookups, got scroll={scroll_10k} paint={paint_10k}"
+    );
+}
+
+#[test]
+fn strip_fallback_height_matches_mixed_aspect_ratios_across_resize_and_invalidation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = temp_test_dir("strip-fallback-mixed-ratios");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (mut app, _ctx, book_path) = strip_test_app(&dir, "mixed-ratios", 20, false);
+    let source = Arc::new(CountingStripBook {
+        path: book_path,
+        count: 20,
+        page_id_calls: calls.clone(),
+    });
+    app.session.source = Some(source.clone());
+
+    // Nothing known yet: returns viewport height without scanning pages.
+    assert_eq!(
+        app.strip_fallback_height(source.as_ref(), 20, 800.0, 600.0),
+        600.0
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+    // Mixed aspect ratios (even count = 4): 0.5, 1.0, 2.0, 5.0 -> median = 1.5.
+    app.session.page_metrics.insert(
+        PageId(0),
+        PageMetrics {
+            width: 1000.0,
+            height: 500.0,
+        },
+    );
+    app.session.strip_dim_hints.insert(PageId(1), [800, 800]);
+    app.session.strip_dim_hints.insert(PageId(2), [600, 1200]);
+    app.session.strip_dim_hints.insert(PageId(3), [400, 2000]);
+    app.note_strip_dims_changed();
+
+    let h_800 = app.strip_fallback_height(source.as_ref(), 20, 800.0, 600.0);
+    assert!((h_800 - 1200.0).abs() < 1e-3, "got {h_800}");
+
+    // Resizing the column width recomputes from the cached ratio with zero scans.
+    calls.store(0, Ordering::Relaxed);
+    let h_1200 = app.strip_fallback_height(source.as_ref(), 20, 1200.0, 600.0);
+    assert!((h_1200 - 1800.0).abs() < 1e-3, "got {h_1200}");
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+    // New dimension hint invalidates the cache (odd count = 5: 0.5, 1.0, 2.0, 5.0, 6.0 -> median = 2.0).
+    app.session.strip_dim_hints.insert(PageId(4), [500, 3000]);
+    app.note_strip_dims_changed();
+    let h_after = app.strip_fallback_height(source.as_ref(), 20, 1000.0, 600.0);
+    assert!((h_after - 2000.0).abs() < 1e-3, "got {h_after}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn strip_scroll_bottom_clamp_preserves_last_page_alignment() {
+    let dir = temp_test_dir("strip-bottom-clamp");
+    let (mut app, _ctx, book_path) = strip_test_app(&dir, "mixed-bottom", 5, false);
+    app.session.source = Some(Arc::new(CountingStripBook {
+        path: book_path,
+        count: 5,
+        page_id_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    }));
+    // Viewport is 1000x800. Mixed heights at column=1000: 1200, 500, 300, 400, 350.
+    // Last two pages total 750 < 800; last three pages total 1050 >= 800,
+    // so bottom-pinned anchor must land on page 2 at (300 - (800 - 750)) / 300 = 250 / 300.
+    let dims = [
+        [1000, 1200],
+        [1000, 500],
+        [1000, 300],
+        [1000, 400],
+        [1000, 350],
+    ];
+    for (i, size) in dims.into_iter().enumerate() {
+        app.session.strip_dim_hints.insert(PageId(i as u32), size);
+    }
+    app.note_strip_dims_changed();
+    app.strip_jump_to_page(0);
+
+    app.strip_scroll_by(5000.0);
+    let anchor = app.session.strip_anchor.expect("anchor after bottom clamp");
+    assert_eq!(anchor.page_id, PageId(2));
+    let expected_offset = 250.0 / 300.0;
+    assert!(
+        (anchor.offset_frac - expected_offset).abs() < 1e-5,
+        "got {}, expected {expected_offset}",
+        anchor.offset_frac
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_page_key_at_the_end_of_the_strip_asks_at_once() {
+    let dir = temp_test_dir("strip-edge-key");
+    let (mut app, ctx, _) = strip_test_app(&dir, "edge-key-book", 2, false);
+    app.settings.archive_edge_page_action = crate::core::state::EdgePageAction::Ask;
+    app.settings.strip_panel_snap = false;
+    for page in 0..2 {
+        app.session.page_metrics.insert(
+            PageId(page),
+            PageMetrics {
+                width: 1000.0,
+                height: 4000.0,
+            },
+        );
+    }
+    app.note_strip_dims_changed();
+    app.strip_jump_to_page(0);
+    let asks = |app: &SuiSuiViewApp| app.session.edge_prompt.map(|p| p.direction);
+
+    app.apply_command(&ctx, AppCommand::NextPage);
+    assert_eq!(asks(&app), None);
+    assert!(app.session.strip_scroll_pending_px > 0.0);
+    app.session.strip_scroll_pending_px = 0.0;
+    app.strip_scroll_by(20_000.0);
+    assert_eq!(asks(&app), None, "reaching the end is not going past it");
+    app.apply_command(&ctx, AppCommand::NextPage);
+    assert_eq!(asks(&app), Some(NavigationDirection::Forward));
+
+    // Pushing on keeps the prompt, leaving the end takes it down.
+    app.strip_scroll_by(50.0);
+    assert_eq!(asks(&app), Some(NavigationDirection::Forward));
+    app.strip_scroll_by(-100.0);
+    assert_eq!(asks(&app), None);
+    app.strip_scroll_by(20_000.0);
+    app.open_edge_prompt(NavigationDirection::Forward);
+    app.strip_jump_to_page(0);
+    assert_eq!(asks(&app), None);
+
+    app.apply_command(&ctx, AppCommand::PreviousPage);
+    assert_eq!(asks(&app), Some(NavigationDirection::Backward));
+    drop(app);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "release-only synthetic perf probe; run explicitly with --release -- --ignored --nocapture"]
+fn strip_scroll_10k_pages_perf_probe() {
+    use std::hint::black_box;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = temp_test_dir("strip-perf-probe");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (mut app, ctx, book_path) = strip_test_app(&dir, "perf-10k", 10_000, false);
+    app.session.source = Some(Arc::new(CountingStripBook {
+        path: book_path,
+        count: 10_000,
+        page_id_calls: calls.clone(),
+    }));
+    for i in 0..10_000u32 {
+        app.session
+            .strip_dim_hints
+            .insert(PageId(i), [1000, 5000 + (i * 71) % 800]);
+    }
+    app.note_strip_dims_changed();
+    app.strip_jump_to_page(0);
+    let paint_once = |app: &mut SuiSuiViewApp| {
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+            app.paint_strip(
+                ctx,
+                &ctx.layer_painter(egui::LayerId::background()),
+                viewport,
+            );
+        });
+    };
+    paint_once(&mut app);
+
+    // Single steady scroll + paint call count.
+    calls.store(0, Ordering::Relaxed);
+    app.strip_scroll_by(52.0);
+    let scroll_calls = calls.swap(0, Ordering::Relaxed);
+    paint_once(&mut app);
+    let paint_calls = calls.swap(0, Ordering::Relaxed);
+
+    // Timed 200 steady scroll steps (52px each) in release build.
+    let steps = 200usize;
+    let mut samples_us = Vec::with_capacity(steps);
+    for _ in 0..steps {
+        let t0 = std::time::Instant::now();
+        app.strip_scroll_by(black_box(52.0));
+        samples_us.push(t0.elapsed().as_nanos() as f64 / 1000.0);
+    }
+    samples_us.sort_by(|a, b| a.total_cmp(b));
+    let median_us = samples_us[samples_us.len() / 2];
+    let p95_us = samples_us[(samples_us.len() * 95 / 100).min(samples_us.len() - 1)];
+    let total_ms: f64 = samples_us.iter().sum::<f64>() / 1000.0;
+    let total_calls = calls.swap(0, Ordering::Relaxed);
+
+    // Timed 50 scroll+paint frames (52px each) in release build.
+    let frame_steps = 50usize;
+    let mut frame_us = Vec::with_capacity(frame_steps);
+    for _ in 0..frame_steps {
+        let t0 = std::time::Instant::now();
+        app.strip_scroll_by(black_box(52.0));
+        paint_once(&mut app);
+        frame_us.push(t0.elapsed().as_nanos() as f64 / 1000.0);
+    }
+    frame_us.sort_by(|a, b| a.total_cmp(b));
+    let frame_median_us = frame_us[frame_us.len() / 2];
+    let frame_p95_us = frame_us[(frame_us.len() * 95 / 100).min(frame_us.len() - 1)];
+    let frame_total_ms: f64 = frame_us.iter().sum::<f64>() / 1000.0;
+    let frame_calls = calls.load(Ordering::Relaxed);
+    println!(
+        "strip_scroll_10k_probe scroll_calls={scroll_calls} paint_calls={paint_calls} steps={steps} total_ms={total_ms:.3} median_us={median_us:.2} p95_us={p95_us:.2} timed_scroll_calls={total_calls} frame_steps={frame_steps} frame_total_ms={frame_total_ms:.3} frame_median_us={frame_median_us:.2} frame_p95_us={frame_p95_us:.2} frame_calls={frame_calls}"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }

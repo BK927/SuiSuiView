@@ -12,10 +12,10 @@
 //! size class — the two differ only in trained weights, so their *shape* should
 //! track even though their values do not.
 
+use crate::upscale_bench::gpu::{CunnyStageSample, GpuUpscaleBench, FINAL_OUTPUT_SLOT};
 use egui::ColorImage;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use suisuiview_render::upscale_bench::gpu::{CunnyStageSample, GpuUpscaleBench, FINAL_OUTPUT_SLOT};
 use suisuiview_render::worker::{prepare_image_with_options, DecodeOptions};
 use suisuiview_state::state::WgpuUpscaleMethod;
 
@@ -185,7 +185,7 @@ pub fn default_cunny_stage_report_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use suisuiview_render::upscale_bench::gpu::ByteStats;
+    use crate::upscale_bench::gpu::ByteStats;
 
     fn sample(pass: usize, slot: usize, stats: ByteStats) -> CunnyStageSample {
         CunnyStageSample { pass, slot, stats }

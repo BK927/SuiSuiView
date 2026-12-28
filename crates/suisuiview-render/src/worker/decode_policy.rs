@@ -1,6 +1,6 @@
 use super::{DecodeBackend, PreparedPage};
 use std::time::Duration;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use suisuiview_foundation::{perf_trace, perf_trace::PerfField};
 use suisuiview_source::source::SharedSource;
 
@@ -138,7 +138,7 @@ fn is_webp_page(page_name: Option<&str>) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("webp"))
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 fn record_adaptive_state(reason: &'static str, active: bool, fast_prepare_count: u8) {
     perf_trace::record_duration(
         "page_decode_ahead_adaptive_state",
@@ -151,7 +151,7 @@ fn record_adaptive_state(reason: &'static str, active: bool, fast_prepare_count:
     );
 }
 
-#[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+#[cfg(not(feature = "perf-diagnostics"))]
 fn record_adaptive_state(_reason: &'static str, _active: bool, _fast_prepare_count: u8) {}
 
 #[cfg(test)]

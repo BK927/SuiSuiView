@@ -122,3 +122,42 @@ pub(in crate::app) fn paint_book_flip_shadow(
         Color32::from_black_alpha((80.0 * strength) as u8),
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{transition_paint_params, transition_screen_sign};
+    use crate::core::state::{PageTransitionStyle, ReadingDirection};
+    use crate::core::worker::NavigationDirection;
+    use egui::{Pos2, Rect, Vec2};
+
+    #[test]
+    fn transition_screen_sign_follows_reading_direction() {
+        assert_eq!(
+            transition_screen_sign(ReadingDirection::LeftToRight, NavigationDirection::Forward),
+            1.0
+        );
+        assert_eq!(
+            transition_screen_sign(ReadingDirection::LeftToRight, NavigationDirection::Backward),
+            -1.0
+        );
+        assert_eq!(
+            transition_screen_sign(ReadingDirection::RightToLeft, NavigationDirection::Forward),
+            -1.0
+        );
+        assert_eq!(
+            transition_screen_sign(ReadingDirection::RightToLeft, NavigationDirection::Backward),
+            1.0
+        );
+    }
+
+    #[test]
+    fn book_flip_transition_keeps_target_page_moving_in_flow_direction() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0));
+        let paint = transition_paint_params(PageTransitionStyle::BookFlip2d, 0.5, 1.0, viewport);
+
+        assert!(paint.from_offset.x > 0.0);
+        assert!(paint.to_offset.x < 0.0);
+        assert!(paint.from_scale.x < 1.0);
+        assert!(paint.to_scale.x < 1.0);
+    }
+}

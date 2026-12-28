@@ -187,6 +187,8 @@ fn fraction_of(page: usize, pages: usize, mirrored: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::test_app::{strip_test_app, temp_test_dir, viewer_pass, VIEWER};
+    use std::fs;
 
     #[test]
     fn the_track_reaches_every_page_in_both_directions() {
@@ -214,5 +216,86 @@ mod tests {
         assert!(seek_bar_wanted(viewer, at(640.0), true, true));
         assert!(!seek_bar_wanted(viewer, at(600.0), false, true));
         assert!(!seek_bar_wanted(viewer, None, false, true));
+    }
+
+    #[test]
+    fn the_wheel_turns_pages_over_the_seek_bar_too() {
+        let dir = temp_test_dir("seek-bar-wheel");
+        let (mut app, ctx, _) = strip_test_app(&dir, "wheel-book", 9, false);
+        app.view_mode = ViewMode::Single;
+        let on_the_bar = egui::pos2(500.0, VIEWER.bottom() - 30.0);
+        for (covered, start, expected) in [(false, 1.0, Some(1)), (true, 5.0, None)] {
+            app.clear_pending_page_turns();
+            let moved = egui::Event::PointerMoved(on_the_bar);
+            viewer_pass(&mut app, &ctx, vec![moved], start, covered);
+            for step in 1..4 {
+                let time = start + 0.2 * f64::from(step);
+                viewer_pass(&mut app, &ctx, vec![], time, covered);
+            }
+            let notch_down = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, -1.0),
+                modifiers: egui::Modifiers::NONE,
+            };
+            viewer_pass(&mut app, &ctx, vec![notch_down], start + 1.0, covered);
+            assert_eq!(
+                app.session.pending_page_turn.map(|p| p.target),
+                expected,
+                "covered: {covered}"
+            );
+        }
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_click_on_the_seek_bar_jumps_there_and_a_single_image_has_none() {
+        let dir = temp_test_dir("seek-bar");
+        let (mut app, ctx, _) = strip_test_app(&dir, "seek-book", 101, false);
+        app.view_mode = ViewMode::Single;
+        let viewer = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        let mut time = 0.0;
+        let mut frame = |app: &mut SuiSuiViewApp, events: Vec<egui::Event>| {
+            time += 0.2;
+            let input = egui::RawInput {
+                screen_rect: Some(viewer),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.show_page_seek_bar(ctx, viewer));
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let click = |app: &mut SuiSuiViewApp,
+                     frame: &mut dyn FnMut(&mut SuiSuiViewApp, Vec<egui::Event>),
+                     x: f32| {
+            let pos = egui::pos2(x, 700.0 - 12.0 - 20.0);
+            frame(app, vec![egui::Event::PointerMoved(pos)]);
+            frame(app, vec![]);
+            frame(app, vec![button(pos, true)]);
+            frame(app, vec![button(pos, false)]);
+            frame(app, vec![]);
+        };
+        // The track runs from 32 to 884 points here.
+        click(&mut app, &mut frame, 32.0 + 852.0 * 0.5);
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(50));
+        app.clear_pending_page_turns();
+        // A right-to-left spread reads from the right end.
+        app.view_mode = ViewMode::DoubleRightToLeft;
+        click(&mut app, &mut frame, 32.0 + 852.0 * 0.1);
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(90));
+        app.clear_pending_page_turns();
+
+        app.session.open_origin = Some(OpenOrigin::SingleImage);
+        click(&mut app, &mut frame, 500.0);
+        assert!(app.session.pending_page_turn.is_none());
+        assert_eq!(app.seekable_pages(&ctx), None);
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

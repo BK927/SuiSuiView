@@ -1,8 +1,4 @@
-use crate::gpu_effect::{color_image_to_rgba, image_diff};
-use crate::worker::{
-    clamp_target_long_edge, display_dimensions_with_upscale, prepare_image_with_options,
-    DecodeOptions, DecodeStrategy,
-};
+use crate::effect_bench::gpu::image_diff;
 use egui::ColorImage;
 use image::{imageops::FilterType, RgbaImage};
 use serde::Serialize;
@@ -11,6 +7,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use suisuiview_foundation::artcnn::{exact_output_size as artcnn_exact_output_size, ArtcnnVariant};
+use suisuiview_render::gpu_effect::color_image_to_rgba;
+use suisuiview_render::worker::{
+    clamp_target_long_edge, display_dimensions_with_upscale, prepare_image_with_options,
+    DecodeOptions, DecodeStrategy, PreparedPage,
+};
 use suisuiview_source::source::open_source_from_path;
 use suisuiview_state::state::{CpuScaleFilter, ResizeFilter, WgpuUpscaleMethod};
 
@@ -298,7 +299,7 @@ fn prepare_page_pair(
     bytes: &[u8],
     source_long_edge: u32,
     target_long_edge: u32,
-) -> Result<(crate::worker::PreparedPage, crate::worker::PreparedPage), String> {
+) -> Result<(PreparedPage, PreparedPage), String> {
     let source = prepare_image_with_options(
         bytes,
         source_long_edge,

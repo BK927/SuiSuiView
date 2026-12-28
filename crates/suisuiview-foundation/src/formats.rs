@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::{Arc, Once, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormatPolicy {
@@ -81,8 +81,8 @@ fn filter_preview_missing_codecs(mut extensions: Vec<String>) -> Arc<[String]> {
 
 /// The installed Windows image decoders' extensions, cached after the first
 /// probe. The probe reads the registry, and the first call waits for it, so
-/// start it with `start_system_codec_probe` before the UI thread needs it.
-/// Empty while no probe is registered.
+/// the UI thread asks `probed_system_codecs` and leaves the first call to a
+/// thread of its own. Empty while no probe is registered.
 pub fn installed_system_codecs() -> Arc<[String]> {
     if let Some(cached) = probed_system_codecs() {
         return cached;
@@ -111,22 +111,6 @@ pub fn probed_system_codecs() -> Option<Arc<[String]>> {
         .and_then(|guard| guard.clone())
 }
 
-/// Runs the probe on a background thread unless it already started.
-pub fn start_system_codec_probe() {
-    static STARTED: Once = Once::new();
-    if probed_system_codecs().is_some() || SYSTEM_CODEC_PROBE.get().is_none() {
-        return;
-    }
-    STARTED.call_once(|| {
-        // If the thread cannot start, the first caller probes instead.
-        let _ = std::thread::Builder::new()
-            .name("suisuiview-codec-probe".to_owned())
-            .spawn(|| {
-                installed_system_codecs();
-            });
-    });
-}
-
 /// Whether the opt-in `SUISUIVIEW_PREVIEW_MISSING_CODEC` variable asks to
 /// simulate `codec` being absent on this PC (for UI/UX testing; values:
 /// comma-separated `heif`, `avif`, `raw`, `jxr`, or `all`).
@@ -151,13 +135,6 @@ fn preview_missing_matches_spec(spec: &str, codec: SystemCodec) -> bool {
             _ => false,
         }
     })
-}
-
-/// Whether this PC has a Windows codec for `extension` (with or without the
-/// dot). May wait for the probe; see `installed_system_codecs`.
-pub fn has_system_codec(extension: &str) -> bool {
-    let installed = installed_system_codecs();
-    lists_extension(&installed, extension)
 }
 
 fn lists_extension(installed: &[String], extension: &str) -> bool {

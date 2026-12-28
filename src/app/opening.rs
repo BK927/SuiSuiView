@@ -524,7 +524,7 @@ impl SuiSuiViewApp {
         {
             self.pending_bookmark_jump = None;
         }
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         {
             self.open_to_first_visible_trace = None;
         }
@@ -554,7 +554,7 @@ impl SuiSuiViewApp {
         let page_count = source.page_count();
         let bookmark_path =
             bookmark_path_for_open(origin, &opened_path, source.as_ref()).to_path_buf();
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         perf::arm_open_to_first_visible(&mut self.open_to_first_visible_trace, &book_id);
         let reading_position = prepared_book_state.reading_position.clone();
         if prepared_book_state.adoption == BookRecordAdoption::Adopted {
@@ -631,7 +631,7 @@ impl SuiSuiViewApp {
             .pending_bookmark_jump
             .as_ref()
             .and_then(|pending| pending_bookmark_page(source.as_ref(), pending));
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let forced_page = forced_page.or_else(perf::forced_start_page_index);
         let current_page = selected_open_page(
             source.as_ref(),

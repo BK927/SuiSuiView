@@ -7,6 +7,7 @@ use suisuiview_foundation::limits::MAX_DECODE_DIMENSION;
 use suisuiview_source::source::{PageId, SharedSource};
 use suisuiview_state::state::{CpuScaleFilter, DecoderPreferences, FastPrepareOverrides};
 
+use super::cache::PublishedAppCacheHints;
 use super::clamp_target_long_edge;
 
 const WORKER_CACHE_BYTES: usize = 48 * 1024 * 1024;
@@ -390,6 +391,20 @@ impl PreparedPage {
         // expanded [g,g,g,255] buffer.
         self.pixels.to_color_image(self.image_size())
     }
+
+    /// Whether the page is at its own full size because its target was larger,
+    /// so that a still larger one decodes to the same pixels. At exactly the
+    /// target's size it may have been reduced to it. Drawings are rendered at
+    /// the target and call the result their original size.
+    fn outgrown_by_target(&self) -> bool {
+        self.image_size() == [self.original_width, self.original_height]
+            && self.display_width.max(self.display_height) < self.target_long_edge as usize
+            && !self.is_animated
+            && !matches!(
+                self.decode_backend,
+                DecodeBackend::Resvg | DecodeBackend::PdfiumAi
+            )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -609,6 +624,42 @@ impl WorkerOptions {
         self.app_cached_pages
             .iter()
             .any(|cached| cached.covers(page_id, target_long_edge, self.decode))
+    }
+
+    /// The app's own copy of a page that a larger target would not change, as
+    /// the answer for that target. It shares the pixels.
+    pub(in crate::worker) fn app_native_page(
+        &self,
+        published: &PublishedAppCacheHints,
+        page_id: PageId,
+        target_long_edge: u32,
+    ) -> Option<Arc<PreparedPage>> {
+        if target_long_edge > MAX_TARGET_LONG_EDGE || self.decode.allow_display_upscale {
+            return None;
+        }
+        // Already sent for this target and on its way to the app.
+        if published
+            .iter()
+            .any(|sent| sent.covers(page_id, target_long_edge, self.decode))
+        {
+            return None;
+        }
+        self.app_cached_pages
+            .iter()
+            .chain(published)
+            .filter(|cached| {
+                cached.key.page_id == page_id
+                    && cached.key.decode == self.decode
+                    && cached.key.target_long_edge < target_long_edge
+            })
+            .filter_map(|cached| cached.page.upgrade())
+            .find(|page| page.outgrown_by_target())
+            .map(|page| {
+                Arc::new(PreparedPage {
+                    target_long_edge,
+                    ..(*page).clone()
+                })
+            })
     }
 }
 

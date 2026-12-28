@@ -10,7 +10,7 @@ use super::bookmark_thumbnails::{
     bookmark_entry_cache_keys, bookmark_thumbnail_cache_key, BookmarkThumbnailCommand,
     BookmarkThumbnailEvent, BookmarkThumbnailFailure, BookmarkThumbnailKey,
 };
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use crate::core::perf_trace::{self, PerfField};
 use crate::core::source::{open_source_from_path_for_preview, BookSource, SharedSource};
 use crate::core::state::StateStore;
@@ -26,7 +26,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::{Duration, Instant};
 
 const THUMBNAIL_TEXTURE_LONG_EDGE: usize = 96;
@@ -147,7 +147,7 @@ pub(super) fn run_thumbnail_worker(
         };
 
         let start_generation = cleanup_generation.load(Ordering::Acquire);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let started = Instant::now();
         let loaded = catch_unwind(AssertUnwindSafe(|| {
             worker.load_thumbnail_checked(
@@ -175,7 +175,7 @@ pub(super) fn run_thumbnail_worker(
                 reason,
             },
         };
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         perf_trace::record_duration_if_at_least(
             "bookmark_thumbnail_prepare",
             started.elapsed(),

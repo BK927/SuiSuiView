@@ -7,13 +7,11 @@ use super::{
 use crate::core::deband::ResolvedDeband;
 use crate::core::effects::ViewEffects;
 use crate::core::state::WgpuUpscaleMethod;
-#[cfg(test)]
-use crate::core::state::WGPU_DOWNSCALE_METHOD;
 use crate::core::worker::{NavigationDirection, MAX_TARGET_LONG_EDGE};
 use egui::{self, ImageData, Pos2, Rect, Vec2};
 use std::sync::Arc;
 use std::time::Duration;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::Instant;
 
 const MAX_TEXTURE_PREWARMS_PER_FRAME: usize = 1;
@@ -161,7 +159,7 @@ impl SuiSuiViewApp {
         ));
         self.session.decoded_pages.promote(&best_key);
         let byte_size = texture_byte_size;
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let texture_started = Instant::now();
         let texture = ctx.load_texture(
             format!(
@@ -172,12 +170,12 @@ impl SuiSuiViewApp {
             ImageData::Color(image),
             texture_options_for_sampling(texture_key.sampling),
         );
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         perf::record_texture_prewarm(texture_started, index, best_key.target_long_edge);
         self.session
             .textures
             .put(texture_key, TextureEntry { texture, byte_size });
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         self.record_cache_snapshot("texture_prewarm");
         true
     }
@@ -279,7 +277,7 @@ fn prewarm_uses_egui_texture(
         spread_scale,
         pixels_per_point,
         deband,
-        WGPU_DOWNSCALE_METHOD,
+        crate::core::state::GpuDownscaleChoice::default().method(),
     )
 }
 

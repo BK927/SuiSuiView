@@ -29,10 +29,10 @@
 //! Everything is reported numerically. Nothing here requires looking at an image,
 //! and the probes are synthesised in code so a run is reproducible anywhere.
 
+use crate::upscale_bench::gpu::GpuUpscaleBench;
 use egui::{Color32, ColorImage};
 use serde::Serialize;
 use std::path::PathBuf;
-use suisuiview_render::upscale_bench::gpu::GpuUpscaleBench;
 use suisuiview_state::state::WgpuUpscaleMethod;
 
 /// Source edge of each synthetic probe. Large enough that the receptive field

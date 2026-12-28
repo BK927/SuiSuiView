@@ -1,4 +1,4 @@
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use super::cache::record_worker_cache_snapshot;
 use super::cache::{
     insert_worker_cache_with_budget, page_cache_key, prune_worker_cache,
@@ -22,9 +22,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::Duration;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use suisuiview_foundation::perf_trace::{self, PerfField};
 use suisuiview_source::source::SharedSource;
 
@@ -97,7 +97,7 @@ pub(in crate::worker) fn run_worker(
                     job.target_long_edge,
                     state.options.decode,
                 );
-                #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+                #[cfg(feature = "perf-diagnostics")]
                 perf_trace::record_duration(
                     "page_worker_job_start",
                     Duration::ZERO,
@@ -125,6 +125,13 @@ pub(in crate::worker) fn run_worker(
                         visible
                             .then(|| state.app_owned_page(page_id, job.target_long_edge))
                             .flatten()
+                    })
+                    .or_else(|| {
+                        state.options.app_native_page(
+                            &state.published_app_cache_hints,
+                            page_id,
+                            job.target_long_edge,
+                        )
                     });
                 let cache_hit = cached.is_some();
                 let page = if let Some(page) = cached {
@@ -266,7 +273,7 @@ pub(in crate::worker) fn run_worker(
                     Publish::Restart => continue 'work,
                     Publish::Stopped => return,
                 }
-                #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+                #[cfg(feature = "perf-diagnostics")]
                 {
                     perf_trace::record_duration(
                         "page_worker_publish",
@@ -292,7 +299,7 @@ pub(in crate::worker) fn run_worker(
                         cache_hit,
                     );
                 }
-                #[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+                #[cfg(not(feature = "perf-diagnostics"))]
                 let _ = cache_hit;
             }
             state.finish_schedule();

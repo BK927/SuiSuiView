@@ -799,6 +799,16 @@ fn the_picture_replaces_the_pixels_but_not_the_layout() {
     app.settings.upscale_tool = KEY.to_owned();
     app.drive_external_tool(&ctx);
     assert_eq!(painted(&mut app, &ctx).0, [80, 120]);
+
+    // Reading on without the tool frees its pictures.
+    app.settings.upscale_tool.clear();
+    for _ in 0..2 {
+        app.drive_external_tool(&ctx);
+        assert!(!app.session.tool_pages.pictures.is_empty());
+    }
+    app.session.current_page = 1;
+    app.drive_external_tool(&ctx);
+    assert!(app.session.tool_pages.pictures.is_empty());
 }
 
 #[test]

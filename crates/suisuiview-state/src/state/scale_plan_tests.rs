@@ -189,7 +189,6 @@ fn wgpu_downscale_method_resolves_only_when_page_is_shrunk() {
         WgpuDownscaleMethod::Hamming.resolve_for_downscale([800, 1200], [1600, 2400]),
         WgpuDownscaleMethod::Bilinear
     );
-    assert_eq!(WgpuDownscaleMethod::Lanczos2.shader_method_id(), 7);
     assert_eq!(
         WgpuDownscaleMethod::PyramidLanczos3.resolve_for_downscale([1600, 2400], [800, 1200]),
         WgpuDownscaleMethod::PyramidLanczos3
@@ -198,15 +197,11 @@ fn wgpu_downscale_method_resolves_only_when_page_is_shrunk() {
         WgpuDownscaleMethod::PyramidLanczos3.resolve_for_downscale([800, 1200], [1600, 2400]),
         WgpuDownscaleMethod::Bilinear
     );
+    // `gpu_effect.wgsl` picks its kernel by these numbers.
+    assert_eq!(WgpuDownscaleMethod::Bilinear.shader_method_id(), 2);
+    assert_eq!(WgpuDownscaleMethod::PyramidHamming.shader_method_id(), 4);
+    assert_eq!(WgpuDownscaleMethod::PyramidMitchell.shader_method_id(), 6);
     assert_eq!(WgpuDownscaleMethod::PyramidLanczos3.shader_method_id(), 8);
-    assert_eq!(
-        WgpuDownscaleMethod::PyramidBoxTent.base_filter(),
-        WgpuDownscaleMethod::Bilinear
-    );
-    assert_eq!(
-        WgpuDownscaleMethod::PyramidBoxTent.pyramid_stage_filter(),
-        WgpuDownscaleMethod::Box
-    );
     assert_eq!(
         WgpuDownscaleMethod::PyramidLanczos3.pyramid_stage_filter(),
         WgpuDownscaleMethod::Hamming
@@ -215,7 +210,6 @@ fn wgpu_downscale_method_resolves_only_when_page_is_shrunk() {
         WgpuDownscaleMethod::PyramidMitchell.pyramid_stage_filter(),
         WgpuDownscaleMethod::Hamming
     );
-    assert!(WgpuDownscaleMethod::HardwareMipmapLinear.is_hardware_mipmap());
 }
 
 #[test]
@@ -294,8 +288,6 @@ fn product_wgpu_upscale_methods_keep_experiments_separate() {
         "Default"
     );
     assert!(WgpuUpscaleMethod::GPU_METHODS.contains(&WgpuUpscaleMethod::WgslArtcnnC4F16));
-    assert!(WgpuUpscaleMethod::WgslArtcnnC4F16.is_benchmark_only());
-    assert!(WgpuUpscaleMethod::WgslArtcnnC4F32Ds.is_benchmark_only());
     assert!(WgpuUpscaleMethod::ALL.contains(&WgpuUpscaleMethod::WgslFsr1EasuRcas));
     assert!(WgpuUpscaleMethod::ALL.contains(&WgpuUpscaleMethod::WgslAnime4kV32CnnX2S));
     assert!(WgpuUpscaleMethod::ALL.contains(&WgpuUpscaleMethod::WgslAnime4kV32CnnX2M));
@@ -389,12 +381,6 @@ fn product_wgpu_upscale_methods_keep_experiments_separate() {
     assert!(WgpuUpscaleMethod::Cunny4x16Ds.product_selectable());
     assert!(WgpuUpscaleMethod::Cunny4x24Soft.product_selectable());
     assert!(WgpuUpscaleMethod::Cunny4x24Ds.product_selectable());
-    assert!(!WgpuUpscaleMethod::Cunny4x16Soft.is_benchmark_only());
-    assert!(!WgpuUpscaleMethod::Cunny4x16Ds.is_benchmark_only());
-    assert!(!WgpuUpscaleMethod::Cunny4x24Soft.is_benchmark_only());
-    assert!(!WgpuUpscaleMethod::Cunny4x24Ds.is_benchmark_only());
-    assert!(!WgpuUpscaleMethod::Cunny4x32Nvl.is_benchmark_only());
-    assert!(!WgpuUpscaleMethod::Cunny8x32Nvl.is_benchmark_only());
     assert_eq!(
         WgpuUpscaleMethod::CunnyVeryfastSoft.label(),
         "CuNNy veryfast SOFT"

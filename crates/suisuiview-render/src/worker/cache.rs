@@ -2,9 +2,9 @@ use super::{clamp_target_long_edge, CachedPageKey, CachedPageRef, DecodeOptions,
 use lru::LruCache;
 use std::collections::VecDeque;
 use std::sync::Arc;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::Duration;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use suisuiview_foundation::perf_trace::{self, PerfField};
 use suisuiview_source::source::{PageId, SharedSource};
 
@@ -148,7 +148,7 @@ pub(super) fn prune_worker_cache(
     }
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 pub(super) fn record_worker_cache_snapshot(
     reason: &'static str,
     page: usize,

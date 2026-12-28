@@ -44,15 +44,6 @@ pub enum ImageFilter {
 }
 
 impl ImageFilter {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::None => "Filter off",
-            Self::Smooth => "Smooth",
-            Self::SmoothSharpen => "Smooth+sharp",
-            Self::RcasSharpen => "RCAS sharpen",
-        }
-    }
-
     pub fn label_i18n(self, i18n: I18n) -> String {
         match self {
             Self::None => i18n.text("label.filter.none"),
@@ -413,27 +404,6 @@ pub fn transformed_page_size(width: f32, height: f32, transform: ViewTransform) 
     }
 }
 
-pub fn transform_status_suffix(transform: ViewTransform) -> String {
-    let mut parts = Vec::new();
-    if transform.rotation_quadrants != 0 {
-        parts.push(format!(
-            "rot {}deg",
-            transform.rotation_quadrants as u16 * 90
-        ));
-    }
-    if transform.flip_horizontal {
-        parts.push("flip H".to_owned());
-    }
-    if transform.flip_vertical {
-        parts.push("flip V".to_owned());
-    }
-    if parts.is_empty() {
-        String::new()
-    } else {
-        format!(", {}", parts.join(", "))
-    }
-}
-
 pub fn compose_images_horizontally(images: &[ColorImage], gap: usize) -> Option<ColorImage> {
     if images.is_empty() {
         return None;
@@ -463,9 +433,52 @@ pub fn compose_images_horizontally(images: &[ColorImage], gap: usize) -> Option<
 mod tests {
     use super::{
         apply_effects_to_image, apply_effects_to_owned_image, gamma_channel, transform_image,
-        ImageFilter, ToneControls, ViewEffects, ViewTransform,
+        transformed_page_size, ImageFilter, ToneControls, ViewEffects, ViewTransform,
     };
     use egui::{Color32, ColorImage};
+
+    #[test]
+    fn rotation_swaps_layout_size_for_quarter_turns() {
+        assert_eq!(
+            transformed_page_size(100.0, 200.0, ViewTransform::default()),
+            egui::Vec2::new(100.0, 200.0)
+        );
+        assert_eq!(
+            transformed_page_size(
+                100.0,
+                200.0,
+                ViewTransform {
+                    rotation_quadrants: 1,
+                    ..ViewTransform::default()
+                },
+            ),
+            egui::Vec2::new(200.0, 100.0)
+        );
+    }
+
+    #[test]
+    fn transforms_apply_rotation_flip_and_invert_in_order() {
+        let image = ColorImage::new(
+            [2, 1],
+            vec![Color32::from_rgb(10, 20, 30), Color32::from_rgb(200, 0, 10)],
+        );
+        let output = apply_effects_to_image(
+            &image,
+            ViewEffects {
+                transform: ViewTransform {
+                    rotation_quadrants: 1,
+                    flip_vertical: true,
+                    ..ViewTransform::default()
+                },
+                invert_colors: true,
+                ..ViewEffects::default()
+            },
+        );
+
+        assert_eq!(output.size, [1, 2]);
+        assert_eq!(output.pixels[0], Color32::from_rgb(55, 255, 245));
+        assert_eq!(output.pixels[1], Color32::from_rgb(245, 235, 225));
+    }
 
     #[test]
     fn smooth_uses_unmultiplied_channels_for_transparent_pixels() {

@@ -289,9 +289,83 @@ pub(in crate::app) fn same_path(left: &Path, right: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{invalidate_sibling_book_cache, sibling_book_list, sibling_book_path};
+    use super::{
+        adjacent_sibling_book_paths, adjacent_sibling_book_paths_ordered,
+        invalidate_sibling_book_cache, sibling_book_list, sibling_book_path,
+    };
+    use crate::core::worker::NavigationDirection;
     use std::fs;
     use std::path::PathBuf;
+
+    #[test]
+    fn sibling_books_sort_naturally_and_wrap() {
+        let dir = temp_test_dir("siblings");
+        fs::create_dir_all(dir.join("book-2")).unwrap();
+        fs::create_dir_all(dir.join("book-10")).unwrap();
+        fs::write(dir.join("book-1.cbz"), b"placeholder").unwrap();
+
+        assert_eq!(
+            sibling_book_path(&dir.join("book-1.cbz"), 1),
+            Some(dir.join("book-2"))
+        );
+        assert_eq!(
+            sibling_book_path(&dir.join("book-1.cbz"), -1),
+            Some(dir.join("book-10"))
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sibling_book_path_falls_back_to_sort_position_when_current_is_missing() {
+        let dir = temp_test_dir("siblings-missing-current");
+        fs::create_dir_all(dir.join("book-2")).unwrap();
+        fs::write(dir.join("book-1.cbz"), b"placeholder").unwrap();
+
+        // "missing.cbz" sorts after both siblings, so it anchors past the end:
+        // next wraps to the first entry, previous lands on the last.
+        assert_eq!(
+            sibling_book_path(&dir.join("missing.cbz"), 1),
+            Some(dir.join("book-1.cbz"))
+        );
+        assert_eq!(
+            sibling_book_path(&dir.join("missing.cbz"), -1),
+            Some(dir.join("book-2"))
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn adjacent_sibling_books_report_next_then_previous() {
+        let dir = temp_test_dir("adjacent-siblings");
+        fs::create_dir_all(dir.join("book-2")).unwrap();
+        fs::create_dir_all(dir.join("book-10")).unwrap();
+        fs::write(dir.join("book-1.cbz"), b"placeholder").unwrap();
+
+        let adjacent = adjacent_sibling_book_paths(&dir.join("book-1.cbz"));
+
+        assert_eq!(adjacent.len(), 2);
+        assert_eq!(adjacent[0], (dir.join("book-2"), 1, "next"));
+        assert_eq!(adjacent[1], (dir.join("book-10"), -1, "previous"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn adjacent_sibling_books_can_prefer_previous_direction() {
+        let dir = temp_test_dir("adjacent-siblings-previous");
+        fs::create_dir_all(dir.join("book-2")).unwrap();
+        fs::create_dir_all(dir.join("book-10")).unwrap();
+        fs::write(dir.join("book-1.cbz"), b"placeholder").unwrap();
+
+        let adjacent = adjacent_sibling_book_paths_ordered(
+            &dir.join("book-1.cbz"),
+            NavigationDirection::Backward,
+        );
+
+        assert_eq!(adjacent.len(), 2);
+        assert_eq!(adjacent[0], (dir.join("book-10"), -1, "previous"));
+        assert_eq!(adjacent[1], (dir.join("book-2"), 1, "next"));
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn book_list_is_in_natural_order_and_finds_the_current_book() {

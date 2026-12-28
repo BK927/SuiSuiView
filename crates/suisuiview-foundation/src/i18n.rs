@@ -80,10 +80,6 @@ impl I18n {
     pub fn experimental_label(self, name: &str) -> String {
         format!("{name} ({})", self.text("state.experimental"))
     }
-
-    pub fn slow_label(self, name: &str) -> String {
-        format!("{name} ({})", self.text("state.slow"))
-    }
 }
 
 fn catalog(language: ResolvedLanguage) -> &'static BTreeMap<&'static str, &'static str> {
@@ -223,8 +219,6 @@ mod tests {
         assert_eq!(ko.text("state.default"), "기본값");
         assert_eq!(en.text("state.default"), "Default");
         assert_eq!(ko.experimental_label("ArtCNN C4F16"), "ArtCNN C4F16 (실험)");
-        assert_eq!(ko.slow_label("SR Lab SPAN x2"), "SR Lab SPAN x2 (느림)");
-        assert_eq!(en.slow_label("SR Lab SPAN x2"), "SR Lab SPAN x2 (Slow)");
         assert_eq!(
             en.experimental_label("ArtCNN C4F16"),
             "ArtCNN C4F16 (Experimental)"

@@ -21,6 +21,13 @@ pub struct ExpertDownscale {
     pub gpu: GpuDownscaleChoice,
 }
 
+/// The filter that shrinks pages on the CPU. Measured on real webtoon pages,
+/// the quality family (CatmullRom/Lanczos2/3) is indistinguishable
+/// (SSIM >= 0.9989) and the whole sweep costs ~2ms/page once per page+zoom.
+/// CatmullRom is the default over Lanczos3 because the still-WebP
+/// scaled-decode fast path (worker/webp.rs) only engages for
+/// Hamming/CatmullRom, it is ~16% cheaper, and it matches the CPU upscaler
+/// default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum CpuDownscaleChoice {
     #[default]
@@ -38,6 +45,9 @@ impl CpuDownscaleChoice {
         }
     }
 }
+/// The filter that shrinks pages on the GPU, always run as a pyramid.
+/// Measurement showed Lanczos3 is the right default for all content: per-frame
+/// cost differences are ~1ms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum GpuDownscaleChoice {
     #[default]

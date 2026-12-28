@@ -441,7 +441,6 @@ impl SuiSuiViewApp {
         let previous_preview = self.settings.progressive_preview_enabled;
         let previous_prefetch = self.settings.prefetch_enabled;
         let previous_cache_budget = self.cpu_cache_budget_bytes();
-        let previous_gpu_effect_mode = self.settings.gpu_effect_mode;
         let previous_wgpu_upscale_method = self.settings.wgpu_upscale_method;
         let previous_renderer_mode = self.settings.renderer_mode;
         let previous_top_bar_compare = self.settings.top_bar_items.compare;
@@ -508,9 +507,7 @@ impl SuiSuiViewApp {
         } else if previous_cache_budget != self.cpu_cache_budget_bytes() {
             self.prune_decoded_cache();
         }
-        if previous_gpu_effect_mode != self.settings.gpu_effect_mode
-            || previous_wgpu_upscale_method != self.settings.wgpu_upscale_method
-        {
+        if previous_wgpu_upscale_method != self.settings.wgpu_upscale_method {
             self.session.textures.clear();
             textures_invalidated = true;
             ctx.request_repaint();

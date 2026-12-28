@@ -2,12 +2,12 @@ use super::RealtimeSrOutput;
 use crate::core::artcnn::{
     exact_output_size, Artcnn, ArtcnnRenderOptions, ArtcnnVariant, ArtcnnWorkspace,
 };
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use crate::core::perf_trace::{self, PerfField};
 use crate::core::state::WgpuUpscaleMethod;
 use crossbeam_channel::{bounded, Receiver, TryRecvError};
 use std::thread;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::{Duration, Instant};
 
 const TRANSIENT_BYTES_LIMIT: u64 = 256 * 1024 * 1024;
@@ -122,10 +122,10 @@ impl LoadedArtcnnRenderer {
     }
 
     fn new(device: &wgpu::Device, variant: ArtcnnVariant) -> Self {
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let load_started = Instant::now();
         let core = Artcnn::new(device, variant);
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         perf_trace::record_duration_if_at_least(
             "artcnn_display_load",
             load_started.elapsed(),
@@ -150,7 +150,7 @@ impl LoadedArtcnnRenderer {
         source_view: &wgpu::TextureView,
         source_size: [usize; 2],
     ) -> Option<RealtimeSrOutput> {
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         let render_started = Instant::now();
         let output_size = match exact_output_size(self.variant, source_size) {
             Ok(output_size) => output_size,
@@ -174,7 +174,7 @@ impl LoadedArtcnnRenderer {
             readback_padded_bytes_per_row: None,
         };
         #[cfg_attr(
-            not(any(feature = "perf-dev", feature = "perf-diagnostics")),
+            not(feature = "perf-diagnostics"),
             allow(unused_variables)
         )]
         let (slot, reused_workspace) = match self.take_workspace(source_size) {
@@ -222,7 +222,7 @@ impl LoadedArtcnnRenderer {
                 return None;
             }
         };
-        #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+        #[cfg(feature = "perf-diagnostics")]
         record_artcnn_display_encode(
             self.variant.token(),
             render_started.elapsed(),
@@ -322,7 +322,7 @@ pub(super) fn artcnn_variant_for_method(method: WgpuUpscaleMethod) -> Option<Art
     }
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 fn record_artcnn_display_encode(
     method_token: &'static str,
     duration: Duration,
@@ -358,7 +358,7 @@ fn record_artcnn_display_encode(
     );
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 fn record_artcnn_display_skip(
     method_token: &'static str,
     reason: &'static str,
@@ -388,7 +388,7 @@ fn record_artcnn_display_skip(
     );
 }
 
-#[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+#[cfg(not(feature = "perf-diagnostics"))]
 fn record_artcnn_display_skip(
     _method_token: &'static str,
     _reason: &'static str,

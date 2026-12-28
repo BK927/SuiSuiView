@@ -411,6 +411,76 @@ mod tests {
     use crate::core::state::{default_key_bindings, default_mouse_bindings, KeyBinding};
 
     #[test]
+    fn shortcut_conflicts_follow_honeyview_defaults() {
+        let settings = AppSettings::default();
+        assert_eq!(
+            command_for_shortcut(KeyShortcut::new(KeyCode::F), &settings),
+            Some(AppCommand::OpenFolder)
+        );
+        assert_eq!(
+            command_for_shortcut(KeyShortcut::new(KeyCode::F11), &settings),
+            Some(AppCommand::ToggleFullscreen)
+        );
+        assert_eq!(
+            command_for_shortcut(KeyShortcut::alt(KeyCode::Enter), &settings),
+            Some(AppCommand::ToggleFullscreen)
+        );
+        assert_eq!(
+            command_for_shortcut(KeyShortcut::new(KeyCode::N), &settings),
+            Some(AppCommand::ToggleFullscreen)
+        );
+        assert_eq!(
+            command_for_shortcut(KeyShortcut::ctrl(KeyCode::F), &settings),
+            Some(AppCommand::ToggleFlipVertical)
+        );
+        assert_eq!(
+            command_for_shortcut(KeyShortcut::new(KeyCode::F5), &settings),
+            Some(AppCommand::OpenSettings)
+        );
+        assert_eq!(
+            command_for_shortcut(KeyShortcut::new(KeyCode::F1), &settings),
+            Some(AppCommand::OpenAbout)
+        );
+        assert_eq!(
+            command_for_shortcut(KeyShortcut::ctrl(KeyCode::A), &settings),
+            Some(AppCommand::ToggleAlwaysOnTop)
+        );
+        assert_eq!(
+            command_for_shortcut(KeyShortcut::new(KeyCode::B), &settings),
+            Some(AppCommand::ToggleCurrentPageBookmark)
+        );
+        assert_eq!(
+            command_for_shortcut(KeyShortcut::ctrl(KeyCode::B), &settings),
+            Some(AppCommand::ToggleBookmarkPopover)
+        );
+    }
+
+    #[test]
+    fn shortcut_maps_view_modes_and_delete_modes() {
+        let settings = AppSettings::default();
+        assert_eq!(
+            command_for_shortcut(KeyShortcut::new(KeyCode::Z), &settings),
+            Some(AppCommand::SetFitMode(FitMode::FitPage))
+        );
+        assert_eq!(
+            command_for_shortcut(KeyShortcut::new(KeyCode::Num7), &settings),
+            Some(AppCommand::SetDouble(ReadingDirection::LeftToRight))
+        );
+        assert_eq!(
+            command_for_shortcut(KeyShortcut::new(KeyCode::Num6), &settings),
+            Some(AppCommand::SetDouble(ReadingDirection::RightToLeft))
+        );
+        assert_eq!(
+            command_for_shortcut(KeyShortcut::new(KeyCode::Delete), &settings),
+            Some(AppCommand::Delete(DeleteMode::Recycle))
+        );
+        assert_eq!(
+            command_for_shortcut(KeyShortcut::shift(KeyCode::Delete), &settings),
+            Some(AppCommand::Delete(DeleteMode::Permanent))
+        );
+    }
+
+    #[test]
     fn letters_function_keys_and_punctuation_can_be_shortcuts() {
         let letters = ('A'..='Z').map(String::from);
         let functions = (1..=12).map(|number| format!("F{number}"));

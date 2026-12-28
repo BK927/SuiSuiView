@@ -233,6 +233,11 @@ impl SuiSuiViewApp {
 #[cfg(test)]
 mod tests {
     use super::{slideshow_interval, ShownPage, SlideshowClock, SlideshowTick};
+    use crate::app::test_app::{strip_test_app, temp_test_dir};
+    use crate::app::PageMetrics;
+    use crate::core::source::PageId;
+    use crate::core::state::{KeyCode, KeyShortcut};
+    use std::fs;
     use std::time::{Duration, Instant};
 
     fn page(page: usize) -> Option<ShownPage> {
@@ -362,6 +367,66 @@ mod tests {
         assert!(!app.slideshow_running());
         drop(app);
         let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn a_strip_slideshow_shows_all_of_a_tall_page() {
+        let dir = temp_test_dir("strip-slideshow");
+        let (mut app, ctx, _) = strip_test_app(&dir, "strip-show", 2, false);
+        app.settings.strip_panel_snap = false;
+        for page in 0..2 {
+            app.session.page_metrics.insert(
+                PageId(page),
+                PageMetrics {
+                    width: 1000.0,
+                    height: 4000.0,
+                },
+            );
+        }
+        app.strip_jump_to_page(0);
+        assert!(!app.strip_at_book_end());
+        app.toggle_slideshow();
+        let mut steps = 0;
+        while !app.strip_at_book_end() {
+            app.advance_slideshow(&ctx);
+            let step = app.session.strip_scroll_pending_px;
+            assert!(step > 0.0 && step <= 800.0, "{step}");
+            app.session.strip_scroll_pending_px = 0.0;
+            app.strip_scroll_by(step);
+            steps += 1;
+            assert!(steps < 50);
+        }
+        // Two pages of five screens each, with a little overlap.
+        assert!(steps >= 10, "{steps}");
+        assert!(app.slideshow_running());
+        app.settings.archive_edge_page_action = crate::core::state::EdgePageAction::Wrap;
+        app.advance_slideshow(&ctx);
+        assert!(!app.slideshow_running());
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_slideshow_message_names_the_keys_bound_now() {
+        use crate::core::state::{CommandId, Language};
+
+        let dir = temp_test_dir("slideshow-keys");
+        let (mut app, _ctx, _) = strip_test_app(&dir, "slideshow-keys", 2, false);
+        app.settings.language = Language::EnUs;
+        for binding in &mut app.settings.key_bindings {
+            if binding.command == CommandId::ToggleSlideshow {
+                binding.shortcut = KeyShortcut::new(KeyCode::F3);
+            }
+        }
+        app.toggle_slideshow();
+        assert!(app.toast.ends_with("To stop: F3 / Esc"), "{}", app.toast);
+
+        app.toggle_slideshow();
+        app.settings.key_bindings.clear();
+        app.toggle_slideshow();
+        assert!(!app.toast.contains("To stop"), "{}", app.toast);
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

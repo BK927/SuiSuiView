@@ -240,6 +240,8 @@ pub(in crate::app) fn worker_center_page_for_mode(
 
 pub(in crate::app) struct Transition {
     pub(in crate::app) from_indices: Vec<usize>,
+    /// Where the reader had dragged the outgoing pages.
+    pub(in crate::app) from_pan: Vec2,
     pub(in crate::app) target_long_edge: u32,
     pub(in crate::app) started_at: Instant,
     pub(in crate::app) screen_sign: f32,
@@ -514,16 +516,123 @@ mod geometry_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        smart_spread_anchor, smart_spread_indices_for_metrics, worker_center_page_for_mode,
-        PageMetrics, ViewMode,
+        double_spread_indices, ordered_spread_indices, relative_difference, smart_spread_anchor,
+        smart_spread_indices_for_metrics, worker_center_page_for_mode, PageMetrics, ViewMode,
     };
     use crate::core::state::ReadingDirection;
+    use std::collections::HashMap;
 
     fn uniform_metrics(_index: usize) -> Option<PageMetrics> {
         Some(PageMetrics {
             width: 900.0,
             height: 1400.0,
         })
+    }
+
+    #[test]
+    fn smart_spread_pairs_even_pages_without_cover_assumption() {
+        let metrics: HashMap<usize, PageMetrics> = [
+            (0, page_metrics(900.0, 1400.0)),
+            (1, page_metrics(910.0, 1410.0)),
+            (2, page_metrics(900.0, 1400.0)),
+            (3, page_metrics(890.0, 1390.0)),
+        ]
+        .into_iter()
+        .collect();
+        let at = |index: usize| metrics.get(&index).copied();
+
+        assert_eq!(smart_spread_indices_for_metrics(0, 4, 0, at), vec![0, 1]);
+        assert_eq!(smart_spread_indices_for_metrics(1, 4, 0, at), vec![0, 1]);
+        assert_eq!(smart_spread_indices_for_metrics(2, 4, 0, at), vec![2, 3]);
+    }
+
+    #[test]
+    fn smart_spread_solos_wide_tall_and_mismatched_pages() {
+        let metrics: HashMap<usize, PageMetrics> = [
+            (0, page_metrics(1600.0, 1000.0)),
+            (1, page_metrics(900.0, 1400.0)),
+            (2, page_metrics(500.0, 1300.0)),
+            (3, page_metrics(900.0, 1400.0)),
+            (4, page_metrics(900.0, 1400.0)),
+            (5, page_metrics(900.0, 1900.0)),
+        ]
+        .into_iter()
+        .collect();
+        let at = |index: usize| metrics.get(&index).copied();
+
+        assert_eq!(smart_spread_indices_for_metrics(0, 6, 0, at), vec![0]);
+        assert_eq!(smart_spread_indices_for_metrics(1, 6, 0, at), vec![1]);
+        assert_eq!(smart_spread_indices_for_metrics(2, 6, 0, at), vec![2]);
+        assert_eq!(smart_spread_indices_for_metrics(3, 6, 0, at), vec![3]);
+        assert_eq!(smart_spread_indices_for_metrics(4, 6, 0, at), vec![4]);
+        assert_eq!(smart_spread_indices_for_metrics(5, 6, 0, at), vec![5]);
+    }
+
+    #[test]
+    fn smart_spread_falls_back_to_current_page_until_metrics_arrive() {
+        let metrics: HashMap<usize, PageMetrics> =
+            [(0, page_metrics(900.0, 1400.0))].into_iter().collect();
+        let at = |index: usize| metrics.get(&index).copied();
+
+        assert_eq!(smart_spread_indices_for_metrics(0, 2, 0, at), vec![0]);
+        assert_eq!(smart_spread_indices_for_metrics(1, 2, 0, at), vec![1]);
+    }
+
+    #[test]
+    fn smart_spread_direction_changes_display_order_only() {
+        let indices = vec![0, 1];
+
+        assert_eq!(
+            ordered_spread_indices(
+                indices.clone(),
+                ViewMode::SmartDoubleLeftToRight,
+                ReadingDirection::RightToLeft,
+            ),
+            vec![0, 1]
+        );
+        assert_eq!(
+            ordered_spread_indices(
+                indices,
+                ViewMode::SmartDoubleRightToLeft,
+                ReadingDirection::LeftToRight,
+            ),
+            vec![1, 0]
+        );
+    }
+
+    #[test]
+    fn smart_spread_worker_request_starts_from_pair_anchor() {
+        assert_eq!(
+            worker_center_page_for_mode(3, ViewMode::SmartDoubleLeftToRight, 0),
+            2
+        );
+        assert_eq!(
+            worker_center_page_for_mode(3, ViewMode::DoubleLeftToRight, 0),
+            3
+        );
+        assert_eq!(
+            worker_center_page_for_mode(0, ViewMode::SmartDoubleRightToLeft, 0),
+            0
+        );
+    }
+
+    fn page_metrics(width: f32, height: f32) -> PageMetrics {
+        PageMetrics { width, height }
+    }
+
+    #[test]
+    fn relative_difference_handles_zero_and_ratio_cases() {
+        assert_eq!(relative_difference(10.0, 10.0), 0.0);
+        assert_eq!(relative_difference(10.0, 5.0), 0.5);
+        assert_eq!(relative_difference(0.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn double_spread_indices_uses_current_page_then_next() {
+        assert_eq!(double_spread_indices(0, 4), vec![0, 1]);
+        assert_eq!(double_spread_indices(2, 4), vec![2, 3]);
+        assert_eq!(double_spread_indices(3, 4), vec![3]);
+        assert!(double_spread_indices(0, 0).is_empty());
     }
 
     #[test]

@@ -499,8 +499,9 @@ no more than a `plugin.json` if a command-line tool already does the work:
 - It needs GPU acceleration (WGPU) and works in fit-page, fit-width and
   fit-height views. Manual zoom and original size show the page's own pixels.
 - Pages are written to a temporary folder in the app's cache only while the tool
-  runs and are deleted right after. Results stay in memory and are gone when the
-  book closes. Your files are never changed.
+  runs and are deleted right after. Results stay in memory until the book
+  closes, or until the next page turn after the upscaler is turned off. Your
+  files are never changed.
 
 ### Book sources
 

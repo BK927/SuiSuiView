@@ -3927,14 +3927,17 @@ dependencies = [
 name = "suisuiview-bench"
 version = "0.0.0"
 dependencies = [
+ "bytemuck",
  "egui",
  "image",
+ "pollster",
  "serde",
  "serde_json",
  "suisuiview-foundation",
  "suisuiview-render",
  "suisuiview-source",
  "suisuiview-state",
+ "wgpu",
 ]
 
 [[package]]
@@ -3983,17 +3986,12 @@ dependencies = [
  "lru",
  "pdfium-render",
  "png",
- "pollster",
  "resvg",
  "rusqlite",
- "serde",
- "serde_json",
  "suisuiview-foundation",
  "suisuiview-source",
  "suisuiview-state",
- "wgpu",
  "windows 0.61.3",
- "zip",
  "zune-core",
  "zune-jpeg",
 ]

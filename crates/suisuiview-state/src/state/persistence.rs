@@ -451,11 +451,11 @@ mod tests {
         let base = unique_base("state-notice-identity");
         let mut first = store_at(&base);
         first
-            .record_fast_start_failure(notice("first", false))
+            .record_fast_start_failure_and_disable_gpu(notice("first", false))
             .unwrap();
         let mut stale = store_at(&base);
         first
-            .record_fast_start_failure(notice("second", false))
+            .record_fast_start_failure_and_disable_gpu(notice("second", false))
             .unwrap();
 
         assert!(!stale.mark_fast_start_failure_notice_shown().unwrap());

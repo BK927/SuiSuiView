@@ -12,7 +12,7 @@ use crate::core::gpu_effect::{
     params_for_effects_with_shader_method_and_display, params_for_hardware_mipmap_sample,
     params_for_hardware_mipmap_sample_with_display, DownscaleAxis,
 };
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use crate::core::perf_trace::{self, PerfField};
 use crate::core::state::{
     WgpuDownscaleMethod, WgpuScaleDirection, WgpuScalePlan, WgpuUpscaleMethod,
@@ -21,7 +21,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 use std::time::Instant;
 
 impl GpuPaintResources {
@@ -320,25 +320,6 @@ impl GpuPaintResources {
             );
         }
 
-        // The `is_hardware_mipmap()` guard below stays dormant in product (settings
-        // sanitize folds HardwareMipmapLinear to Bilinear), but the
-        // `prepare_hardware_mipmap_draw_state` path it shares is now live via the
-        // zoom-motion reroute above. Retained for that shared entry point and tests.
-        if effective_downscaler.is_hardware_mipmap() {
-            return self.prepare_hardware_mipmap_draw_state(
-                device,
-                queue,
-                slot_id,
-                encoder,
-                source_content_key,
-                source_bind_group,
-                source_size,
-                output_size,
-                effects,
-                display_rect,
-                opacity,
-            );
-        }
         // The quality downscale caches its output at the full display size, so a
         // draw whose size moves every frame (a page-turn leg, a live resize) would
         // allocate a fresh final, plus scratch, per frame and evict other pages.
@@ -554,29 +535,9 @@ impl GpuPaintResources {
             post_realtime_sr_downscale_method(sr_output_size, display_rect.full_size, downscaler);
         self.display_scale_capture
             .post_sr(slot_id, sr_output_size, display_rect, post_downscaler);
-        // The zoom-motion reroute in `prepare_draw_state` deliberately does not capture
+        // The zoom-motion reroute in `resolve_draw_state` deliberately does not capture
         // this post-SR downscale: it only fires for `Downscale` plans whose upscaler is
-        // `None`, whereas reaching here means a realtime-SR upscaler is active. This
-        // `is_hardware_mipmap()` guard therefore stays dormant in product (sanitize folds
-        // HardwareMipmapLinear to Bilinear); the shared mipmap path is exercised via the
-        // reroute and by tests.
-        if post_downscaler.is_hardware_mipmap() {
-            return self
-                .prepare_hardware_mipmap_draw_state(
-                    device,
-                    queue,
-                    slot_id,
-                    encoder,
-                    intermediate.content_key,
-                    intermediate.bind_group.clone(),
-                    intermediate.size,
-                    sr_output_size,
-                    effects,
-                    display_rect,
-                    opacity,
-                )
-                .with_intermediate_pin(intermediate);
-        }
+        // `None`, whereas reaching here means a realtime-SR upscaler is active.
         // A size in motion skips the size-keyed downscale cache (see
         // `resolve_draw_state`) and samples the cached SR output single-pass.
         if !size_in_motion
@@ -682,7 +643,7 @@ impl GpuPaintResources {
         let mut first_stage = true;
 
         // Pre-halve only ratios above 4x using a non-ringing stage filter
-        // (Hamming / Box) so the final separable pass stays within the exact
+        // (Hamming) so the final separable pass stays within the exact
         // 16px-radius 1D support without stacking negative-lobe ringing.
         while downscaler.is_pyramid() && needs_multi_pass_downscale(current_size, final_size) {
             let stage_size = next_pyramid_stage_size(current_size, final_size);
@@ -1140,7 +1101,7 @@ impl GpuPaintResources {
     }
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 fn record_wgpu_upscale_method_render(
     method: WgpuUpscaleMethod,
     source_size: [usize; 2],
@@ -1167,7 +1128,7 @@ fn record_wgpu_upscale_method_render(
     );
 }
 
-#[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+#[cfg(feature = "perf-diagnostics")]
 fn record_realtime_sr_texture_ready(
     method: WgpuUpscaleMethod,
     source_size: [usize; 2],
@@ -1194,7 +1155,7 @@ fn record_realtime_sr_texture_ready(
     );
 }
 
-#[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+#[cfg(not(feature = "perf-diagnostics"))]
 fn record_realtime_sr_texture_ready(
     _method: WgpuUpscaleMethod,
     _source_size: [usize; 2],
@@ -1206,7 +1167,7 @@ fn record_realtime_sr_texture_ready(
 ) {
 }
 
-#[cfg(not(any(feature = "perf-dev", feature = "perf-diagnostics")))]
+#[cfg(not(feature = "perf-diagnostics"))]
 fn record_wgpu_upscale_method_render(
     _method: WgpuUpscaleMethod,
     _source_size: [usize; 2],
@@ -1240,11 +1201,8 @@ pub(super) fn can_use_separable_downscale(
     let shrinks = (target[0] as usize) <= source_size[0]
         && (target[1] as usize) <= source_size[1]
         && ((target[0] as usize) < source_size[0] || (target[1] as usize) < source_size[1]);
-    let supported_method = downscaler.shader_method_id() >= 3
-        || (downscaler.is_pyramid() && needs_multi_pass_downscale(source_size, target));
     shrinks
-        && supported_method
-        && !downscaler.is_hardware_mipmap()
+        && downscaler.shader_method_id() >= 3
         && super::pools::fits_u32_texture_limit(device, target)
         && super::pools::texture_byte_size(target, 1) <= DOWNSCALE_FULL_CACHE_MAX_BYTES
 }
@@ -1310,7 +1268,7 @@ pub(super) fn create_effect_pipeline_timed(
     output: EffectOutput,
     label: &'static str,
 ) -> wgpu::RenderPipeline {
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    #[cfg(feature = "perf-diagnostics")]
     let started = Instant::now();
     let pipeline = create_effect_pipeline(
         device,
@@ -1320,7 +1278,7 @@ pub(super) fn create_effect_pipeline_timed(
         output,
         label,
     );
-    #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
+    #[cfg(feature = "perf-diagnostics")]
     perf_trace::record_duration(
         "gpu_effect_pipeline_create",
         started.elapsed(),
