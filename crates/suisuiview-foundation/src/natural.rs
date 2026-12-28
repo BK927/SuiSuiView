@@ -40,6 +40,23 @@ pub fn cmp_natural(a: &str, b: &str) -> Ordering {
         .then_with(|| a.cmp(b))
 }
 
+/// Compares `/`-separated paths one component at a time, so a folder comes
+/// before one whose name continues it ("Chapter 1", then "Chapter 1.5").
+/// Over the whole text, '/' would sort after ' ', '(', '-' and '.'.
+pub fn cmp_natural_path(a: &str, b: &str) -> Ordering {
+    let mut left = a.split('/');
+    let mut right = b.split('/');
+    loop {
+        match (left.next(), right.next()) {
+            (Some(a), Some(b)) => match cmp_natural(a, b) {
+                Ordering::Equal => {}
+                other => return other,
+            },
+            (a, b) => return a.is_some().cmp(&b.is_some()),
+        }
+    }
+}
+
 fn read_number(bytes: &[u8], mut index: usize) -> (usize, &[u8]) {
     while index < bytes.len() && bytes[index] == b'0' {
         index += 1;
@@ -53,8 +70,36 @@ fn read_number(bytes: &[u8], mut index: usize) -> (usize, &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    use super::cmp_natural;
+    use super::{cmp_natural, cmp_natural_path};
     use std::cmp::Ordering;
+
+    #[test]
+    fn folders_sort_before_folders_whose_name_continues_theirs() {
+        let sorted = [
+            // One folder's pages stay together even when only the zero
+            // padding of the folder names differs.
+            "ch1/1.jpg",
+            "ch1/2.jpg",
+            "ch01/1.jpg",
+            "ch01/2.jpg",
+            "Chapter 1/001.jpg",
+            "Chapter 1/2.jpg",
+            "Chapter 1/10.jpg",
+            "Chapter 1 (omake)/001.jpg",
+            "Chapter 1 Extra/001.jpg",
+            "Chapter 1-2/001.jpg",
+            "Chapter 1.5/001.jpg",
+            "Chapter 2/001.jpg",
+        ];
+        let mut paths = sorted.to_vec();
+        paths.reverse();
+
+        paths.sort_by(|a, b| cmp_natural_path(a, b));
+
+        assert_eq!(paths, sorted);
+        assert_eq!(cmp_natural_path("a", "a/b"), Ordering::Less);
+        assert_eq!(cmp_natural_path("a/b", "a/b"), Ordering::Equal);
+    }
 
     #[test]
     fn sorts_comic_page_numbers_naturally() {

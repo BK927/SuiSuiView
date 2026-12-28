@@ -1,5 +1,8 @@
 use super::catalog::search_field_id;
-use super::commands::{collect_keyboard_actions, AppCommand, KeyboardAction, NavigationRelease};
+use super::commands::{
+    collect_keyboard_actions, shortcut_from_input_event, AppCommand, KeyboardAction,
+    NavigationRelease,
+};
 use super::{platform, SuiSuiViewApp, ViewMode};
 use crate::core::formats::OPENABLE_FILE_EXTENSIONS;
 use crate::core::worker::NavigationDirection;
@@ -127,6 +130,56 @@ impl SuiSuiViewApp {
         }
     }
 
+    /// Tab moves the focus to a toolbar button, where Space and Enter press it.
+    /// Any other key is meant for the book, so the button gives the focus up;
+    /// kept, it would hold back every shortcut until Escape. An open menu and a
+    /// text field, the page number among them, keep their keys.
+    pub(in crate::app) fn return_focus_for_viewer_key(&self, ctx: &egui::Context) {
+        let Some(focused) = ctx.memory(|memory| memory.focused()) else {
+            return;
+        };
+        if egui::Popup::is_any_open(ctx) || egui::TextEdit::load_state(ctx, focused).is_some() {
+            return;
+        }
+        // Arrow keys move the sliders in the windows beside the page.
+        let in_window = ctx
+            .read_response(focused)
+            .is_some_and(|response| response.layer_id.order == egui::Order::Middle);
+        if in_window {
+            return;
+        }
+        let is_shortcut = |event: &egui::Event, modifiers: egui::Modifiers| {
+            shortcut_from_input_event(event, modifiers).is_some_and(|shortcut| {
+                self.settings
+                    .key_bindings
+                    .iter()
+                    .any(|binding| binding.shortcut == shortcut)
+            })
+        };
+        let for_viewer = ctx.input(|input| {
+            input.events.iter().any(|event| match event {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => match key {
+                    egui::Key::Space | egui::Key::Enter | egui::Key::Escape => false,
+                    // Walks on through the toolbar, unless the reader gave it
+                    // to a command.
+                    egui::Key::Tab => is_shortcut(event, *modifiers),
+                    _ => true,
+                },
+                // The multiply key of the number pad sends only its text.
+                egui::Event::Text(_) => is_shortcut(event, input.modifiers),
+                _ => false,
+            })
+        });
+        if for_viewer {
+            ctx.memory_mut(|memory| memory.surrender_focus(focused));
+        }
+    }
+
     pub(in crate::app) fn keyboard_layer(&self) -> KeyboardLayer {
         let layer = keyboard_layer_for(
             self.fast_start_failure_notice
@@ -164,14 +217,22 @@ impl SuiSuiViewApp {
         }
     }
 
-    /// Key-event dispatch: sibling-book turns reserve differently for discrete
-    /// taps and auto-repeat (the key release cancels only the latter), so they
-    /// keep the `repeat` flag. Every other command ignores it and shares the
-    /// pointer-driven `apply_command` path.
+    /// Key-event dispatch: sibling-book and page turns wait in line differently
+    /// for discrete taps and auto-repeat (the key release cancels only the
+    /// latter), so they keep the `repeat` flag. Every other command ignores it
+    /// and shares the pointer-driven `apply_command` path.
     fn apply_keyboard_command(&mut self, ctx: &egui::Context, command: AppCommand, repeat: bool) {
         match command {
             AppCommand::NextBook if repeat => self.open_sibling_book_repeat(1),
             AppCommand::PreviousBook if repeat => self.open_sibling_book_repeat(-1),
+            AppCommand::NextPage | AppCommand::PreviousPage | AppCommand::ForceMovePages(_)
+                if !repeat =>
+            {
+                self.apply_command(ctx, command);
+                if let Some(queued) = self.session.queued_page_turns.as_mut() {
+                    queued.tapped = true;
+                }
+            }
             _ => self.apply_command(ctx, command),
         }
     }
@@ -186,6 +247,9 @@ impl SuiSuiViewApp {
         match command {
             AppCommand::OpenFile => self.open_file_dialog(),
             AppCommand::OpenFolder => self.open_folder_dialog(),
+            // Nothing to close, and the empty window may be saying why the last
+            // file could not be opened.
+            AppCommand::CloseBook if self.session.source.is_none() && !self.loader_pending => {}
             AppCommand::CloseBook => {
                 self.close_book(self.i18n().text("status.book_closed"));
             }
@@ -193,7 +257,12 @@ impl SuiSuiViewApp {
                 self.close_requested = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            // Esc ends a running slideshow, then fullscreen, before it can quit.
+            // Esc closes the panel beside the page, then ends a running
+            // slideshow, then fullscreen, before it can quit.
+            AppCommand::QuitFromEsc if self.adjustments.open => self.adjustments.open = false,
+            AppCommand::QuitFromEsc if self.debug_compare.enabled => {
+                self.set_debug_compare_enabled(false);
+            }
             AppCommand::QuitFromEsc if self.slideshow_running() => {
                 self.stop_slideshow(self.i18n().text("status.slideshow.stopped"));
             }
@@ -207,6 +276,9 @@ impl SuiSuiViewApp {
                 }
             }
             AppCommand::ToggleFullscreen => self.toggle_fullscreen(ctx),
+            // Restored in fullscreen, the window would only shrink and stay
+            // without its frame. Leaving fullscreen is what brings it back.
+            AppCommand::ToggleMaximized if self.fullscreen => self.toggle_fullscreen(ctx),
             AppCommand::ToggleMaximized => self.toggle_maximized(ctx),
             AppCommand::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
             AppCommand::OpenSettings => {

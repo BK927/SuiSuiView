@@ -1,6 +1,9 @@
 use egui::{self, Color32, CornerRadius, Stroke};
 
 pub(in crate::app) const TOP_BAR_HEIGHT: f32 = 56.0;
+/// Height of a button or combo box, so that the labels and sliders beside them
+/// can sit on the same line.
+pub(in crate::app) const CONTROL_HEIGHT: f32 = 28.0;
 pub(in crate::app) const VIEWER_BG: Color32 = Color32::from_rgb(13, 15, 18);
 pub(in crate::app) const TOOLBAR_FILL: Color32 = Color32::from_rgb(30, 32, 35);
 pub(in crate::app) const CONTROL_FILL: Color32 = Color32::from_rgb(36, 38, 42);
@@ -84,6 +87,34 @@ pub(in crate::app) fn apply_app_theme(ctx: &egui::Context) {
     style.spacing.button_padding = egui::vec2(12.0, 7.0);
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     ctx.set_style(style);
+}
+
+/// A grid of labels and the controls they name, each row centred on one line.
+/// With egui's own row height a combo box hangs below its label.
+pub(in crate::app) fn control_grid(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    columns: usize,
+    spacing: [f32; 2],
+    rows: impl FnOnce(&mut egui::Ui),
+) {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = CONTROL_HEIGHT;
+        egui::Grid::new(id)
+            .num_columns(columns)
+            .spacing(spacing)
+            .show(ui, rows);
+    });
+}
+
+/// A lower button for rows that repeat it. egui's own small button is as low as
+/// its text.
+pub(in crate::app) fn compact_button(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Response {
+    ui.add(
+        egui::Button::new(text.into())
+            .small()
+            .min_size(egui::vec2(0.0, 24.0)),
+    )
 }
 
 pub(in crate::app) fn subtle_stroke() -> Stroke {

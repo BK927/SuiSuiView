@@ -397,6 +397,21 @@ fn dpi_change_applies_the_suggested_rect_and_scale() {
 
 #[test]
 #[ignore = "creates a native window; run locally with --ignored"]
+fn egui_learns_whether_the_window_is_minimized() {
+    let (shared, window) = test_window();
+    let minimized = || {
+        let input = shared.take_egui_input(1.0);
+        input.viewports[&egui::ViewportId::ROOT].minimized
+    };
+    send(&window, WM_SIZE, SIZE_MINIMIZED as WPARAM, 0);
+    assert_eq!(minimized(), Some(true));
+    // SIZE_RESTORED
+    send(&window, WM_SIZE, 0, (480 << 16) | 640);
+    assert_eq!(minimized(), Some(false));
+}
+
+#[test]
+#[ignore = "creates a native window; run locally with --ignored"]
 fn focus_loss_releases_held_keys() {
     let (shared, window) = test_window();
     send(

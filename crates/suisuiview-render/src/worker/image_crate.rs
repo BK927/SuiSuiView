@@ -1,8 +1,8 @@
 use super::metadata::apply_embedded_icc_to_rgba;
 use super::{
-    clamp_target_long_edge, display_dimensions_with_upscale, image_filter_type, image_reader,
-    prepared_page_from_luma, prepared_page_from_rgba, reject_oversized_original, resize_luma,
-    resize_rgba, DecodeBackend, DecodeOptions, PageError, PageNotice, PreparedPage,
+    clamp_target_long_edge, display_dimensions_with_upscale, image_reader, prepared_page_from_luma,
+    prepared_page_from_rgba, reject_oversized_original, resize_luma, resize_rgba, DecodeBackend,
+    DecodeOptions, PageError, PageNotice, PreparedPage,
 };
 use image::DynamicImage;
 
@@ -28,7 +28,11 @@ pub(super) fn prepare_image_with_image_crate_and_icc(
     icc_profile: Option<&[u8]>,
 ) -> Result<PreparedPage, PageError> {
     let target_long_edge = clamp_target_long_edge(target_long_edge);
-    let (width, height) = image_reader(bytes)?
+    let reader = image_reader(bytes)?;
+    if reader.format().is_none() {
+        return Err(PageError::UnknownFormat);
+    }
+    let (width, height) = reader
         .into_dimensions()
         .map_err(|error| error.to_string())?;
     reject_oversized_original(width, height)?;
@@ -65,14 +69,6 @@ pub(super) fn prepare_image_with_image_crate_and_icc(
 
     let display_rgba = if display_width == width && display_height == height {
         image.into_rgba8()
-    } else if should_resize_before_rgba(&image) {
-        image
-            .resize_exact(
-                display_width,
-                display_height,
-                image_filter_type(resize_filter),
-            )
-            .into_rgba8()
     } else {
         let rgba = image.into_rgba8();
         resize_rgba(&rgba, display_width, display_height, resize_filter)
@@ -98,35 +94,83 @@ pub(super) fn prepare_image_with_image_crate_and_icc(
     Ok(page)
 }
 
-fn should_resize_before_rgba(image: &DynamicImage) -> bool {
-    matches!(
-        image,
-        DynamicImage::ImageLuma8(_)
-            | DynamicImage::ImageLumaA8(_)
-            | DynamicImage::ImageRgb8(_)
-            | DynamicImage::ImageRgba8(_)
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use super::should_resize_before_rgba;
-    use image::{DynamicImage, ImageBuffer, Rgb};
+    use crate::worker::{prepare_image, DecodeBackend, PageError};
+    use image::{
+        codecs::tga::TgaEncoder, DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage,
+    };
+    use std::io::Cursor;
 
     #[test]
-    fn resize_before_rgba_is_limited_to_8_bit_images() {
-        let rgb8 = DynamicImage::ImageRgb8(ImageBuffer::new(2, 2));
-        let rgba8 = DynamicImage::ImageRgba8(ImageBuffer::new(2, 2));
-        let rgb16 = DynamicImage::ImageRgb16(ImageBuffer::from_pixel(2, 2, Rgb([1, 2, 3])));
-        let rgba32f = DynamicImage::ImageRgba32F(ImageBuffer::from_pixel(
-            2,
-            2,
-            image::Rgba([0.0, 0.1, 0.2, 1.0]),
-        ));
+    fn a_shrunk_transparent_edge_keeps_its_colour() {
+        // White on fully transparent black. Averaging the colours without
+        // their alpha would leave a gray rim around the white.
+        let image = RgbaImage::from_fn(2301, 1500, |x, _| {
+            if x < 1150 {
+                Rgba([255, 255, 255, 255])
+            } else {
+                Rgba([0, 0, 0, 0])
+            }
+        });
+        let mut tiff = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(image)
+            .write_to(&mut tiff, ImageFormat::Tiff)
+            .unwrap();
 
-        assert!(should_resize_before_rgba(&rgb8));
-        assert!(should_resize_before_rgba(&rgba8));
-        assert!(!should_resize_before_rgba(&rgb16));
-        assert!(!should_resize_before_rgba(&rgba32f));
+        let page = prepare_image(tiff.get_ref(), 1024).unwrap();
+
+        assert_eq!(page.decode_backend, DecodeBackend::ImageCrate);
+        assert_eq!(page.display_width, 1024);
+        let edge: Vec<_> = page
+            .pixels
+            .as_slice()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| (17..240).contains(&pixel[3]))
+            .collect();
+        assert!(!edge.is_empty(), "the edge should be partly transparent");
+        for pixel in edge {
+            assert!(pixel[..3].iter().all(|&value| value >= 245), "{pixel:?}");
+        }
+    }
+
+    #[test]
+    fn tga_pages_open_although_the_format_has_no_signature() {
+        let image = RgbImage::from_fn(40, 30, |x, _| {
+            if x < 20 {
+                Rgb([200, 100, 50])
+            } else {
+                Rgb([10, 20, 30])
+            }
+        });
+        let mut rle = Vec::new();
+        image.write_with_encoder(TgaEncoder::new(&mut rle)).unwrap();
+        let mut raw = Vec::new();
+        image
+            .write_with_encoder(TgaEncoder::new(&mut raw).disable_rle())
+            .unwrap();
+        assert_ne!(rle, raw);
+
+        for tga in [rle, raw] {
+            let page = prepare_image(&tga, 1024).unwrap();
+            assert_eq!((page.original_width, page.original_height), (40, 30));
+            assert_eq!(page.pixels.as_slice()[..4], [200, 100, 50, 255]);
+        }
+    }
+
+    #[test]
+    fn a_jpeg_without_its_signature_is_not_taken_for_a_tga() {
+        let mut jpeg = Cursor::new(Vec::new());
+        RgbImage::new(16, 16)
+            .write_to(&mut jpeg, ImageFormat::Jpeg)
+            .unwrap();
+        let mut jpeg = jpeg.into_inner();
+        jpeg[..3].fill(0);
+        assert!(matches!(
+            prepare_image(&jpeg, 1024),
+            Err(PageError::UnknownFormat)
+        ));
     }
 }

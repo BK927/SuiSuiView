@@ -31,7 +31,6 @@ mod png;
 mod prepare;
 mod raw_preview;
 mod read_ahead;
-mod region;
 mod resize;
 mod run_loop;
 mod scheduler;
@@ -58,8 +57,6 @@ pub use prepare::{
     clamp_navigation_target_long_edge, clamp_target_long_edge, display_dimensions,
     display_dimensions_with_upscale, prepare_image_with_options, prepare_image_with_strategy,
 };
-pub use prepare::is_original_inspection_target;
-pub use region::{prepare_original_region_with_options, OriginalRegion, PreparedRegion};
 pub use resize::{color_image_within_texture_limit, fit_size_within_limit};
 #[cfg(all(windows, feature = "format-wic"))]
 pub use wic::installed_system_codec_extensions;
@@ -73,7 +70,7 @@ use prepare::{
 };
 
 use image_crate::prepare_image_with_image_crate;
-use resize::{image_filter_type, resize_luma, resize_rgba};
+use resize::{resize_luma, resize_rgba};
 
 #[cfg(test)]
 use selection::prepare_unavailable_or_image_fallback;

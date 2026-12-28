@@ -53,44 +53,36 @@ pub(in crate::app) fn show_settings_status(
     action: &mut Option<FastStartReportAction>,
     i18n: I18n,
 ) {
+    let Some(notice) = notice else {
+        return;
+    };
     ui.add_space(6.0);
-    match notice {
-        Some(notice) => {
-            ui.label(
-                RichText::new(i18n.text("settings.rendering.fast_start.failed"))
-                    .size(12.0)
-                    .color(egui::Color32::from_rgb(245, 181, 84)),
-            );
-            ui.label(
-                RichText::new(stage_user_reason(&notice.stage, i18n))
-                    .size(12.0)
-                    .color(theme::TEXT_MUTED),
-            );
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .button(i18n.text("fast_start.copy_report"))
-                    .on_hover_text(i18n.text("fast_start.copy_report.help"))
-                    .clicked()
-                {
-                    *action = Some(FastStartReportAction::CopyReport);
-                }
-                if ui
-                    .button(i18n.text("fast_start.open_diagnostics"))
-                    .on_hover_text(i18n.text("fast_start.open_diagnostics.help"))
-                    .clicked()
-                {
-                    *action = Some(FastStartReportAction::OpenDiagnostics);
-                }
-            });
+    ui.label(
+        RichText::new(i18n.text("settings.rendering.fast_start.failed"))
+            .size(12.0)
+            .color(egui::Color32::from_rgb(245, 181, 84)),
+    );
+    ui.label(
+        RichText::new(stage_user_reason(&notice.stage, i18n))
+            .size(12.0)
+            .color(theme::TEXT_MUTED),
+    );
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .button(i18n.text("fast_start.copy_report"))
+            .on_hover_text(i18n.text("fast_start.copy_report.help"))
+            .clicked()
+        {
+            *action = Some(FastStartReportAction::CopyReport);
         }
-        None => {
-            ui.label(
-                RichText::new(i18n.text("settings.rendering.fast_start.normal"))
-                    .size(12.0)
-                    .color(theme::TEXT_MUTED),
-            );
+        if ui
+            .button(i18n.text("fast_start.open_diagnostics"))
+            .on_hover_text(i18n.text("fast_start.open_diagnostics.help"))
+            .clicked()
+        {
+            *action = Some(FastStartReportAction::OpenDiagnostics);
         }
-    }
+    });
 }
 
 impl SuiSuiViewApp {

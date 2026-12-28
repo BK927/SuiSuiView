@@ -8,8 +8,8 @@
 
 use super::{
     is_supported_image_name, normalize_zip_name, page_identity::next_source_instance_id,
-    BookSource, PageReadCompression, PageReadHint, PageReadSourceKind, SharedSource, SourceError,
-    MAX_SOURCE_PAGE_BYTES,
+    ArchiveProblem, BookSource, PageReadCompression, PageReadHint, PageReadSourceKind,
+    SharedSource, SourceError, HIDDEN_ENTRY_RULES, MAX_SOURCE_PAGE_BYTES,
 };
 use blake3::Hasher;
 use sevenz_rust2::{Archive, EncoderMethod, Password};
@@ -17,7 +17,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use suisuiview_foundation::natural::cmp_natural;
+use suisuiview_foundation::natural::{cmp_natural, cmp_natural_path};
 
 mod stream;
 
@@ -74,41 +74,48 @@ impl SevenZSource {
                 .map_err(archive_error)?;
 
         let mut pages = Vec::new();
-        for (file_index, entry) in archive.files.iter().enumerate() {
-            if entry.is_directory() || entry.is_anti_item() {
-                continue;
+        for hidden in HIDDEN_ENTRY_RULES {
+            for (file_index, entry) in archive.files.iter().enumerate() {
+                if entry.is_directory() || entry.is_anti_item() {
+                    continue;
+                }
+                let Some(name) = normalize_zip_name(entry.name(), hidden) else {
+                    continue;
+                };
+                if !is_supported_image_name(&name) {
+                    continue;
+                }
+                pages.push(SevenZPage {
+                    name,
+                    file_index,
+                    block: archive
+                        .stream_map
+                        .file_block_index
+                        .get(file_index)
+                        .copied()
+                        .flatten(),
+                    size: entry.size(),
+                    crc: entry.has_crc.then_some(entry.crc as u32),
+                    encrypted: archive.is_file_encrypted(file_index),
+                });
             }
-            let Some(name) = normalize_zip_name(entry.name()) else {
-                continue;
-            };
-            if !is_supported_image_name(&name) {
-                continue;
+            if !pages.is_empty() {
+                break;
             }
-            pages.push(SevenZPage {
-                name,
-                file_index,
-                block: archive
-                    .stream_map
-                    .file_block_index
-                    .get(file_index)
-                    .copied()
-                    .flatten(),
-                size: entry.size(),
-                crc: entry.has_crc.then_some(entry.crc as u32),
-                encrypted: archive.is_file_encrypted(file_index),
-            });
         }
-        pages.sort_by(|a, b| cmp_natural(&a.name, &b.name));
         if pages.is_empty() {
             return Err(SourceError::NoPages(path));
         }
+        // Saved books are keyed by a hash over the pages in this order.
+        pages.sort_by(|a, b| cmp_natural(&a.name, &b.name));
+        let book_id = sevenz_book_id(&pages);
+        pages.sort_by(|a, b| cmp_natural_path(&a.name, &b.name));
 
         let title = path
             .file_stem()
             .and_then(|name| name.to_str())
             .unwrap_or("Archive")
             .to_owned();
-        let book_id = sevenz_book_id(&pages);
         let pages = Arc::new(pages);
         let stream = PageStream::new(file, archive, pages.clone(), page_limit);
         Ok(Self {
@@ -250,21 +257,29 @@ const ENCRYPTED_ARCHIVE: &str =
 /// Maps decoder errors to messages without paths or entry names.
 fn archive_error(error: sevenz_rust2::Error) -> SourceError {
     use sevenz_rust2::Error;
+    let encrypted = || SourceError::Archive {
+        problem: ArchiveProblem::Encrypted,
+        detail: ENCRYPTED_ARCHIVE.to_owned(),
+    };
     match error {
-        Error::PasswordRequired | Error::MaybeBadPassword(_) => {
-            SourceError::Unsupported(ENCRYPTED_ARCHIVE.to_owned())
-        }
-        Error::UnsupportedCompressionMethod(method) if method.contains("AES") => {
-            SourceError::Unsupported(ENCRYPTED_ARCHIVE.to_owned())
-        }
+        Error::PasswordRequired | Error::MaybeBadPassword(_) => encrypted(),
+        Error::UnsupportedCompressionMethod(method) if method.contains("AES") => encrypted(),
         Error::UnsupportedCompressionMethod(method) => SourceError::Unsupported(format!(
             "7Z data uses an unsupported compression method: {method}"
         )),
+        // A file that was cut short.
+        Error::Io(error, _) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+            SourceError::Archive {
+                problem: ArchiveProblem::Damaged,
+                detail: SourceError::Io(error).to_string(),
+            }
+        }
         Error::Io(error, _) | Error::FileOpen(error, _) => SourceError::Io(error),
         Error::BadSignature(_) => SourceError::Unsupported("Not a 7Z archive".to_owned()),
-        Error::ChecksumVerificationFailed | Error::NextHeaderCrcMismatch => {
-            SourceError::Unsupported("7Z archive is damaged: checksum mismatch".to_owned())
-        }
+        Error::ChecksumVerificationFailed | Error::NextHeaderCrcMismatch => SourceError::Archive {
+            problem: ArchiveProblem::Damaged,
+            detail: "7Z archive is damaged: checksum mismatch".to_owned(),
+        },
         Error::MaxMemLimited { .. } => SourceError::Unsupported(
             "7Z archive needs more decoder memory than SuiSuiView allows".to_owned(),
         ),

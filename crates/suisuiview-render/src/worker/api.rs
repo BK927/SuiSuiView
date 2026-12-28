@@ -305,6 +305,8 @@ pub enum PageError {
     PreparedTooLarge { bytes: usize },
     /// A decoder panicked on this page's bytes.
     DecoderPanicked,
+    /// The bytes are no image, or too damaged to tell which kind.
+    UnknownFormat,
     /// The bytes are a format this build cannot decode.
     Unsupported(UnsupportedContent),
     /// The page needs a Windows codec this PC does not have.
@@ -346,6 +348,7 @@ impl fmt::Display for PageError {
                 page_error_megabytes(*bytes)
             ),
             Self::DecoderPanicked => f.write_str("The image decoder failed on this page"),
+            Self::UnknownFormat => f.write_str("The file is damaged or not an image"),
             Self::Unsupported(content) => f.write_str(content.message()),
             Self::MissingSystemCodec(codec) => f.write_str(codec.message()),
             Self::FallbackFailed(failure) => write!(

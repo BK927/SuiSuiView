@@ -1,7 +1,7 @@
 use super::SevenZSource;
 use crate::source::{
-    classify_path, open_source_from_path, BookSource, PageReadCompression, PageReadSourceKind,
-    SourceKind,
+    classify_path, open_source_from_path, ArchiveProblem, BookSource, PageReadCompression,
+    PageReadSourceKind, SourceError, SourceKind,
 };
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod};
 use std::fs;
@@ -377,12 +377,55 @@ fn encrypted_entries_fail_alone_and_name_the_reason() {
 
 #[test]
 fn encrypted_headers_are_reported_as_password_protected() {
-    let error = super::archive_error(sevenz_rust2::Error::UnsupportedCompressionMethod(
-        "AES256_SHA256".to_owned(),
-    ));
-    assert!(error.to_string().contains("password-protected"), "{error}");
-    let error = super::archive_error(sevenz_rust2::Error::PasswordRequired);
-    assert!(error.to_string().contains("password-protected"), "{error}");
+    for error in [
+        sevenz_rust2::Error::UnsupportedCompressionMethod("AES256_SHA256".to_owned()),
+        sevenz_rust2::Error::PasswordRequired,
+    ] {
+        let error = super::archive_error(error);
+        assert_eq!(
+            error.to_string(),
+            "This 7Z archive is password-protected; encrypted archives are not supported"
+        );
+        assert!(
+            matches!(
+                error,
+                SourceError::Archive {
+                    problem: ArchiveProblem::Encrypted,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn damaged_and_cut_short_archives_are_reported_as_damaged() {
+    let cut_short = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+    let cut_short_text = format!("I/O error: {cut_short}");
+    for (error, message) in [
+        (
+            sevenz_rust2::Error::NextHeaderCrcMismatch,
+            "7Z archive is damaged: checksum mismatch",
+        ),
+        (
+            sevenz_rust2::Error::Io(cut_short, "".into()),
+            cut_short_text.as_str(),
+        ),
+    ] {
+        let error = super::archive_error(error);
+        assert_eq!(error.to_string(), message);
+        assert!(
+            matches!(
+                error,
+                SourceError::Archive {
+                    problem: ArchiveProblem::Damaged,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
 }
 
 #[test]
@@ -502,8 +545,34 @@ fn archives_without_pages_report_no_pages() {
     );
     assert!(matches!(
         SevenZSource::open(&path),
-        Err(crate::source::SourceError::NoPages(_))
+        Err(SourceError::NoPages(_))
     ));
+}
+
+#[test]
+fn folders_read_in_name_order_and_an_all_hidden_book_still_opens() {
+    let dir = temp_dir("folder-order");
+    let path = dir.join("chapters.cb7");
+    let entries = [
+        ("Chapter 1.5/1.jpg", page_bytes(2, 64)),
+        ("Chapter 1/1.jpg", page_bytes(1, 64)),
+    ];
+    write_archive(&path, &entries, Layout::Solid, EncoderMethod::LZMA2);
+    let source = SevenZSource::open(&path).unwrap();
+    assert_eq!(source.page_name(0), Some("Chapter 1/1.jpg"));
+    assert_eq!(source.page_name(1), Some("Chapter 1.5/1.jpg"));
+    assert_eq!(source.read_page(0).unwrap(), entries[1].1);
+
+    let path = dir.join("hidden.cb7");
+    let entries = [
+        (".hack/1.jpg", page_bytes(1, 64)),
+        (".hack/._1.jpg", page_bytes(2, 64)),
+    ];
+    write_archive(&path, &entries, Layout::Solid, EncoderMethod::LZMA2);
+    let source = SevenZSource::open(&path).unwrap();
+    assert_eq!(source.page_count(), 1);
+    assert_eq!(source.page_name(0), Some(".hack/1.jpg"));
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]

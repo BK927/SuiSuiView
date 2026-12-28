@@ -32,19 +32,21 @@ impl OpenSeedPlan {
             view_fallback,
             settings.remember_zoom_per_book,
         );
+        let mode = view.view_mode.unwrap_or(self.session_view_mode);
+        let unrecorded = reading_position.is_none() && view_fallback.is_none();
+        let fit_mode = open_fit_mode(&view, mode, unrecorded);
         let mut decode = self.fit_decode;
-        if matches!(view.fit_mode, FitMode::Manual | FitMode::Original) {
+        if matches!(fit_mode, FitMode::Manual | FitMode::Original) {
             decode.allow_display_upscale = false;
         }
         let target_view = self.viewport.map(|viewport| {
-            let mode = view.view_mode.unwrap_or(self.session_view_mode);
             let page_viewport = if mode.step() <= 1 {
                 viewport
             } else {
                 Vec2::new((viewport.x - SPREAD_GAP_POINTS).max(1.0) * 0.5, viewport.y)
             };
             SeedTargetView {
-                fit_mode: view.fit_mode,
+                fit_mode,
                 manual_zoom: view.manual_zoom,
                 page_viewport,
                 pixels_per_point: self.pixels_per_point,
@@ -123,6 +125,20 @@ mod tests {
         assert_eq!(view.manual_zoom, 2.0);
         assert_eq!(view.page_viewport.x, (1600.0 - SPREAD_GAP_POINTS) * 0.5);
         assert_eq!(view.pixels_per_point, 1.5);
+    }
+
+    #[test]
+    fn a_new_book_is_seeded_for_the_view_it_opens_in() {
+        let settings = AppSettings::default();
+        for (mode, fit_mode) in [
+            (ViewMode::Single, FitMode::FitPage),
+            (ViewMode::VerticalStrip, FitMode::FitWidth),
+        ] {
+            let mut plan = plan(&settings, true);
+            plan.session_view_mode = mode;
+            let (_, view) = plan.resolve(&settings, None, None);
+            assert_eq!(view.unwrap().fit_mode, fit_mode);
+        }
     }
 
     #[test]

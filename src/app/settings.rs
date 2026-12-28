@@ -104,12 +104,15 @@ impl SuiSuiViewApp {
     }
 
     pub(super) fn show_settings_window(&mut self, ctx: &egui::Context) {
+        let drag_draft_id = egui::Id::new(SETTINGS_DRAG_DRAFT_ID);
         if !self.settings_open {
+            // Escape closes the window in the middle of a drag, too. A draft kept
+            // until the next opening would undo every change made in between.
+            ctx.data_mut(|data| data.remove::<AppSettings>(drag_draft_id));
             return;
         }
 
         let mut open = self.settings_open;
-        let drag_draft_id = egui::Id::new(SETTINGS_DRAG_DRAFT_ID);
         let held_draft: Option<AppSettings> = ctx.data_mut(|data| data.remove_temp(drag_draft_id));
         let had_held_draft = held_draft.is_some();
         let mut draft = held_draft.unwrap_or_else(|| self.settings.clone());
@@ -402,20 +405,36 @@ impl SuiSuiViewApp {
     }
 
     pub(super) fn apply_settings(&mut self, ctx: &egui::Context, settings: AppSettings) {
+        let restart = settings.renderer_mode != self.settings.renderer_mode;
+        let settings = if restart {
+            settings
+        } else {
+            self.with_stored_renderer(settings)
+        };
         match self.store.update_settings(settings) {
-            Ok(settings) => self.install_persisted_settings(ctx, settings, true),
+            Ok(settings) => self.install_persisted_settings(ctx, settings, restart, true),
             Err(error) => {
                 let latest = self.store.settings().clone();
-                self.install_persisted_settings(ctx, latest, false);
+                self.install_persisted_settings(ctx, latest, false, false);
                 self.notify_state_save_failed(&error);
             }
         }
     }
 
-    fn install_persisted_settings(
+    /// `self.settings` names the renderer this window runs, the store the one
+    /// for the next start, which another window may have changed. A save that
+    /// is not about the renderer has to leave the stored one alone.
+    pub(super) fn with_stored_renderer(&self, mut settings: AppSettings) -> AppSettings {
+        settings.renderer_mode = self.store.settings().renderer_mode;
+        settings
+    }
+
+    /// Without `restart` the running renderer stays, whatever `settings` says.
+    pub(super) fn install_persisted_settings(
         &mut self,
         ctx: &egui::Context,
-        settings: AppSettings,
+        mut settings: AppSettings,
+        restart: bool,
         show_saved_status: bool,
     ) {
         let previous_decode = self.decode_options();
@@ -427,7 +446,11 @@ impl SuiSuiViewApp {
         let previous_renderer_mode = self.settings.renderer_mode;
         let previous_top_bar_compare = self.settings.top_bar_items.compare;
         let mut textures_invalidated = false;
+        let mut restart_failed = false;
 
+        if !restart {
+            settings.renderer_mode = previous_renderer_mode;
+        }
         self.settings = settings;
         self.session.effects = self
             .settings
@@ -459,11 +482,10 @@ impl SuiSuiViewApp {
                     return;
                 }
                 Err(error) => {
-                    self.set_status(
-                        self.i18n().with_vars(
-                            "status.gpu_restart_failed",
-                            &[("error", error.to_string())],
-                        ),
+                    restart_failed = true;
+                    self.notify(
+                        self.i18n()
+                            .with_vars("status.gpu_restart_failed", &[("error", error)]),
                     );
                 }
             }
@@ -511,7 +533,7 @@ impl SuiSuiViewApp {
         if textures_invalidated {
             self.request_original_texture_only_decode_if_needed();
         }
-        if show_saved_status {
+        if show_saved_status && !restart_failed {
             self.set_status(self.i18n().text("status.settings_saved"));
         }
     }
@@ -528,30 +550,27 @@ fn show_general_settings(
         &i18n.text("settings.general.behavior.title"),
         &i18n.text("settings.general.behavior.desc"),
         |ui| {
-            egui::Grid::new("settings_language_grid")
-                .num_columns(2)
-                .spacing([14.0, 8.0])
-                .show(ui, |ui| {
-                    grid_label_with_help(
-                        ui,
-                        &i18n.text("settings.general.language"),
-                        &i18n.text("settings.general.language.help"),
-                    );
-                    egui::ComboBox::from_id_salt("language")
-                        .selected_text(draft.language.label(i18n))
-                        .show_ui(ui, |ui| {
-                            for language in Language::ALL {
-                                *changed |= ui
-                                    .selectable_value(
-                                        &mut draft.language,
-                                        language,
-                                        language.label(i18n),
-                                    )
-                                    .changed();
-                            }
-                        });
-                    ui.end_row();
-                });
+            theme::control_grid(ui, "settings_language_grid", 2, [14.0, 8.0], |ui| {
+                grid_label_with_help(
+                    ui,
+                    &i18n.text("settings.general.language"),
+                    &i18n.text("settings.general.language.help"),
+                );
+                egui::ComboBox::from_id_salt("language")
+                    .selected_text(draft.language.label(i18n))
+                    .show_ui(ui, |ui| {
+                        for language in Language::ALL {
+                            *changed |= ui
+                                .selectable_value(
+                                    &mut draft.language,
+                                    language,
+                                    language.label(i18n),
+                                )
+                                .changed();
+                        }
+                    });
+                ui.end_row();
+            });
             ui.add_space(8.0);
             *changed |= checkbox_with_help(
                 ui,
@@ -743,5 +762,86 @@ mod compare_toggle_tests {
         assert!(!compare_closes_with_top_bar_item(false, false));
         assert!(!compare_closes_with_top_bar_item(true, true));
         assert!(!compare_closes_with_top_bar_item(false, true));
+    }
+}
+
+#[cfg(test)]
+mod apply_tests {
+    use super::SETTINGS_DRAG_DRAFT_ID;
+    use crate::app::catalog::tests::runtime_lock;
+    use crate::app::test_screen::Screen;
+    use crate::core::state::{RendererMode, StateStore};
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    fn profile(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("suisuiview-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// Neither a restart of this window nor a save over the other's choice.
+    #[test]
+    fn a_renderer_chosen_in_another_window_waits_for_the_next_start() {
+        // Installing settings reaches the process-wide plugin runtime.
+        let _runtime = runtime_lock();
+        let dir = profile("other-renderer");
+        let mut screen = Screen::new(&dir);
+        let mut other = StateStore::open_in(&dir);
+        let mut settings = other.settings().clone();
+        settings.renderer_mode = RendererMode::LowMemoryGlow;
+        other.update_settings(settings).unwrap();
+
+        let ctx = egui::Context::default();
+        let app = &mut screen.app;
+        // A restart would start this test program again, with this path as its
+        // filter: no test matches, so it would end at once.
+        app.session.opened_path = Some("no-test-has-this-name".into());
+        let mut settings = app.settings.clone();
+        settings.show_status_bar = true;
+        app.apply_settings(&ctx, settings);
+        app.update_effects(|effects| effects.gamma = true);
+        app.adjustments.save_at = Some(Instant::now());
+        app.show_adjustment_window(&ctx);
+
+        assert!(!app.close_requested);
+        assert_eq!(app.settings.renderer_mode, RendererMode::Wgpu);
+        let stored = StateStore::open_in(&dir);
+        assert!(stored.settings().show_status_bar);
+        assert!(stored.settings().view_adjustments.gamma);
+        assert_eq!(stored.settings().renderer_mode, RendererMode::LowMemoryGlow);
+
+        // The last save, at the end, is one more that is not about it.
+        app.update_effects(|effects| effects.gamma = false);
+        drop((screen, stored));
+        let stored = StateStore::open_in(&dir);
+        assert!(!stored.settings().view_adjustments.gamma);
+        assert_eq!(stored.settings().renderer_mode, RendererMode::LowMemoryGlow);
+        drop((other, stored));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_value_still_dragged_when_settings_close_is_dropped() {
+        let _runtime = runtime_lock();
+        let dir = profile("held-draft");
+        let mut screen = Screen::new(&dir);
+        let ctx = screen.app.egui_ctx.clone();
+        let seconds = screen.app.settings.slideshow_interval_secs;
+        let mut draft = screen.app.settings.clone();
+        draft.slideshow_interval_secs = seconds + 1;
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new(SETTINGS_DRAG_DRAFT_ID), draft));
+        screen.settle();
+
+        let mut settings = screen.app.settings.clone();
+        settings.catalog_as_list = true;
+        screen.app.apply_settings(&ctx, settings);
+        screen.app.settings_open = true;
+        screen.settle();
+
+        assert!(screen.app.settings.catalog_as_list);
+        assert_eq!(screen.app.settings.slideshow_interval_secs, seconds);
+        drop(screen);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

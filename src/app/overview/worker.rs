@@ -9,13 +9,15 @@ use crate::app::sibling_books::sibling_book_list;
 use crate::core::source::{open_source_from_path_for_preview, SharedSource};
 use crate::core::state::CpuScaleFilter;
 use crate::core::worker::{
-    color_image_within_texture_limit, prepare_image_with_options, DecodeOptions,
+    color_image_within_texture_limit, prepare_image_with_options, DecodeOptions, PreparedPage,
     PREVIEW_TARGET_LONG_EDGE,
 };
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender, TryRecvError};
 use egui::ColorImage;
 use std::collections::VecDeque;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread;
 
 /// Long edge of a decoded thumbnail in pixels: sharp for a ~150-point cell at
@@ -32,6 +34,8 @@ const RECENTLY_DELIVERED: usize = 32;
 pub(super) enum ThumbSource {
     /// Page `index` of the open book, read from this snapshot of it.
     Page { source: SharedSource, index: usize },
+    /// A page the viewer has decoded already; it only has to shrink.
+    Prepared(Arc<PreparedPage>),
     /// The cover of a book beside the open one.
     Book { path: PathBuf },
 }
@@ -187,7 +191,15 @@ fn run(commands: Receiver<OverviewCommand>, events: Sender<OverviewEvent>, ctx: 
         if delivered.contains(&request.key) {
             continue;
         }
-        let image = load_thumbnail(&mut reader, request.source, queue.decode);
+        let image = catch_unwind(AssertUnwindSafe(|| {
+            load_thumbnail(&mut reader, request.source, queue.decode)
+        }))
+        .unwrap_or_else(|_| {
+            // One malformed file must not end the thread. Its reader may be
+            // left locked, which would fail every later page of the book.
+            reader = IndependentReader::default();
+            None
+        });
         if delivered.len() == RECENTLY_DELIVERED {
             delivered.pop_front();
         }
@@ -243,6 +255,7 @@ fn load_thumbnail(
     let _stall_scope = crate::core::stall_trace::scope(crate::core::stall_trace::Stage::Thumbnail);
     let bytes = match source {
         ThumbSource::Page { source, index } => reader.for_source(&source).read_page(index).ok()?,
+        ThumbSource::Prepared(page) => return Some(shrink(&page)),
         ThumbSource::Book { path } => {
             // A preview open: plugin books are not taken for the book being read.
             let (book, forced_page) = open_source_from_path_for_preview(&path).ok()?;
@@ -255,10 +268,77 @@ fn load_thumbnail(
         }
     };
     let page = prepare_image_with_options(&bytes, PREVIEW_TARGET_LONG_EDGE, decode).ok()?;
-    Some(color_image_within_texture_limit(
+    Some(shrink(&page))
+}
+
+fn shrink(page: &PreparedPage) -> ColorImage {
+    color_image_within_texture_limit(
         &page.pixels,
-        [page.display_width, page.display_height],
+        page.image_size(),
         THUMB_LONG_EDGE,
         CpuScaleFilter::Hamming,
-    ))
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::source::{BookSource, PageId, SourceError};
+    use std::path::Path;
+    use std::time::Duration;
+
+    /// Page 0 panics while it is read; the others are small pictures.
+    struct BrokenFirstPage;
+
+    impl BookSource for BrokenFirstPage {
+        fn title(&self) -> &str {
+            "broken"
+        }
+        fn source_path(&self) -> &Path {
+            Path::new("broken")
+        }
+        fn book_id(&self) -> &str {
+            "broken"
+        }
+        fn page_count(&self) -> usize {
+            2
+        }
+        fn page_name(&self, _: usize) -> Option<&str> {
+            Some("page.png")
+        }
+        fn read_page(&self, index: usize) -> Result<Vec<u8>, SourceError> {
+            assert_ne!(index, 0, "synthetic reader panic");
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::RgbImage::new(4, 4)
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            Ok(bytes.into_inner())
+        }
+    }
+
+    #[test]
+    fn a_page_that_panics_leaves_the_other_thumbnails_loading() {
+        let worker = OverviewWorker::start(egui::Context::default()).unwrap();
+        let source: SharedSource = Arc::new(BrokenFirstPage);
+        worker.send(OverviewCommand::Want {
+            token: 1,
+            decode: DecodeOptions::default(),
+            requests: (0..2)
+                .map(|index| ThumbRequest {
+                    key: ThumbKey::Page(PageId(index as u32)),
+                    source: ThumbSource::Page {
+                        source: source.clone(),
+                        index,
+                    },
+                })
+                .collect(),
+        });
+        for has_image in [false, true] {
+            let event = worker.events.recv_timeout(Duration::from_secs(10)).unwrap();
+            let OverviewEvent::Thumb { image, .. } = event else {
+                panic!("only thumbnails were asked for");
+            };
+            assert_eq!(image.is_some(), has_image);
+        }
+    }
 }

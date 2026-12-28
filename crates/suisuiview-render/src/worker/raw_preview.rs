@@ -19,7 +19,7 @@ use super::{
 };
 use image::metadata::Orientation;
 use std::collections::{HashSet, VecDeque};
-use suisuiview_foundation::decoder_backend;
+use suisuiview_foundation::decoder_backend::{self, DecodedPixels, DecodedRgba};
 use suisuiview_foundation::limits::MAX_EMBEDDED_PREVIEW_BYTES;
 
 const JPEG_SOI: &[u8; 3] = &[0xFF, 0xD8, 0xFF];
@@ -85,7 +85,7 @@ pub(super) fn prepare_camera_raw_preview(
             jpeg::prepare_image_with_scaled_jpeg(preview, target_long_edge, options)
         {
             page
-        } else if let Ok(decoded) = decoder_backend::decode_zune_jpeg(preview) {
+        } else if let Ok(decoded) = decode_preview_jpeg(preview) {
             prepare_decoded_rgba(
                 decoded,
                 target_long_edge,
@@ -96,7 +96,7 @@ pub(super) fn prepare_camera_raw_preview(
         } else {
             prepare_image_with_image_crate(preview, target_long_edge, options)?
         }
-    } else if let Ok(decoded) = decoder_backend::decode_zune_jpeg(preview) {
+    } else if let Ok(decoded) = decode_preview_jpeg(preview) {
         prepare_decoded_rgba(
             decoded,
             target_long_edge,
@@ -122,6 +122,10 @@ pub(super) fn prepare_camera_raw_preview(
         }
     }
     Ok(page)
+}
+
+fn decode_preview_jpeg(preview: &[u8]) -> Result<DecodedRgba, String> {
+    decoder_backend::decode_zune_jpeg(preview).and_then(DecodedPixels::into_rgba)
 }
 
 /// Extract the largest embedded JPEG preview from a camera RAW container.

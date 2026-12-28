@@ -33,7 +33,7 @@ const STRIP_FALLBACK_VIEWPORT: Vec2 = Vec2 {
 /// Upper bound on panel-gutter analyses per keyboard step, so a single press
 /// only ever scans a few sub-millisecond pages of already-decoded pixels.
 const STRIP_SNAP_MAX_ANALYSES: usize = 8;
-/// How little is left below the screen when the strip counts as at its end.
+/// How little is left beyond the screen when the strip counts as at its end.
 const STRIP_END_SLACK_PX: f32 = 1.0;
 
 impl SuiSuiViewApp {
@@ -184,7 +184,7 @@ impl SuiSuiViewApp {
                 self.egui_ctx.request_repaint();
             }
         }
-        if !response.hovered() {
+        if !Self::wheel_reaches_viewer(response) {
             return;
         }
         let (scroll_y, ctrl, zoom_delta) = ui.input(|input| {
@@ -197,10 +197,10 @@ impl SuiSuiViewApp {
         if ctrl {
             // Ctrl+wheel zooms the column via the shared notch accumulator; the
             // fired zoom command is rerouted into the strip's Manual-column path.
-            self.apply_wheel_gesture_steps(ui, scroll_y, zoom_delta);
+            self.apply_wheel_gesture_steps(ui, response.rect, scroll_y, zoom_delta);
         } else if (zoom_delta - 1.0).abs() >= WHEEL_ZOOM_DELTA_EPSILON {
             // Trackpad pinch arrives as a zoom factor without the ctrl modifier.
-            self.apply_wheel_gesture_steps(ui, 0.0, zoom_delta);
+            self.apply_wheel_gesture_steps(ui, response.rect, 0.0, zoom_delta);
         } else if scroll_y != 0.0 {
             // Continuous scroll: no 30px page-turn threshold, no notch accumulator.
             // A raw wheel notch is only ~40 points, so the sensitivity multiplier
@@ -295,6 +295,15 @@ impl SuiSuiViewApp {
         } else if delta_px < 0.0 {
             self.strip_last_scroll_dir = NavigationDirection::Backward;
         }
+        // Scrolled away from the end the prompt speaks of.
+        if moved
+            && self
+                .session
+                .edge_prompt
+                .is_some_and(|prompt| edge != Some(prompt.direction))
+        {
+            self.session.edge_prompt = None;
+        }
         match edge {
             // Already pinned to the edge (the scroll produced no movement):
             // sustained overscroll turns the page. The event that merely reaches
@@ -341,6 +350,7 @@ impl SuiSuiViewApp {
             offset_frac,
         });
         self.session.current_page = index;
+        self.session.edge_prompt = None;
         self.session.strip_edge_overscroll_px = 0.0;
         self.session.strip_edge_overscroll_at = None;
         self.session.strip_scroll_pending_px = 0.0;
@@ -366,6 +376,9 @@ impl SuiSuiViewApp {
             .map_or(STRIP_FALLBACK_VIEWPORT.y, |size| size.y);
         match command {
             AppCommand::NextPage => {
+                if self.strip_turn_at_edge(NavigationDirection::Forward) {
+                    return true;
+                }
                 if self.settings.strip_panel_snap {
                     let delta = self.strip_panel_step_delta(viewport_height, true);
                     self.strip_scroll_animate_by(delta);
@@ -374,6 +387,9 @@ impl SuiSuiViewApp {
                 }
             }
             AppCommand::PreviousPage => {
+                if self.strip_turn_at_edge(NavigationDirection::Backward) {
+                    return true;
+                }
                 if self.settings.strip_panel_snap {
                     let delta = self.strip_panel_step_delta(viewport_height, false);
                     self.strip_scroll_animate_by(delta);
@@ -421,12 +437,31 @@ impl SuiSuiViewApp {
         (original > 0.0).then(|| current / original)
     }
 
+    /// A page key at the end of the book acts on its first press, as in the
+    /// paged views. As a scroll it would count toward the wheel's overscroll
+    /// threshold only in the small slices of a glide that cannot move.
+    /// Returns whether the strip was at that end.
+    fn strip_turn_at_edge(&mut self, direction: NavigationDirection) -> bool {
+        if self.session.strip_scroll_pending_px != 0.0 || !self.strip_at_edge(direction) {
+            return false;
+        }
+        self.handle_edge_page(direction);
+        true
+    }
+
     /// The last page's bottom is on screen: scrolling on would not move.
     pub(in crate::app) fn strip_at_book_end(&mut self) -> bool {
+        self.strip_at_edge(NavigationDirection::Forward)
+    }
+
+    fn strip_at_edge(&mut self, direction: NavigationDirection) -> bool {
         let Some(source) = self.session.source.clone() else {
             return true;
         };
         let page_count = source.page_count();
+        if page_count == 0 {
+            return true;
+        }
         let viewport = self
             .last_viewer_size_points
             .unwrap_or(STRIP_FALLBACK_VIEWPORT);
@@ -438,15 +473,19 @@ impl SuiSuiViewApp {
         let fallback = self.strip_fallback_height(source.as_ref(), page_count, column, viewport.y);
         let height_of =
             |index: usize| self.strip_display_height(source.as_ref(), index, column, fallback);
+        let delta_px = match direction {
+            NavigationDirection::Forward => STRIP_END_SLACK_PX,
+            NavigationDirection::Backward => -STRIP_END_SLACK_PX,
+        };
         let (_, _, edge) = scroll_by(
             index,
             offset_frac,
-            STRIP_END_SLACK_PX,
+            delta_px,
             viewport.y,
             page_count,
             &height_of,
         );
-        edge == Some(NavigationDirection::Forward)
+        edge == Some(direction)
     }
 
     fn strip_clamped_target(&self, delta: isize) -> usize {
@@ -542,6 +581,11 @@ impl SuiSuiViewApp {
     /// treats it as an assumed full-content page and retries next press; a page
     /// analysed with no gutters caches (and returns) an empty list.
     fn strip_gutters_for(&mut self, index: usize, budget: &mut usize) -> Option<Arc<[(f32, f32)]>> {
+        // Gutters are rows of the page as decoded, not as it is turned.
+        let transform = self.session.effects.transform;
+        if !transform.rotation_quadrants.is_multiple_of(4) || transform.flip_vertical {
+            return None;
+        }
         let page_id = self
             .session
             .source
@@ -707,14 +751,22 @@ impl SuiSuiViewApp {
         let Some(page_id) = source.page_id(index) else {
             return StripPageDims::Unknown;
         };
+        let sideways = self.pages_lie_sideways();
+        let as_shown = |[width, height]: [u32; 2]| {
+            if sideways {
+                [height, width]
+            } else {
+                [width, height]
+            }
+        };
         if let Some(metrics) = self.session.page_metrics.get(&page_id) {
-            return StripPageDims::Exact([
+            return StripPageDims::Exact(as_shown([
                 metrics.width.max(1.0) as u32,
                 metrics.height.max(1.0) as u32,
-            ]);
+            ]));
         }
         if let Some(dims) = self.session.strip_dim_hints.get(&page_id) {
-            return StripPageDims::Hint(*dims);
+            return StripPageDims::Hint(as_shown(*dims));
         }
         StripPageDims::Unknown
     }

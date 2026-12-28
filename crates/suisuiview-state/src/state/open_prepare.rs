@@ -21,6 +21,7 @@ use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
+use suisuiview_foundation::formats::is_image_page_name;
 
 /// State finalized by the UI store after it revalidates a background adoption
 /// hint inside a write transaction.
@@ -136,6 +137,7 @@ impl StateStore {
             pending_books: self.pending_books.clone(),
             state_dirty: self.state_dirty,
             books: Default::default(),
+            startup_problem: None,
         }
     }
 
@@ -556,15 +558,27 @@ pub(super) fn book_record_path_scope_changed(
     before != after
 }
 
+/// Whether a stored path belongs to the book at `expected_path`: that path
+/// itself or, for a folder, an image directly in it. Opening the folder
+/// through one of its images stores the image's path in the same record.
+/// Compares text only, like every other proof here.
+fn in_path_scope(path: &str, expected_path: &str) -> bool {
+    path == expected_path
+        || (is_image_page_name(path) && Path::new(path).parent() == Some(Path::new(expected_path)))
+}
+
 fn record_has_other_path_scope(record: &BookRecord, expected_path: &str) -> bool {
-    record.known_paths.iter().any(|path| path != expected_path)
-        || record
-            .path_positions
-            .keys()
-            .any(|path| path != expected_path)
-        || record.page_bookmarks.iter().any(|bookmark| {
-            bookmark.source_path.is_empty() || bookmark.source_path != expected_path
-        })
+    record
+        .known_paths
+        .iter()
+        .chain(record.path_positions.keys())
+        .chain(
+            record
+                .page_bookmarks
+                .iter()
+                .map(|bookmark| &bookmark.source_path),
+        )
+        .any(|path| !in_path_scope(path, expected_path))
 }
 
 fn migrate_automatic_scope(
@@ -573,40 +587,30 @@ fn migrate_automatic_scope(
     expected_path: &str,
     destination_had_scope: bool,
 ) {
-    let source_position = source
-        .path_positions
-        .iter()
-        .filter(|(path, _)| *path == expected_path)
-        .map(|(_, position)| position)
-        .max_by_key(|position| position.updated_at)
-        .cloned();
-    let destination_position = destination
-        .path_positions
-        .iter()
-        .filter(|(path, _)| *path == expected_path)
-        .map(|(_, position)| position)
-        .max_by_key(|position| position.updated_at)
-        .cloned();
-    let selected = match (source_position, destination_position) {
-        (Some(source), Some(destination)) if destination.updated_at > source.updated_at => {
-            Some(destination)
-        }
-        (Some(source), _) => Some(source),
-        (None, destination) => destination,
-    };
-
-    destination
-        .path_positions
-        .retain(|path, _| path != expected_path);
-    if let Some(position) = selected {
-        destination
+    for (path, position) in &source.path_positions {
+        let newer_in_destination = destination
             .path_positions
-            .insert(expected_path.to_owned(), position);
+            .get(path)
+            .is_some_and(|current| current.updated_at > position.updated_at);
+        if in_path_scope(path, expected_path) && !newer_in_destination {
+            destination
+                .path_positions
+                .insert(path.clone(), position.clone());
+        }
     }
 
-    let source_was_recent = source.known_paths.iter().any(|path| path == expected_path);
-    if source_was_recent && !destination_had_scope {
-        destination.known_paths.push(expected_path.to_owned());
+    if !destination_had_scope {
+        // The path being opened goes last: the recent list offers that one.
+        let (opened, images): (Vec<&String>, Vec<&String>) = source
+            .known_paths
+            .iter()
+            .filter(|path| in_path_scope(path, expected_path))
+            .partition(|path| *path == expected_path);
+        for path in images.into_iter().chain(opened) {
+            if !destination.known_paths.contains(path) {
+                destination.known_paths.push(path.clone());
+            }
+        }
         if destination.known_paths.len() > 8 {
             let extra = destination.known_paths.len() - 8;
             destination.known_paths.drain(0..extra);
@@ -628,14 +632,22 @@ fn reset_global_reading_position(record: &mut BookRecord) {
     record.smart_spread_phase = 0;
 }
 
+/// Move the bookmarks as they are. One the destination already has, for the
+/// same page of the same path, stays the destination's.
 fn migrate_manual_scope(source: &BookRecord, destination: &mut BookRecord, expected_path: &str) {
-    destination
+    let mut moved: Vec<PageBookmark> = source
         .page_bookmarks
-        .extend(source.page_bookmarks.iter().filter(|&bookmark| bookmark.source_path == expected_path).map(|bookmark| {
-                let mut bookmark = bookmark.clone();
-                bookmark.source_path = expected_path.to_owned();
-                bookmark
-            }));
+        .iter()
+        .filter(|bookmark| in_path_scope(&bookmark.source_path, expected_path))
+        .filter(|bookmark| {
+            !destination.page_bookmarks.iter().any(|existing| {
+                existing.source_path == bookmark.source_path
+                    && existing.is_listed_as(bookmark.page, bookmark.page_name.as_deref())
+            })
+        })
+        .cloned()
+        .collect();
+    destination.page_bookmarks.append(&mut moved);
     destination.page_bookmarks.sort_by(page_bookmark_order);
 }
 
@@ -647,25 +659,8 @@ fn manual_scope_already_present(
     source
         .page_bookmarks
         .iter()
-        .filter(|bookmark| bookmark.source_path == expected_path)
-        .all(|source_bookmark| {
-            destination
-                .page_bookmarks
-                .iter()
-                .any(|destination_bookmark| {
-                    destination_bookmark.source_path == expected_path
-                        && same_manual_bookmark_except_path(destination_bookmark, source_bookmark)
-                })
-        })
-}
-
-fn same_manual_bookmark_except_path(left: &PageBookmark, right: &PageBookmark) -> bool {
-    left.page == right.page
-        && left.title == right.title
-        && left.page_name == right.page_name
-        && left.pinned == right.pinned
-        && left.created_at == right.created_at
-        && left.updated_at == right.updated_at
+        .filter(|bookmark| in_path_scope(&bookmark.source_path, expected_path))
+        .all(|bookmark| destination.page_bookmarks.contains(bookmark))
 }
 
 #[cfg(test)]

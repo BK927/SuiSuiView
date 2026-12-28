@@ -1,7 +1,9 @@
 use super::path_labels;
 use crate::core::source::readable_entry_name;
 use crate::app::background_job::BackgroundJob;
+use crate::core::plugin::locator::is_virtual_book_path;
 use crate::core::state::StateStore;
+use std::path::Path;
 use std::sync::Arc;
 
 mod loading;
@@ -177,8 +179,30 @@ fn bookmark_row(entry: PageBookmarkEntry) -> BookmarkRow {
         entry.bookmark.page_name.as_deref(),
         &entry.bookmark.title,
     );
+    let page_label = entry
+        .bookmark
+        .page_name
+        .as_deref()
+        .map(|name| readable_entry_name(name).into_owned())
+        .unwrap_or_default();
+    // The path of a remote plugin book is an internal address, so the list
+    // names the book instead.
+    let remote = entry
+        .known_path
+        .as_deref()
+        .is_some_and(|path| is_virtual_book_path(Path::new(path)));
+    let display_name = if remote && !entry.book_title.trim().is_empty() {
+        let page = if page_label.is_empty() {
+            &entry.bookmark.title
+        } else {
+            &page_label
+        };
+        format!("{} | {page}", entry.book_title)
+    } else {
+        parts.full
+    };
     let search_text = [
-        parts.full.as_str(),
+        display_name.as_str(),
         parts.title.as_str(),
         parts.context.as_str(),
         entry.known_path.as_deref().unwrap_or_default(),
@@ -189,18 +213,11 @@ fn bookmark_row(entry: PageBookmarkEntry) -> BookmarkRow {
     .join("\n")
     .to_lowercase();
 
-    let page_label = entry
-        .bookmark
-        .page_name
-        .as_deref()
-        .map(|name| readable_entry_name(name).into_owned())
-        .unwrap_or_default();
-
     BookmarkRow {
         book_id: entry.book_id,
         known_path: entry.known_path,
         bookmark: entry.bookmark,
-        display_name: parts.full,
+        display_name,
         page_label,
         search_text,
     }
@@ -281,6 +298,15 @@ mod tests {
             .collect();
         let this_book = filtered_bookmark_rows(this_book_entries, "", BookmarkFilter::ThisBook);
         assert_eq!(pages(&this_book), vec![0, 5]);
+    }
+
+    #[test]
+    fn a_remote_book_is_named_by_its_title_not_its_address() {
+        let address = "suisui-plugin:shelf/books/https%3A%2F%2Fx";
+        let mut remote = entry("id", address, bookmark(address, 0, "001.jpg", 1, "001.jpg"));
+        remote.book_title = "Book A".to_owned();
+        let rows = filtered_bookmark_rows([remote], "book a", BookmarkFilter::All);
+        assert_eq!(rows[0].display_name, "Book A | 001.jpg");
     }
 
     pub(super) fn sample_entries() -> Vec<PageBookmarkEntry> {

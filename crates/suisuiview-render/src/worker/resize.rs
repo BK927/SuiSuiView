@@ -165,7 +165,7 @@ fn resize_rgba_fast_with_alpha(
     RgbaImage::from_raw(width, height, destination.into_vec())
 }
 
-pub(super) fn image_filter_type(resize_filter: CpuScaleFilter) -> ImageFilterType {
+fn image_filter_type(resize_filter: CpuScaleFilter) -> ImageFilterType {
     match resize_filter {
         CpuScaleFilter::Nearest => ImageFilterType::Nearest,
         CpuScaleFilter::Box | CpuScaleFilter::Bilinear => ImageFilterType::Triangle,

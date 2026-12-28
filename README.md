@@ -239,20 +239,30 @@ Right-click opens a context menu with common open, bookmark, navigation, view,
 copy, delete, and window actions.
 
 In a book with several pages, move the pointer to the bottom of the viewer for a
-bar that jumps to any page (Settings > View turns it off). In fullscreen the top
-bar appears only while the pointer is at the top. At the end of an archive, a
-prompt offers the next file; turning the page again does not open it.
+bar that jumps to any page (Settings > View turns it off). The page number in the
+top bar does the same: click it, type a page and press `Enter`, or drag it. In
+fullscreen the top bar appears only while the pointer is at the top. At the end
+of an archive, a prompt offers the next file; turning the page again does not
+open it.
 
 When `[` or `]` opens a neighboring book, the current view mode carries over if
-that book does not already have a saved reading position.
+that book does not already have a saved reading position. A new book opened in
+any other way keeps the view mode and reading direction in use in that window
+(a newly started window begins with single page), and starts at fit width in
+vertical view. A neighboring file that cannot be opened is passed
+over, with a message that names it.
+
+If a file cannot be opened while no book is open, the reason stays in the
+middle of the window until the next open.
 
 `T` (rebindable in Settings > Keyboard, also in the top bar and the right-click
 menu) replaces
 the viewer with a grid of the current book's page thumbnails. Arrow keys,
 `PgUp`/`PgDn` and `Home`/`End` move the selection, `Enter` or a click jumps to
-that page, and `Esc` or `T` closes the grid. Right-to-left books fill each row
-from the right. `Tab` or the second tab shows the books in the same folder,
-in the order `[` and `]` use, with their covers; opening one works like `]`.
+that page, and `Esc` or `T` closes the grid. In a right-to-left two-page view
+each row fills from the right. `Tab` or the second tab shows the books in the
+same folder, in the order `[` and `]` use, with their covers; opening one works
+like `]`.
 Thumbnails are decoded in the background at a small size, only for the part
 of the grid on screen, and kept in memory only (up to about 64 MB per book);
 nothing is written to disk.
@@ -264,7 +274,8 @@ screen or panel of a tall page), and the slideshow waits while a dialog, menu,
 settings or the overview is open. It ends at the last page,
 unless the page edge setting for that kind of book moves to the next
 folder/file, in which case it continues with the next book. `P` or `Esc`
-stops it; while it runs, `Esc` stops the slideshow instead of quitting.
+stops it; while it runs, `Esc` stops the slideshow instead of quitting. The
+screen stays on while pages are turning.
 
 ## Supported Files
 
@@ -280,6 +291,12 @@ Archive formats outside the built-in tiers can be opened through a plugin (see
 Plugins below). A plugin may open books or redraw pages; decoding images is never a
 plugin's job, so HEIC/HEIF, JPEG XR, camera RAW, AVIF and other image formats
 stay with SuiSuiView's built-in decoders and the user's Windows codecs.
+
+Pages follow the names in natural order, one folder after another: `Chapter 1`,
+`Chapter 1.5`, `Chapter 2`. Hidden files and folders (a name that starts with a
+dot) are left out, unless an archive holds nothing else. ZIP files that do not
+say how their names are encoded show readable names when these are UTF-8 or, on
+a Korean PC, Korean.
 
 RAR and CBR books (RAR 1.5-4.x and RAR 5) are read by
 `suisuiview-archive-worker.exe`, a separate program beside `suisuiview.exe`
@@ -354,9 +371,10 @@ position and page bookmarks are saved in one database file, `suisuiview.db`.
   first/last-page behavior for images and archives (Ask prompts auto-dismiss
   unless hovered), wheel mode and large-image anchor; the slideshow time per
   page; and vertical scroll amounts and panel snapping.
-- Rendering: GPU acceleration (changing it restarts the app), GPU upscaler, CPU
-  upscale filter, linear-light downscaling, debanding, fast sampled/scaled
-  decode, EXIF orientation, and embedded ICC conversion.
+- Rendering: GPU acceleration (changing it restarts the app; other open windows
+  change at their next start), GPU upscaler, CPU upscale filter, linear-light
+  downscaling, debanding, opening large images faster, EXIF orientation, and
+  embedded ICC conversion.
   Fixed 2x GPU SR upscalers skip tiny enlargements, can auto-stack once for
   large enlargement, and use the selected WGPU downscaler when their 2x/4x
   output is larger than the final display size. Recommended, the default, is
@@ -371,14 +389,15 @@ position and page bookmarks are saved in one database file, `suisuiview.db`.
   quality-processing buffers; nearby texture preparation follows the active
   display path to avoid uploading unused copies.
 - Performance: decoder mode (Auto Fast, Compatibility, or Custom, which expands
-  per-format decoder and fast-preparation choices; JPEG, PNG, WebP, BMP, and
-  GIF can follow the global fast-preparation switch or be enabled/disabled
-  individually, and a disabled global switch always wins), prefetch and
+  per-format decoder and faster-opening choices; JPEG, PNG, WebP, BMP, and
+  GIF can follow Open large images faster under Rendering or be enabled/disabled
+  individually, and turning that setting off always wins), prefetch and
   progressive previews, and a total memory budget (Saver/Standard/Ample
   presets, an automatic renderer-aware default, or a manual limit) with an
   estimate of cached display-image and GPU texture bytes. This is not total
   process RAM or physical VRAM usage. Image information reports the actual
-  decoder and preparation path.
+  decoder and preparation path. It has no color details for HEIC/HEIF, AVIF,
+  JPEG XL, JPEG XR, PSD, `.clip`, SVG and camera RAW.
 - File associations: on Windows, explains how to make SuiSuiView the default
   app and which of its file types still open with another app, and adds
   SuiSuiView to Open with and Default Apps for selected image and comic file
@@ -395,7 +414,7 @@ position and page bookmarks are saved in one database file, `suisuiview.db`.
 - Keyboard and Mouse: customizable keyboard shortcuts and mouse actions
   (double-click maximize and middle-click fullscreen by default).
 
-Fast sampled/scaled decode is enabled by default. It lets large JPEG, WebP,
+**Open large images faster** is on by default. It lets large JPEG, WebP,
 PNG, BMP, and GIF pages use format-specific display-sized preparation before
 falling back to full decode plus the selected CPU downscale filter. Original-size
 PNG row decoding is independent of these display-preparation switches.
@@ -522,22 +541,22 @@ no more than a `plugin.json` if a command-line tool already does the work:
 
 Comparison uses the same prepared page, orientation, pan, and physical display
 scale as the normal viewer. A and B start from the current corrections and can be
-edited independently. Wipe and side-by-side views share navigation. Auto is frozen
-at the result present when comparison opens; these temporary values are not saved
-as presets. The loupe magnifies a cached complete display result. Moving it does
-not decode the source or run full SR again, and its size does not reduce the cost
-of preparing that result. These model comparisons require WGPU.
+edited independently. Wipe and side-by-side views share navigation. The current
+upscaler stays the one that was active when comparison opened; these temporary
+values are not saved as presets. The loupe magnifies a cached complete display
+result. Moving it does not decode the source or run full SR again, and its size
+does not reduce the cost of preparing that result. These model comparisons require WGPU.
 
-**Display first, replace when refined** is optional and off by default. With a
-supported manually selected Anime4K, CuNNy, or ACNet model, it
+**Display first, replace when refined** is optional and off by default. With
+Recommended, or with a chosen Anime4K, CuNNy, or ACNet model, it
 shows a complete FSR1 EASU+RCAS image using the same debanding and color controls,
 then replaces it after the selected model finishes. It resumes GPU batches after
 150 ms without input, keeps only the current requests, and replaces a two-page
 spread together. If the memory allowance is insufficient it keeps the fast image
-and reports the reason. Auto retains its existing first-display behavior.
-Vertical view on an integrated GPU always works this way, because enlarging whole
-pages before showing them froze the window there. It replaces each page as soon as
-that page is ready, and the memory allowance does not stop the pages in view.
+and reports the reason. Vertical view on an integrated GPU always works this way,
+because enlarging whole pages before showing them froze the window there. It
+replaces each page as soon as that page is ready, and the memory allowance does
+not stop the pages in view.
 
 Optional **SDR monitor color management** uses the Windows default display-profile
 policy. WGPU applies an lcms2-derived LUT after the image, background and UI have
@@ -609,7 +628,8 @@ put its `state.json` and `books\` in `data\` and delete `suisuiview.db`; the
 next start imports them again. A `suisuiview.db` that cannot be read is renamed
 to `suisuiview.db.unreadable-<time>` and rebuilt from the 1.0 files if they are
 still there, otherwise started empty. Saved settings that cannot be read at all
-start from defaults.
+start from defaults. In both cases, and when the database cannot be opened, a
+message at the start says so.
 
 Two things are remembered per book:
 
@@ -716,13 +736,16 @@ the job runs.
 - `F2` or `Ctrl+O`: open a file.
 - `F`: open a folder.
 - `F4`: close the current book.
-- `Esc`: close an open menu, settings or information window first, then leave
-  fullscreen; otherwise exit when enabled in settings. While recording a shortcut, cancel recording first.
+- `Esc`: close an open menu, settings, information or adjustment window or the
+  comparison first, then leave fullscreen; otherwise exit when enabled in
+  settings. While recording a shortcut, cancel recording first.
 - `X` or `Ctrl+W`: exit.
 - `F11`, `Alt+Enter`, or `N`: fullscreen.
-- `M`: maximize or restore.
+- `M`: maximize or restore; in fullscreen, leave fullscreen.
 - `Q`: minimize.
 - `Ctrl+A`: always on top.
+- `Tab`: go to the buttons of the top bar, which `Space` or `Enter` presses. Any
+  other key goes back to the page.
 
 ### Page Movement
 
@@ -745,7 +768,8 @@ the job runs.
 - `7`: two-page left-to-right.
 - `6`: two-page right-to-left.
 - `2`: toggle two-page mode.
-- `3`: toggle vertical scroll (webtoon) mode.
+- `3`: toggle vertical scroll (webtoon) mode. Leaving it brings back the fit from
+  before, or fit page in a book that was reopened in this mode.
 - The view selector also includes fit height.
 - `+` / `-`: zoom in or out.
 - `Ctrl++` / `Ctrl+-`: change zoom by 1%.
@@ -755,8 +779,9 @@ the job runs.
 - `Ctrl+I`: invert colors.
 - `Ctrl+M`: flip horizontal.
 - `Ctrl+F`: flip vertical.
-- `Ctrl+L` / `Ctrl+R`: rotate left or right.
-- `Alt+Up`, `Alt+Left`, `Alt+Right`, `Alt+Down`: set rotation.
+- `Ctrl+L` / `Ctrl+R`: rotate left or right by 90°.
+- `Alt+Up`: undo the rotation. `Alt+Left`, `Alt+Right`, `Alt+Down`: set it to
+  270°, 90° or 180°, whatever it was before.
 - `U`, `I`, `S`: change display filter.
 - `Ctrl+G`: toggle gamma correction.
 
@@ -775,8 +800,10 @@ off.
 
 - Drag to pan.
 - Mouse wheel moves pages by default.
-- `Ctrl+mouse wheel`: zoom.
-- Double-click: maximize or restore.
+- `Ctrl+mouse wheel` or a trackpad pinch: zoom toward the pointer. The keys and
+  toolbar buttons keep the middle of the window in place. Vertical view keeps
+  the place at the top of the window instead.
+- Double-click: maximize or restore; in fullscreen, leave fullscreen.
 - Middle-click: fullscreen.
 - `Ctrl+middle-click`: return to 100%.
 

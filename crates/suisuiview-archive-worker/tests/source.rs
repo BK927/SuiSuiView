@@ -19,7 +19,10 @@ fn every_file(name: &str) -> RarSource {
 
 fn message(error: SourceError) -> String {
     match error {
-        SourceError::Unsupported(message) => message,
+        SourceError::Unsupported(message)
+        | SourceError::Archive {
+            detail: message, ..
+        } => message,
         other => panic!("expected an unsupported-file error, got {other:?}"),
     }
 }

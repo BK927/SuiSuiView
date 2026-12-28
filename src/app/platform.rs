@@ -262,6 +262,19 @@ pub(in crate::app) fn apply_window_level(ctx: &egui::Context, always_on_top: boo
     ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
 }
 
+/// Start Windows' display and sleep time-outs over, as a key press would. It
+/// has to be repeated, and in return there is nothing to release at the end.
+pub(in crate::app) fn restart_idle_timers() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Power::{
+            SetThreadExecutionState, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+        };
+        // SAFETY: takes flags only; without ES_CONTINUOUS it leaves no state.
+        unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
+    }
+}
+
 pub(in crate::app) fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
     Clipboard::new()
         .map_err(|error| error.to_string())?

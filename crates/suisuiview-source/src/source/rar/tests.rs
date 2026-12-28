@@ -5,7 +5,7 @@
 use super::wire::{self, ArchiveInfo, EntryInfo, ErrorCode, Request, Unsupported};
 use super::{has_signature, OpenOptions, RarSource};
 use crate::plugin::transport::{LaunchedPlugin, Launcher, PluginProcess};
-use crate::source::{BookSource, PageReadSourceKind, SourceError};
+use crate::source::{ArchiveProblem, BookSource, PageReadSourceKind, SourceError};
 use std::io::{self, BufReader, PipeReader, PipeWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -318,6 +318,26 @@ fn pages_sort_naturally_without_folders_metadata_or_other_files() {
 }
 
 #[test]
+fn folders_read_in_name_order_and_an_all_hidden_book_still_opens() {
+    let fake = FakeLauncher::new(
+        vec![
+            file("Chapter 1.5/1.jpg", vec![2]),
+            file("Chapter 1/1.jpg", vec![1]),
+        ],
+        false,
+    );
+    let source = fake.open();
+    assert_eq!(names(&source), ["Chapter 1/1.jpg", "Chapter 1.5/1.jpg"]);
+    assert_eq!(source.read_page(0).unwrap(), vec![1]);
+
+    let fake = FakeLauncher::new(
+        vec![file(".hack/1.jpg", vec![1]), file(".hack/._1.jpg", vec![2])],
+        false,
+    );
+    assert_eq!(names(&fake.open()), [".hack/1.jpg"]);
+}
+
+#[test]
 fn legacy_names_show_their_display_form() {
     let mut legacy = file("\u{e3}\u{83}\u{86}.jpg", vec![1]);
     legacy.display = Some("テ.jpg".to_owned());
@@ -506,20 +526,40 @@ fn a_replacement_worker_must_list_the_same_archive() {
 
 #[test]
 fn archives_the_worker_refuses_report_why() {
-    for (code, expected) in [
-        (ErrorCode::PasswordProtected, "password-protected"),
-        (ErrorCode::MultiVolume, "multi-volume"),
-        (ErrorCode::Unsupported, "solid"),
-        (ErrorCode::Damaged, "damaged"),
-        (ErrorCode::NotRar, "Not a RAR archive"),
+    for (code, problem, message) in [
+        (
+            ErrorCode::PasswordProtected,
+            Some(ArchiveProblem::Encrypted),
+            "This RAR archive is password-protected; encrypted archives are not supported",
+        ),
+        (
+            ErrorCode::MultiVolume,
+            Some(ArchiveProblem::MultiVolume),
+            "This RAR archive is split into volumes; multi-volume RAR archives are not supported",
+        ),
+        (
+            ErrorCode::Unsupported,
+            Some(ArchiveProblem::SolidRar4),
+            "This RAR archive uses RAR 4 solid compression, which the built-in RAR reader does not support",
+        ),
+        (
+            ErrorCode::Damaged,
+            Some(ArchiveProblem::Damaged),
+            "RAR archive is damaged: refused",
+        ),
+        (ErrorCode::NotRar, None, "Not a RAR archive"),
     ] {
         let fake = FakeLauncher::new(vec![file("1.jpg", vec![1])], false);
         fake.faults.lock().unwrap().open_failure = Some(code);
         let error = RarSource::open_with(Path::new("book.cbr"), fake.options())
             .err()
             .unwrap();
-        let message = unsupported_text(error);
-        assert!(message.contains(expected), "{code:?}: {message}");
+        assert_eq!(error.to_string(), message, "{code:?}");
+        let found = match error {
+            SourceError::Archive { problem, .. } => Some(problem),
+            _ => None,
+        };
+        assert_eq!(found, problem, "{code:?}");
     }
     let fake = FakeLauncher::new(vec![file("notes.txt", vec![1])], false);
     let error = RarSource::open_with(Path::new("book.cbr"), fake.options())

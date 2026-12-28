@@ -1,6 +1,8 @@
+use super::model::smart_spread_anchor;
 use super::{ViewMode, SPREAD_GAP_POINTS};
 use crate::app::commands::command_for_mouse_gesture;
 use crate::app::{perf, ui, SuiSuiViewApp};
+use crate::core::effects::transformed_page_size;
 use crate::core::state::{FitMode, MouseGesture, WheelMode};
 use crate::core::worker::{
     clamp_navigation_target_long_edge, clamp_target_long_edge, NavigationDirection,
@@ -155,14 +157,9 @@ impl SuiSuiViewApp {
         if leaving_high_target_intent {
             self.schedule_original_inspection_cache_cleanup(ctx);
         }
-        self.clear_pending_page_turns();
-        self.worker.set_page(
-            self.worker_center_page(),
-            self.session.last_nav_direction,
-            next,
-            self.visible_page_count(),
-            self.worker_options(),
-        );
+        // Turns still waiting are asked for again at the new size. The page just
+        // turned to may be what changed it, with the next turn queued behind.
+        self.refresh_worker_prefetch();
         self.request_adjacent_seed_prefetch();
         ctx.request_repaint();
     }
@@ -199,6 +196,12 @@ impl SuiSuiViewApp {
     }
 
     fn view_target_update_is_blocked(&mut self, ctx: &egui::Context) -> bool {
+        // The size of the restored window would have the first page decoded
+        // smaller, and shown softer, just before the maximized size asks for
+        // it again. The host draws once more right after the reveal.
+        if self.awaiting_maximized_reveal {
+            return true;
+        }
         let Some(block_until) = self.view_target_update_block_until else {
             return false;
         };
@@ -219,7 +222,11 @@ impl SuiSuiViewApp {
         }
     }
 
-    fn target_long_edge_for(&self, page_viewport: Vec2, pixels_per_point: f32) -> u32 {
+    pub(in crate::app) fn target_long_edge_for(
+        &self,
+        page_viewport: Vec2,
+        pixels_per_point: f32,
+    ) -> u32 {
         // In the strip the column IS the display width: size the decode target as
         // fit-width against a column-wide viewport, regardless of the user-facing
         // fit mode, so narrow columns don't over-decode nor Manual under-decode.
@@ -242,20 +249,24 @@ impl SuiSuiViewApp {
         )
     }
 
+    /// As the pages lie on screen: a rotated page fits the viewer's width with
+    /// what is its height in the file.
     fn visible_original_page_sizes(&self) -> Vec<OriginalPageSize> {
+        let transform = self.session.effects.transform;
         self.visible_page_indices()
             .into_iter()
             .filter_map(|index| {
                 let metrics = self.page_metrics_at(index)?;
+                let size = transformed_page_size(metrics.width, metrics.height, transform);
                 Some(OriginalPageSize {
-                    width: metrics.width,
-                    height: metrics.height,
+                    width: size.x,
+                    height: size.y,
                 })
             })
             .collect()
     }
 
-    fn page_viewport_count_for_target(&self) -> usize {
+    pub(in crate::app) fn page_viewport_count_for_target(&self) -> usize {
         if !self.view_mode.is_smart() {
             return self.view_mode.step();
         }
@@ -267,7 +278,13 @@ impl SuiSuiViewApp {
             return 1;
         }
         let page = self.session.current_page.min(page_count - 1);
-        let anchor = page - (page % 2);
+        // The same grid as `smart_spread_indices_for`, whose lone cover needs
+        // no partner either.
+        let phase = self.smart_phase_for(page);
+        if page < usize::from(phase.min(1)) {
+            return 1;
+        }
+        let anchor = smart_spread_anchor(page, phase);
         let Some(next) = anchor.checked_add(1).filter(|next| *next < page_count) else {
             return 1;
         };
@@ -284,7 +301,7 @@ impl SuiSuiViewApp {
         }
         self.sync_wheel_view_mode(ui);
         if self.view_mode == ViewMode::VerticalStrip {
-            if response.hovered() {
+            if Self::wheel_reaches_viewer(response) {
                 let (scroll_y, ctrl, zoom_delta) = ui.input(|input| {
                     (
                         input.raw_scroll_delta.y,
@@ -323,7 +340,7 @@ impl SuiSuiViewApp {
             self.session.pan += ui.input(|input| input.pointer.delta());
         }
 
-        if !response.hovered() {
+        if !Self::wheel_reaches_viewer(response) {
             return;
         }
 
@@ -335,14 +352,16 @@ impl SuiSuiViewApp {
             )
         });
         if ctrl {
-            self.apply_wheel_gesture_steps(ui, scroll_y, zoom_delta);
+            self.apply_wheel_gesture_steps(ui, response.rect, scroll_y, zoom_delta);
         } else if (zoom_delta - 1.0).abs() >= WHEEL_ZOOM_DELTA_EPSILON {
             // Trackpad pinch arrives as a zoom factor without the ctrl modifier.
-            self.apply_wheel_gesture_steps(ui, 0.0, zoom_delta);
+            self.apply_wheel_gesture_steps(ui, response.rect, 0.0, zoom_delta);
         } else {
-            let direct_scroll = self.settings.wheel_mode == WheelMode::ScrollWhenZoomed
-                && self.fit_mode == FitMode::Manual
-                && self.session.manual_zoom > 1.01;
+            let direct_scroll = wheel_scrolls_page(
+                self.settings.wheel_mode,
+                self.fit_mode,
+                self.session.spread_overflows_height,
+            );
             match route_wheel_scroll(scroll_y, direct_scroll) {
                 WheelScrollRoute::Ignore => {}
                 WheelScrollRoute::DirectScroll(points) => {
@@ -357,6 +376,19 @@ impl SuiSuiViewApp {
             }
         }
     }
+}
+
+/// Whether the wheel moves the zoomed page instead of turning it. The zoom
+/// number cannot tell: a small picture still fits the viewer at 150 %, and a
+/// large photo is far taller than it at 80 %.
+fn wheel_scrolls_page(
+    wheel_mode: WheelMode,
+    fit_mode: FitMode,
+    spread_overflows_height: bool,
+) -> bool {
+    wheel_mode == WheelMode::ScrollWhenZoomed
+        && fit_mode == FitMode::Manual
+        && spread_overflows_height
 }
 
 /// Debounces a target change until the requested value has held steady for
@@ -566,10 +598,10 @@ impl OriginalPageSize {
 #[cfg(test)]
 mod tests {
     use super::{
-        target_long_edge_for_view, view_target_settle_wait, OriginalPageSize, ViewTargetSignature,
-        VIEW_TARGET_SETTLE_DELAY,
+        target_long_edge_for_view, view_target_settle_wait, wheel_scrolls_page, OriginalPageSize,
+        ViewTargetSignature, VIEW_TARGET_SETTLE_DELAY,
     };
-    use super::{FitMode, ViewMode};
+    use super::{FitMode, ViewMode, WheelMode};
     use egui::Vec2;
     use std::time::Instant;
 
@@ -721,6 +753,15 @@ mod tests {
             // prepared axis = 1000 (< source 1300); long edge = ceil(5000 * 1000 / 1300)
             3847
         );
+    }
+
+    #[test]
+    fn the_wheel_scrolls_a_zoomed_page_only_when_it_is_taller_than_the_viewer() {
+        let when_zoomed = WheelMode::ScrollWhenZoomed;
+        assert!(!wheel_scrolls_page(when_zoomed, FitMode::Manual, false));
+        assert!(wheel_scrolls_page(when_zoomed, FitMode::Manual, true));
+        assert!(!wheel_scrolls_page(when_zoomed, FitMode::FitWidth, true));
+        assert!(!wheel_scrolls_page(WheelMode::PageTurn, FitMode::Manual, true));
     }
 
     #[test]

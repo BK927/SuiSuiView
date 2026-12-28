@@ -39,13 +39,17 @@ impl SuiSuiViewApp {
         let width = POPOVER_WIDTH;
         let rows_height = self.bookmark_rows_height(ctx);
         let height = POPOVER_CHROME_HEIGHT + rows_height;
+        // Not `clamp`, which panics when the popover is larger than the window.
+        // Then the title and the search stay in view, not the end of the list.
         let pos = egui::pos2(
             self.bookmark_popover_pos
                 .x
-                .clamp(screen.left() + 8.0, screen.right() - width - 8.0),
+                .min(screen.right() - width - POPOVER_SCREEN_MARGIN)
+                .max(screen.left() + POPOVER_SCREEN_MARGIN),
             self.bookmark_popover_pos
                 .y
-                .clamp(screen.top() + 8.0, screen.bottom() - height - 8.0),
+                .min(screen.bottom() - height - POPOVER_SCREEN_MARGIN)
+                .max(screen.top() + POPOVER_SCREEN_MARGIN),
         );
 
         let area_response = egui::Area::new(egui::Id::new("bookmark_popover"))
@@ -436,7 +440,7 @@ impl SuiSuiViewApp {
     fn show_bookmark_filter_tabs(&mut self, ui: &mut egui::Ui) {
         let i18n = self.i18n();
         let width = ui.available_width();
-        let tab_height = 44.0;
+        let tab_height = 50.0;
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, tab_height), Sense::hover());
         let painter = ui.painter_at(rect);
         let filters = [BookmarkFilter::All, BookmarkFilter::ThisBook];
@@ -517,7 +521,8 @@ impl SuiSuiViewApp {
             return;
         }
         if self.bookmark_rows.len() == 0 {
-            empty_bookmark_message(ui, &self.i18n().text("bookmark.empty_all"), rows_height);
+            let key = empty_list_key(&self.bookmark_search, self.bookmark_filter);
+            empty_bookmark_message(ui, &self.i18n().text(key), rows_height);
             return;
         }
 
@@ -1007,6 +1012,18 @@ fn small_icon_button(code: char, style: icons::IconStyle, color: Color32) -> egu
         .fill(Color32::TRANSPARENT)
 }
 
+/// Why the list is empty: a search or one book without bookmarks must not read
+/// as if all of them were gone.
+fn empty_list_key(search: &str, filter: BookmarkFilter) -> &'static str {
+    if !search.trim().is_empty() {
+        "bookmark.nothing_found"
+    } else if filter == BookmarkFilter::ThisBook {
+        "bookmark.none_in_this_book"
+    } else {
+        "bookmark.empty_all"
+    }
+}
+
 fn empty_bookmark_message(ui: &mut egui::Ui, text: &str, max_height: f32) {
     let width = ui.available_width();
     let height = max_height.clamp(104.0, 184.0);
@@ -1036,4 +1053,41 @@ fn empty_bookmark_message(ui: &mut egui::Ui, text: &str, max_height: f32) {
         FontId::proportional(16.5),
         theme::TEXT_MUTED,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{empty_list_key, BookmarkFilter};
+    use crate::app::test_screen::Screen;
+
+    #[test]
+    fn the_popover_opens_in_a_window_smaller_than_itself() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("suisuiview-bookmark-popover-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut screen = Screen::new(&dir);
+        let ctx = screen.app.egui_ctx.clone();
+        for size in [egui::vec2(900.0, 380.0), egui::vec2(420.0, 900.0)] {
+            screen.resize(size);
+            screen.app.toggle_bookmark_popover(&ctx);
+            screen.settle();
+            assert!(screen.shows("Bookmarks"), "{size:?}");
+            screen.app.close_bookmark_popover();
+        }
+        drop(screen);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_list_says_why() {
+        for filter in [BookmarkFilter::All, BookmarkFilter::ThisBook] {
+            assert_eq!(empty_list_key("cat", filter), "bookmark.nothing_found");
+        }
+        let key = |filter| empty_list_key("  ", filter);
+        assert_eq!(key(BookmarkFilter::ThisBook), "bookmark.none_in_this_book");
+        assert_eq!(key(BookmarkFilter::All), "bookmark.empty_all");
+    }
 }

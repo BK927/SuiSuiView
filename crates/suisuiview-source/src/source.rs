@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -12,7 +12,7 @@ use suisuiview_foundation::formats::{
     is_rar_book_extension, plugin_may_claim_extension, unsupported_message_for_extension,
     FormatPolicy,
 };
-use suisuiview_foundation::natural::cmp_natural;
+use suisuiview_foundation::natural::{cmp_natural, cmp_natural_path};
 use zip::ZipArchive;
 
 mod page_identity;
@@ -269,13 +269,30 @@ impl PageReadCompression {
     }
 }
 
+/// Why a 7Z or RAR archive does not open, for callers that word it themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveProblem {
+    Encrypted,
+    Damaged,
+    MultiVolume,
+    SolidRar4,
+}
+
 #[derive(Debug)]
 pub enum SourceError {
     Io(io::Error),
     Zip(zip::result::ZipError),
+    /// `detail` is the full English message.
+    Archive {
+        problem: ArchiveProblem,
+        detail: String,
+    },
     Unsupported(String),
     NoPages(PathBuf),
-    InvalidPage { index: usize, page_count: usize },
+    InvalidPage {
+        index: usize,
+        page_count: usize,
+    },
     Plugin(crate::plugin::host::PluginError),
 }
 
@@ -284,6 +301,7 @@ impl fmt::Display for SourceError {
         match self {
             Self::Io(error) => write!(f, "I/O error: {error}"),
             Self::Zip(error) => write!(f, "ZIP error: {error}"),
+            Self::Archive { detail, .. } => write!(f, "{detail}"),
             Self::Plugin(error) => write!(f, "{error}"),
             Self::Unsupported(message) => write!(f, "{message}"),
             Self::NoPages(path) => {
@@ -536,7 +554,6 @@ impl FolderSource {
         frozen_cache_id: Option<u64>,
         recursive: bool,
     ) -> Result<Self, SourceError> {
-        pages.sort_by(|a, b| cmp_natural(&a.relative_name, &b.relative_name));
         if pages.is_empty() {
             return Err(SourceError::NoPages(root));
         }
@@ -546,7 +563,12 @@ impl FolderSource {
             .and_then(|name| name.to_str())
             .unwrap_or("Folder")
             .to_owned();
-        let book_id = frozen_book_id.unwrap_or_else(|| folder_book_id(&pages));
+        let book_id = frozen_book_id.unwrap_or_else(|| {
+            // Saved books are keyed by a hash over the pages in this order.
+            pages.sort_by(|a, b| cmp_natural(&a.relative_name, &b.relative_name));
+            folder_book_id(&pages)
+        });
+        pages.sort_by(|a, b| cmp_natural_path(&a.relative_name, &b.relative_name));
 
         let page_ids: Vec<PageId> = pages
             .iter()
@@ -695,7 +717,7 @@ pub struct ZipCbzSource {
     title: String,
     book_id: String,
     pages: Vec<ZipPage>,
-    archive: Mutex<ZipArchive<File>>,
+    archive: Mutex<ZipArchive<BufReader<File>>>,
     instance_id: u64,
 }
 
@@ -712,49 +734,57 @@ struct ZipPage {
 impl ZipCbzSource {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, SourceError> {
         let path = path.as_ref().to_path_buf();
-        let file = File::open(&path)?;
+        // The directory is read in small pieces per entry. The default size
+        // keeps the bytes lost at each page's seeks low.
+        let file = BufReader::new(File::open(&path)?);
         let archive = ZipArchive::new(file)?;
         let mut pages = Vec::new();
 
-        for index in 0..archive.len() {
-            // The central directory, already in memory, holds everything a
-            // listing needs. Reading each entry's own header instead would
-            // cost one seek per entry, and one damaged entry (even one that
-            // is not an image) would keep the whole archive from opening.
-            let file = archive.by_index_data(index)?;
-            if file.is_dir() {
-                continue;
-            }
-            let name = zip_name::decode_zip_entry_name(file.name_raw(), file.flags().as_u16());
-            let Some(name) = normalize_zip_name(&name) else {
-                continue;
-            };
-            if !is_supported_image_name(&name) {
-                continue;
-            }
+        for hidden in HIDDEN_ENTRY_RULES {
+            for index in 0..archive.len() {
+                // The central directory, already in memory, holds everything a
+                // listing needs. Reading each entry's own header instead would
+                // cost one seek per entry, and one damaged entry (even one that
+                // is not an image) would keep the whole archive from opening.
+                let file = archive.by_index_data(index)?;
+                if file.is_dir() {
+                    continue;
+                }
+                let raw_name = file.name_raw();
+                let Some(name) = zip_page_name(raw_name, file.flags().as_u16(), hidden) else {
+                    continue;
+                };
+                if !is_supported_image_name(&name) {
+                    continue;
+                }
 
-            pages.push(ZipPage {
-                name,
-                zip_index: index,
-                crc32: file.crc32(),
-                compression_method: file.compression(),
-                uncompressed_size: file.size(),
-                compressed_size: file.compressed_size(),
-            });
+                pages.push(ZipPage {
+                    name,
+                    zip_index: index,
+                    crc32: file.crc32(),
+                    compression_method: file.compression(),
+                    uncompressed_size: file.size(),
+                    compressed_size: file.compressed_size(),
+                });
+            }
+            if !pages.is_empty() {
+                break;
+            }
         }
-
-        pages.sort_by(|a, b| cmp_natural(&a.name, &b.name));
 
         if pages.is_empty() {
             return Err(SourceError::NoPages(path));
         }
+        // Saved books are keyed by a hash over the pages in this order.
+        pages.sort_by(|a, b| cmp_natural(&a.name, &b.name));
+        let book_id = zip_book_id(&pages);
+        pages.sort_by(|a, b| cmp_natural_path(&a.name, &b.name));
 
         let title = path
             .file_stem()
             .and_then(|name| name.to_str())
             .unwrap_or("Archive")
             .to_owned();
-        let book_id = zip_book_id(&pages);
 
         Ok(Self {
             path,
@@ -1097,14 +1127,33 @@ fn zip_book_id(pages: &[ZipPage]) -> String {
     format!("zip:{}", hasher.finalize().to_hex())
 }
 
-fn normalize_zip_name(name: &str) -> Option<String> {
+/// Whether an archive entry with this path component is left out.
+type HiddenRule = fn(&str) -> bool;
+
+/// The archive sources list entries with the first rule. Only when it leaves
+/// no page at all, as for a book inside one ".hack" folder, do they list again
+/// with the second.
+const HIDDEN_ENTRY_RULES: [HiddenRule; 2] = [should_skip_component, is_archive_metadata];
+
+/// The page name of a ZIP entry, or None to leave the entry out. Names are
+/// identity, so only one that would be left out is read again with its split
+/// characters joined.
+fn zip_page_name(raw: &[u8], flags: u16, hidden: HiddenRule) -> Option<String> {
+    let name = zip_name::decode_zip_entry_name(raw, flags);
+    normalize_zip_name(&name, hidden).or_else(|| {
+        let name = zip_name::decode_joining_split_characters(raw, flags)?;
+        normalize_zip_name(&name, hidden)
+    })
+}
+
+fn normalize_zip_name(name: &str, hidden: HiddenRule) -> Option<String> {
     let normalized = name.replace('\\', "/").trim_start_matches('/').to_owned();
     if normalized.is_empty() || normalized.ends_with('/') {
         return None;
     }
 
     for component in normalized.split('/') {
-        if component.is_empty() || should_skip_component(component) {
+        if component.is_empty() || hidden(component) {
             return None;
         }
     }
@@ -1121,6 +1170,11 @@ fn normalize_path_text(path: &Path) -> String {
 
 fn should_skip_component(component: &str) -> bool {
     component == "__MACOSX" || component.starts_with('.') || component.starts_with("._")
+}
+
+/// macOS archive metadata and relative path steps, which are never pages.
+fn is_archive_metadata(component: &str) -> bool {
+    matches!(component, "__MACOSX" | "." | "..") || component.starts_with("._")
 }
 
 #[cfg(test)]

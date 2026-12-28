@@ -452,7 +452,7 @@ fn top_bar_scaler_summary(current_view: Option<&CurrentViewState>, i18n: I18n) -
         parts.push(prepare_label);
     }
     // A native-prepared page that the Glow kernel enlarged at draw time reads as
-    // the filter's technical name (not the confusing "Native" prepare label).
+    // the filter's technical name, not as shown at its original size.
     if let Some(kernel_label) = compact_glow_kernel_label(current_view) {
         parts.push(kernel_label);
     }
@@ -460,7 +460,8 @@ fn top_bar_scaler_summary(current_view: Option<&CurrentViewState>, i18n: I18n) -
         parts.push(wgpu_label);
     }
     if parts.is_empty() {
-        return "Native".to_owned();
+        // No scaler at work. That says nothing about the size on screen.
+        return i18n.text("topbar.scale.no_filter");
     }
     parts.join(" | ")
 }
@@ -472,7 +473,7 @@ fn top_bar_scaler_tooltip(current_view: Option<&CurrentViewState>, i18n: I18n) -
     let mut lines = vec![format!(
         "{}: {}",
         i18n.text("topbar.scale.current_prepare"),
-        current_view.prepare_scale.label()
+        current_view.prepare_scale.label_i18n(i18n)
     )];
     if let Some(kernel) = glow_kernel_for_chip(current_view) {
         lines.push(i18n.with_vars(
@@ -638,7 +639,8 @@ fn abbreviate(label: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        cpu_filter_candidates, top_bar_scaler_summary, unique_candidates, wgpu_upscale_candidates,
+        cpu_filter_candidates, top_bar_scaler_summary, top_bar_scaler_tooltip, unique_candidates,
+        wgpu_upscale_candidates,
     };
     use crate::app::viewer::{CurrentViewState, PrepareScaleState, WgpuScaleState};
     use crate::app::KernelChoice;
@@ -734,7 +736,7 @@ mod tests {
     fn native_prepare_with_glow_kernel_shows_the_filter_label() {
         let i18n = I18n::resolved(ResolvedLanguage::EnUs);
         // Native prepare + a Glow draw-time kernel: the chip names the kernel
-        // instead of reading a confusing "Native".
+        // instead of claiming the original size.
         let mut state = test_view_state(PrepareScaleState::Native, WgpuScaleState::Inactive);
         state.glow_kernel = Some(KernelChoice::CatmullRom);
         assert_eq!(top_bar_scaler_summary(Some(&state), i18n), "CatmullRom");
@@ -753,7 +755,19 @@ mod tests {
         let i18n = I18n::resolved(ResolvedLanguage::EnUs);
         let state = test_view_state(PrepareScaleState::Native, WgpuScaleState::Inactive);
 
-        assert_eq!(top_bar_scaler_summary(Some(&state), i18n), "Native");
+        assert_eq!(top_bar_scaler_summary(Some(&state), i18n), "No filter");
+    }
+
+    #[test]
+    fn a_page_at_its_own_size_is_described_in_the_ui_language() {
+        let i18n = I18n::resolved(ResolvedLanguage::KoKr);
+        let state = test_view_state(PrepareScaleState::Native, WgpuScaleState::Native);
+
+        assert_eq!(top_bar_scaler_summary(Some(&state), i18n), "필터 없음");
+        assert_eq!(
+            top_bar_scaler_tooltip(Some(&state), i18n),
+            "현재 준비: 크기 그대로"
+        );
     }
 
     #[test]
@@ -825,7 +839,7 @@ mod tests {
             i18n,
         );
         assert_eq!(native.kind, UpscaleBadgeKind::Neutral);
-        assert_eq!(native.chip_text, "Native");
+        assert_eq!(native.chip_text, "No filter");
         assert!(native.status_line.contains("1:1 native"));
 
         let inspection = resolve_upscale_status_badge(

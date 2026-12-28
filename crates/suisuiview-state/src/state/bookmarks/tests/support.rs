@@ -55,3 +55,22 @@ fn store_at(base: &Path) -> StateStore {
 fn test_store(name: &str) -> StateStore {
     store_at(&unique_base(name))
 }
+
+fn save_page(store: &mut StateStore, book_id: &str, path: &str, last_page: usize) {
+    store
+        .upsert_book_record(BookRecordInput {
+            book_id,
+            title: "Book",
+            last_page,
+            last_page_name: None,
+            total_pages: 20,
+            path: Path::new(path),
+            reading_direction: ReadingDirection::LeftToRight,
+            fit_mode: FitMode::FitPage,
+            manual_zoom: None,
+            view_mode: None,
+            strip_offset_frac: None,
+            smart_spread_phase: 0,
+        })
+        .unwrap();
+}

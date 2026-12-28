@@ -296,6 +296,29 @@ fn a_plugin_with_its_own_program_is_copied_as_a_folder() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// Authors check the folder they work in, for example a repository. It counts
+/// what counts when the plugin is added.
+#[test]
+fn a_checked_folder_needs_the_name_only_with_a_program_of_its_own() {
+    let root = temp_test_dir("check-folder");
+    let folder = root.join("other-name");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("sample.exe"), b"").unwrap();
+    let manifest = folder.join("plugin.json");
+    fs::write(&manifest, document().to_string()).unwrap();
+    assert_eq!(load_plugin_dir(&folder).unwrap().id(), "sample");
+
+    let mut document = document();
+    document["command"] = json!("sample.exe");
+    document.as_object_mut().unwrap().remove("program");
+    fs::write(&manifest, document.to_string()).unwrap();
+    assert!(matches!(
+        load_plugin_dir(&folder),
+        Err(ProblemReason::IdMismatch { .. })
+    ));
+    let _ = fs::remove_dir_all(&root);
+}
+
 fn set_dir_modified(path: &Path, time: std::time::SystemTime) {
     #[cfg(windows)]
     let file = {

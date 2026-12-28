@@ -45,6 +45,7 @@ pub use scalers::{
     CpuScaleFilter, ResizeFilter, WgpuDownscaleMethod, WgpuScaleDirection, WgpuScalePlan,
     CPU_DOWNSCALE_FILTER, WGPU_DOWNSCALE_METHOD,
 };
+pub use storage::startup::StartupProblem;
 pub use suisuiview_foundation::deband::DebandStrength;
 pub use suisuiview_foundation::i18n::Language;
 pub const DEFAULT_TOP_BAR_CPU_SCALE_FILTERS: [CpuScaleFilter; 5] = [
@@ -723,6 +724,7 @@ pub struct StateStore {
     /// reopen; whole-library read-only views can otherwise remain temporarily
     /// stale for the lifetime of this store.
     books: RefCell<BookRecordCache>,
+    startup_problem: Option<StartupProblem>,
 }
 
 /// Records already read. `all_loaded` means every record has been read once

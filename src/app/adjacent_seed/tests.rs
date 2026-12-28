@@ -241,6 +241,30 @@ fn seeded_cache(base_path: PathBuf, path: PathBuf, source: SharedSource) -> Adja
     }
 }
 
+#[test]
+fn the_book_after_a_deleted_archive_opens_from_its_seed() {
+    let (mut app, dir) = test_app();
+    let deleted = dir.join("book-1.cbz");
+    let next = dir.join("book-2.cbz");
+    let source: SharedSource = Arc::new(TestSource {
+        byte_size: None,
+        bytes: png_bytes(2, 2),
+    });
+    let mut cache = seeded_cache(deleted.clone(), next.clone(), source);
+    cache.decode = app.decode_options();
+    app.session.target_long_edge = cache.target_long_edge;
+    app.adjacent_seed_cache.push(cache);
+
+    // The delete has let go of the archive, so no book is open.
+    assert!(app.session.source.is_none());
+    let taken =
+        app.take_adjacent_seed_for_successor(&deleted, &next, NavigationDirection::Forward, None);
+
+    assert_eq!(taken.map(|cache| cache.path), Some(next));
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn install_seeded_open(app: &mut SuiSuiViewApp, cache: AdjacentSeedCache) {
     let view_fallback = app.open_view_fallback();
     app.install_adjacent_seed_cache(

@@ -447,7 +447,7 @@ impl SuiSuiViewApp {
                                     i18n.text("codec.status.open_store_short"),
                                     ext_name
                                 );
-                                if ui.small_button(label).clicked() {
+                                if theme::compact_button(ui, label).clicked() {
                                     store_to_open = Some(*ext);
                                 }
                             }
@@ -463,7 +463,7 @@ impl SuiSuiViewApp {
             }
 
             ui.add_space(4.0);
-            if ui.small_button(i18n.text("codec.status.refresh")).clicked() {
+            if theme::compact_button(ui, i18n.text("codec.status.refresh")).clicked() {
                 should_refresh = true;
             }
             if let Some(ext) = store_to_open {

@@ -283,7 +283,7 @@ impl PluginManifest {
         if !is_plugin_id(&self.id) {
             return invalid(
                 "\"id\" must be 1-64 lowercase letters, digits, '.', '_' or '-', \
-                 starting and ending with a letter or digit",
+                 starting and ending with a letter or digit, without \"..\"",
             );
         }
         if self.name.is_blank() {

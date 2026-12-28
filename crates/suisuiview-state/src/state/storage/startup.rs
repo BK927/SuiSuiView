@@ -103,10 +103,22 @@ impl Layout {
     }
 }
 
+/// Saved data this start could not use. The reader is told once, at that start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartupProblem {
+    /// The damaged database was kept under this file name and a new one made.
+    DatabaseReplaced { kept_as: String },
+    /// The settings were unreadable and start from their defaults.
+    SettingsReset,
+    /// No database could be opened; the session runs on defaults.
+    Unavailable { error: String },
+}
+
 /// What startup produced: the open connection and the app state it holds.
 pub(in crate::state) struct Opened {
     pub conn: Connection,
     pub state: PersistedState,
+    pub problem: Option<StartupProblem>,
 }
 
 /// How long startup waits for another instance's import before giving up on
@@ -131,19 +143,27 @@ pub(in crate::state) fn open_for_startup(
     }
     let _lock = ExclusiveFileLock::acquire_waiting(&layout.lock_path(), IMPORT_LOCK_WAIT)?;
     // Another instance may have created or repaired it while this one waited.
-    let recovered = match open_and_read(layout, busy_timeout) {
+    let kept_as = match open_and_read(layout, busy_timeout) {
         Ok(opened) => return Ok(opened),
-        Err(OpenFailure::Missing) => false,
-        Err(OpenFailure::Damaged(_)) => {
-            set_aside_damaged(layout)?;
-            true
-        }
+        Err(OpenFailure::Missing) => None,
+        Err(OpenFailure::Damaged(_)) => Some(set_aside_damaged(layout)?),
         Err(failure) => return Err(failure.into()),
     };
     remove_stale_staging(layout);
-    set_aside_orphan_wal(layout)?;
-    create_database(layout, recovered)?;
-    open_and_read(layout, busy_timeout).map_err(Into::into)
+    let rebuilt = set_aside_orphan_wal(layout)
+        .and_then(|()| create_database(layout, kept_as.is_some()))
+        .and_then(|()| open_and_read(layout, busy_timeout).map_err(Into::into));
+    match (rebuilt, kept_as) {
+        (Ok(mut opened), Some(kept_as)) => {
+            opened.problem = Some(StartupProblem::DatabaseReplaced { kept_as });
+            Ok(opened)
+        }
+        (Err(error), Some(kept_as)) => {
+            put_back_damaged(layout, &kept_as);
+            Err(error)
+        }
+        (rebuilt, None) => rebuilt,
+    }
 }
 
 /// Open the database and read the app state, migrating an older schema. A
@@ -152,8 +172,12 @@ pub(in crate::state) fn open_for_startup(
 fn open_and_read(layout: &Layout, busy_timeout: Duration) -> Result<Opened, OpenFailure> {
     let mut conn = open_existing(&layout.database, busy_timeout)?;
     schema::migrate(&mut conn).map_err(classify)?;
-    let state = read_app_state(&conn).map_err(classify)?;
-    Ok(Opened { conn, state })
+    let (state, problem) = read_app_state(&conn).map_err(classify)?;
+    Ok(Opened {
+        conn,
+        state,
+        problem,
+    })
 }
 
 fn classify(error: io::Error) -> OpenFailure {
@@ -168,12 +192,12 @@ fn classify(error: io::Error) -> OpenFailure {
 /// under `app_state.unreadable-<secs>` and replaced with defaults, as an
 /// unreadable `state.json` was renamed aside; later saves would otherwise
 /// fail on it forever.
-fn read_app_state(conn: &Connection) -> io::Result<PersistedState> {
+fn read_app_state(conn: &Connection) -> io::Result<(PersistedState, Option<StartupProblem>)> {
     let Some(text) = records::read_app_state(conn).map_err(sql_error)? else {
-        return Ok(PersistedState::default());
+        return Ok((PersistedState::default(), None));
     };
     if let Ok(state) = parse_persisted_state(&text) {
-        return Ok(state);
+        return Ok((state, None));
     }
     let tx = conn.unchecked_transaction().map_err(sql_error)?;
     let stamp = unix_seconds();
@@ -181,21 +205,36 @@ fn read_app_state(conn: &Connection) -> io::Result<PersistedState> {
     let state = PersistedState::default();
     records::write_app_state(&tx, &serde_json::to_string(&state)?).map_err(sql_error)?;
     tx.commit().map_err(sql_error)?;
-    Ok(state)
+    Ok((state, Some(StartupProblem::SettingsReset)))
 }
 
 /// Rename a damaged database and its WAL aside, keeping the bytes for
-/// inspection. The shared-memory index is derived data and is removed. This
-/// fails while another instance has the file open, which is right: the
-/// database is in use and this session goes without it.
-fn set_aside_damaged(layout: &Layout) -> io::Result<()> {
+/// inspection, and return its new file name. The shared-memory index is
+/// derived data and is removed. This fails while another instance has the file
+/// open, which is right: the database is in use and this session goes without
+/// it.
+fn set_aside_damaged(layout: &Layout) -> io::Result<String> {
     let destination = layout.sibling(&format!(".unreadable-{}", unix_seconds()));
     fs::rename(&layout.database, &destination)?;
-    let mut wal_name = destination.file_name().unwrap_or_default().to_os_string();
+    let name = destination.file_name().unwrap_or_default();
+    let mut wal_name = name.to_os_string();
     wal_name.push("-wal");
     let _ = fs::rename(layout.wal_path(), destination.with_file_name(wal_name));
     let _ = fs::remove_file(layout.shm_path());
-    Ok(())
+    Ok(name.to_string_lossy().into_owned())
+}
+
+/// Undo `set_aside_damaged` when no new database could be made (a full disk,
+/// say), so that the next start finds the damaged one again and reports it.
+fn put_back_damaged(layout: &Layout, kept_as: &str) {
+    if layout.database.exists() {
+        return;
+    }
+    let kept = layout.database.with_file_name(kept_as);
+    let kept_wal = layout.database.with_file_name(format!("{kept_as}-wal"));
+    if fs::rename(kept, &layout.database).is_ok() {
+        let _ = fs::rename(kept_wal, layout.wal_path());
+    }
 }
 
 /// A WAL with no database next to it belongs to a file that is gone. SQLite

@@ -193,7 +193,7 @@ fn sibling_book_entries(current: &Path) -> Option<Arc<Vec<PathBuf>>> {
     Some(entries)
 }
 
-fn is_sibling_book_entry(entry: &fs::DirEntry, path: &Path) -> bool {
+pub(in crate::app) fn is_sibling_book_entry(entry: &fs::DirEntry, path: &Path) -> bool {
     if let Ok(file_type) = entry.file_type() {
         if file_type.is_dir() {
             return true;

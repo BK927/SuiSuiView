@@ -2,6 +2,7 @@ use super::super::{gpu_paint::GpuPaintSourceKey, KernelChoice, PageCacheKey};
 use crate::core::deband::ResolvedDeband;
 use crate::core::effects::ViewEffects;
 use crate::core::gpu_effect::output_size_for_effects;
+use crate::core::i18n::I18n;
 use crate::core::state::{
     CpuScaleFilter, PageTransitionStyle, ReadingDirection, WgpuDownscaleMethod, WgpuScaleDirection,
     WgpuScalePlan, WgpuUpscaleMethod,
@@ -254,15 +255,16 @@ pub(in crate::app) enum PrepareScaleState {
 }
 
 impl PrepareScaleState {
-    pub(in crate::app) fn label(self) -> String {
-        match self {
-            Self::Native => "no prepare resize".to_owned(),
-            Self::CpuUpscale(filter) => format!("CPU prepare upscale ({})", filter.label()),
-            Self::CpuDownscale(filter) => format!("CPU resize downscale ({})", filter.label()),
+    pub(in crate::app) fn label_i18n(self, i18n: I18n) -> String {
+        let (key, method) = match self {
+            Self::Native => return i18n.text("label.scale.prepare.native"),
+            Self::CpuUpscale(filter) => ("label.scale.prepare.cpu_upscale", filter.label()),
+            Self::CpuDownscale(filter) => ("label.scale.prepare.cpu_downscale", filter.label()),
             Self::FastSampledScaledDownscale(backend) => {
-                format!("sampled/scaled prepare ({})", backend.label())
+                ("label.scale.prepare.fast", backend.label())
             }
-        }
+        };
+        i18n.with_vars(key, &[("method", method.to_owned())])
     }
 
     fn from_page(key: PageCacheKey, page: &PreparedPage) -> Self {
@@ -308,21 +310,19 @@ pub(in crate::app) enum WgpuScaleState {
 }
 
 impl WgpuScaleState {
-    pub(in crate::app) fn label(self) -> String {
-        match self {
-            Self::Inactive => "no WGPU scaling".to_owned(),
-            Self::Native => "WGPU native-size draw".to_owned(),
-            Self::Mixed => "WGPU mixed-axis resize (bilinear)".to_owned(),
-            Self::Upscale { method, .. } => format!("WGPU upscale ({})", method.label()),
-            Self::SrExceedsTextureLimit { method } => format!(
-                "WGPU bilinear upscale ({} output exceeds the texture limit)",
-                method.label()
-            ),
-            Self::Downscale(method) => format!("WGPU downscale ({})", method.label()),
-            Self::FitsCpuEnlargement(method) => {
-                format!("WGPU fit of the CPU-enlarged page ({})", method.label())
+    pub(in crate::app) fn label_i18n(self, i18n: I18n) -> String {
+        let (key, method) = match self {
+            Self::Inactive => return i18n.text("label.scale.display.inactive"),
+            Self::Native => return i18n.text("label.scale.display.native"),
+            Self::Mixed => return i18n.text("label.scale.display.mixed"),
+            Self::Upscale { method, .. } => ("label.scale.display.upscale", method.label()),
+            Self::SrExceedsTextureLimit { method } => {
+                ("label.scale.display.sr_texture_limit", method.label())
             }
-        }
+            Self::Downscale(method) => ("label.scale.display.downscale", method.label()),
+            Self::FitsCpuEnlargement(method) => ("label.scale.display.fits_cpu", method.label()),
+        };
+        i18n.with_vars(key, &[("method", method.to_owned())])
     }
 
     fn from_plan(active: bool, plan: WgpuScalePlan, fixed_2x_sr_min_scale: f32) -> Self {

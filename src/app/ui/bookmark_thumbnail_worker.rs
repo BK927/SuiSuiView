@@ -20,6 +20,7 @@ use egui::{self, ColorImage, Vec2};
 use lru::LruCache;
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -148,12 +149,21 @@ pub(super) fn run_thumbnail_worker(
         let start_generation = cleanup_generation.load(Ordering::Acquire);
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         let started = Instant::now();
-        let event = match worker.load_thumbnail_checked(
-            &request.key,
-            request.source,
-            request.decode,
-            start_generation,
-        ) {
+        let loaded = catch_unwind(AssertUnwindSafe(|| {
+            worker.load_thumbnail_checked(
+                &request.key,
+                request.source,
+                request.decode,
+                start_generation,
+            )
+        }))
+        .unwrap_or_else(|_| {
+            // One malformed file must not end the thread. Its reader may be
+            // left locked, which would fail every later page of the book.
+            worker.sources.clear();
+            Err(BookmarkThumbnailFailure::SourceOpenFailed)
+        });
+        let event = match loaded {
             Ok((image, original_size)) => BookmarkThumbnailEvent::Ready {
                 key: request.key,
                 image,
@@ -456,19 +466,23 @@ fn thumbnail_color_image(source: &ColorImage) -> ColorImage {
 #[cfg(test)]
 mod tests {
     use super::{
-        resolve_thumbnail_page, thumbnail_color_image, ThumbnailSource, ThumbnailWorkerState,
+        resolve_thumbnail_page, run_thumbnail_worker, thumbnail_color_image, ThumbnailSource,
+        ThumbnailWorkerState,
     };
     use crate::app::ui::bookmark_thumbnail_cache::{
         store_cached_thumbnail, BookmarkThumbnailDiskEntry,
     };
     use crate::app::ui::bookmark_thumbnails::{
-        bookmark_thumbnail_cache_key, BookmarkThumbnailFailure, BookmarkThumbnailKey,
+        bookmark_thumbnail_cache_key, BookmarkThumbnailCommand, BookmarkThumbnailEvent,
+        BookmarkThumbnailFailure, BookmarkThumbnailKey,
     };
     use crate::core::source::{BookSource, SharedSource, SourceError};
     use crate::core::worker::DecodeOptions;
+    use crossbeam_channel::unbounded;
     use egui::{self, Color32, ColorImage};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::time::Duration;
 
     #[test]
     fn page_resolution_prefers_page_name_before_index() {
@@ -586,6 +600,60 @@ mod tests {
         assert_eq!(reason, BookmarkThumbnailFailure::DecodeFailed);
     }
 
+    #[test]
+    fn a_book_that_panics_leaves_the_other_thumbnails_loading() {
+        let _cache_guard = super::super::bookmark_thumbnail_cache::lock_test_thumbnail_cache();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(4, 4)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let (command_tx, command_rx) = unbounded();
+        let (event_tx, event_rx) = unbounded();
+        let worker = std::thread::spawn(move || {
+            run_thumbnail_worker(
+                command_rx,
+                event_tx,
+                egui::Context::default(),
+                Arc::default(),
+                Arc::default(),
+                Arc::default(),
+            )
+        });
+        let (broken, good) = (sample_key("panics"), sample_key("after-panic"));
+        for (key, read) in [
+            (broken.clone(), MockRead::Panic),
+            (good.clone(), MockRead::Bytes(png.into_inner())),
+        ] {
+            let names = vec!["001.png".to_owned()];
+            let source = Arc::new(MockSource { names, read });
+            command_tx
+                .send(BookmarkThumbnailCommand::Request {
+                    key,
+                    source: Some(ThumbnailSource::Opened(source)),
+                    decode: DecodeOptions::default(),
+                })
+                .unwrap();
+        }
+
+        let failed = event_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(
+            failed,
+            BookmarkThumbnailEvent::Failed {
+                key,
+                reason: BookmarkThumbnailFailure::SourceOpenFailed,
+            } if key == broken
+        ));
+        let ready = event_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(
+            ready,
+            BookmarkThumbnailEvent::Ready { key, .. } if key == good
+        ));
+        drop(command_tx);
+        worker.join().unwrap();
+        let entry = BookmarkThumbnailDiskEntry::new(bookmark_thumbnail_cache_key(&good));
+        let _ = std::fs::remove_file(entry.path_for_test());
+    }
+
     struct MockSource {
         names: Vec<String>,
         read: MockRead,
@@ -616,6 +684,7 @@ mod tests {
 
     enum MockRead {
         Unused,
+        Panic,
         Fail,
         Bytes(Vec<u8>),
     }
@@ -648,6 +717,7 @@ mod tests {
         fn read_page(&self, _index: usize) -> Result<Vec<u8>, SourceError> {
             match &self.read {
                 MockRead::Unused => unreachable!("page resolution tests do not read image bytes"),
+                MockRead::Panic => panic!("synthetic reader panic"),
                 MockRead::Fail => Err(SourceError::Unsupported("read failed".to_owned())),
                 MockRead::Bytes(bytes) => Ok(bytes.clone()),
             }

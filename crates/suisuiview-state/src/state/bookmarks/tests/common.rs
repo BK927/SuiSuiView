@@ -463,6 +463,33 @@ fn recent_books_filters_pathless_resume_records_before_applying_the_limit() {
         .all(|record| record.book_id.starts_with("kept-") && !record.known_paths.is_empty()));
 }
 
+/// The menu shows a book's last path, so opening a known one puts it there.
+#[test]
+fn recent_books_offer_the_path_opened_last() {
+    let base = unique_base("recent-reopened-path");
+    let mut store = store_at(&base);
+    for path in ["C:/a/003.jpg", "C:/a/005.jpg", "C:/a/003.jpg"] {
+        save_page(&mut store, "folder:a", path, 2);
+    }
+    for store in [&store, &store_at(&base)] {
+        assert_eq!(
+            store.recent_books(8)[0].known_paths,
+            ["C:/a/005.jpg", "C:/a/003.jpg"]
+        );
+    }
+
+    // Eight paths are kept, and the first one is in use again.
+    for copy in [0, 1, 2, 3, 4, 5, 6, 7, 0, 8] {
+        save_page(&mut store, "zip:b", &format!("C:/{copy}.cbz"), 2);
+    }
+    assert_eq!(
+        store_at(&base).recent_books(8)[0].known_paths,
+        [2, 3, 4, 5, 6, 7, 0, 8].map(|copy| format!("C:/{copy}.cbz"))
+    );
+    drop(store);
+    fs::remove_dir_all(base).unwrap();
+}
+
 #[test]
 fn archive_page_name_cleanup_finds_resume_paths_when_recent_locations_are_disabled() {
     let base = unique_base("archive-name-cleanup-path-position");
@@ -702,6 +729,7 @@ fn bookmark_background_read_reports_io_error_and_retries() {
         pending_books: Default::default(),
         state_dirty: false,
         books: Default::default(),
+        startup_problem: None,
     };
     assert!(background.try_all_page_bookmarks().is_err());
     fs::rename(&moved, &database).unwrap();

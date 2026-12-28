@@ -5,6 +5,7 @@
 //! Claims are resolved in plugin-id order: when two plugins claim the same
 //! extension or scheme, the first one loads and the later one is reported.
 
+use super::install::read_candidate;
 use super::manifest::{
     ManifestError, PluginManifest, SourceContribution, MANIFEST_FILE_NAME, MAX_MANIFEST_BYTES,
 };
@@ -115,13 +116,14 @@ impl std::fmt::Display for ProblemReason {
     }
 }
 
-/// Load one plugin folder the way `scan` does, without claim checks.
+/// Load one plugin folder, wherever it is, without claim checks. Its name
+/// matters as it does when the plugin is added: only with a `command`.
 pub fn load_plugin_dir(dir: &Path) -> Result<InstalledPlugin, ProblemReason> {
-    let dir_name = dir
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    load_plugin(&dir_name, dir)
+    // "." has no name of its own.
+    let dir = std::path::absolute(dir)
+        .map_err(|error| ProblemReason::Unreadable(error.kind().to_string()))?;
+    let candidate = read_candidate(&dir.join(MANIFEST_FILE_NAME))?;
+    load_plugin(&candidate.manifest.id, &dir)
 }
 
 #[derive(Debug, Clone, Default)]

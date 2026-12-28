@@ -21,6 +21,23 @@ impl SuiSuiViewApp {
         }
     }
 
+    /// How far the page under `pos` is drawn from its ordinary place: side by
+    /// side, each half shows the page moved into its own middle.
+    pub(in crate::app) fn compare_pane_shift(
+        &self,
+        ctx: &egui::Context,
+        viewer: Rect,
+        pos: Pos2,
+    ) -> Vec2 {
+        let compare = &self.debug_compare;
+        if !compare.enabled || !compare.side_by_side || self.compare_blocked_reason().is_some() {
+            return Vec2::ZERO;
+        }
+        let [left, _] = comparison_panes(viewer, compare.wipe, true);
+        let offsets = comparison_offsets(viewer, true, ctx.pixels_per_point());
+        offsets[usize::from(!left.contains(pos))]
+    }
+
     /// Called with the ordinary spread/strip rect and the already selected input.
     /// Returning None lets the ordinary loading/error placeholder paint normally.
     pub(in crate::app) fn paint_compare_page(

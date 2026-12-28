@@ -58,30 +58,27 @@ pub(in crate::app) fn show_decoder_settings(
         &i18n.text("settings.decoder.mode.title"),
         &i18n.text("settings.decoder.mode.desc"),
         |ui| {
-            egui::Grid::new("settings_decoder_mode_grid")
-                .num_columns(2)
-                .spacing([14.0, 8.0])
-                .show(ui, |ui| {
-                    grid_label_with_help(
-                        ui,
-                        &i18n.text("settings.decoder.mode.title"),
-                        &i18n.text("settings.decoder.mode.help"),
-                    );
-                    egui::ComboBox::from_id_salt("decode_mode")
-                        .selected_text(draft.decode_mode.label_i18n(i18n))
-                        .show_ui(ui, |ui| {
-                            for mode in DecodeMode::ALL {
-                                *changed |= ui
-                                    .selectable_value(
-                                        &mut draft.decode_mode,
-                                        mode,
-                                        mode.label_i18n(i18n),
-                                    )
-                                    .changed();
-                            }
-                        });
-                    ui.end_row();
-                });
+            theme::control_grid(ui, "settings_decoder_mode_grid", 2, [14.0, 8.0], |ui| {
+                grid_label_with_help(
+                    ui,
+                    &i18n.text("settings.decoder.mode.title"),
+                    &i18n.text("settings.decoder.mode.help"),
+                );
+                egui::ComboBox::from_id_salt("decode_mode")
+                    .selected_text(draft.decode_mode.label_i18n(i18n))
+                    .show_ui(ui, |ui| {
+                        for mode in DecodeMode::ALL {
+                            *changed |= ui
+                                .selectable_value(
+                                    &mut draft.decode_mode,
+                                    mode,
+                                    mode.label_i18n(i18n),
+                                )
+                                .changed();
+                        }
+                    });
+                ui.end_row();
+            });
         },
     );
 
@@ -120,10 +117,12 @@ pub(in crate::app) fn show_decoder_settings(
                 Some(i18n.text("settings.decoder.native_ai_only"))
             };
 
-            egui::Grid::new("settings_decoder_preferences_grid")
-                .num_columns(2)
-                .spacing([14.0, 8.0])
-                .show(ui, |ui| {
+            theme::control_grid(
+                ui,
+                "settings_decoder_preferences_grid",
+                2,
+                [14.0, 8.0],
+                |ui| {
                     decoder_row(
                         ui,
                         changed,
@@ -214,7 +213,8 @@ pub(in crate::app) fn show_decoder_settings(
                         AI_DECODER_OPTIONS,
                         i18n,
                     );
-                });
+                },
+            );
         },
     );
 }
@@ -233,10 +233,12 @@ fn show_fast_prepare_settings(
             let enabled =
                 draft.fast_sampled_scaled_decode && draft.decode_mode != DecodeMode::Compatibility;
             ui.add_enabled_ui(enabled, |ui| {
-                egui::Grid::new("settings_fast_prepare_overrides")
-                    .num_columns(2)
-                    .spacing([14.0, 8.0])
-                    .show(ui, |ui| {
+                theme::control_grid(
+                    ui,
+                    "settings_fast_prepare_overrides",
+                    2,
+                    [14.0, 8.0],
+                    |ui| {
                         for (format, value) in [
                             ("JPEG", &mut draft.fast_prepare_overrides.jpeg),
                             ("PNG", &mut draft.fast_prepare_overrides.png),
@@ -260,7 +262,8 @@ fn show_fast_prepare_settings(
                                 });
                             ui.end_row();
                         }
-                    });
+                    },
+                );
             });
             if !enabled {
                 ui.label(

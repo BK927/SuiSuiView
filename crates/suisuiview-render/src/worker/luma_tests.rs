@@ -1,3 +1,4 @@
+use super::selection::prepare_decoded_rgba;
 use super::{
     prepare_image_with_options, DecodeBackend, DecodeOptions, DecodeStrategy, MAX_TARGET_LONG_EDGE,
 };
@@ -5,6 +6,7 @@ use image::{
     DynamicImage, GrayAlphaImage, GrayImage, ImageFormat, LumaA, RgbImage, Rgba, RgbaImage,
 };
 use std::io::Cursor;
+use suisuiview_foundation::decoder_backend::{decode_zune_jpeg, DecodedPixels};
 use suisuiview_state::state::{DecoderPreference, DecoderPreferences};
 
 fn gray_value(x: u32, y: u32) -> u8 {
@@ -175,6 +177,48 @@ fn scaled_gray_jpeg_is_retained_as_luma() {
     assert_eq!(luma.decode_backend, DecodeBackend::JpegScaled);
     assert_eq!(luma.byte_size, luma.display_width * luma.display_height);
     assert_color_image_matches_expanded_rgba(&luma);
+}
+
+#[test]
+fn fully_decoded_gray_pages_are_retained_as_luma() {
+    // Below twice the target the sampled paths step aside and the whole page is decoded: once
+    // shrunk by 1.3, once shown as it is.
+    for (width, height) in [(1331, 900), (600, 400)] {
+        let gray = DynamicImage::ImageLuma8(gray_luma_image(width, height));
+
+        let png_options = options_with_png(DecoderPreference::Default);
+        let png = encode(gray.clone(), ImageFormat::Png);
+        let luma = prepare_image_with_options(&png, 1024, png_options).expect("gray png");
+        let color_png = encode(
+            DynamicImage::ImageRgb8(gray_as_rgb_image(width, height)),
+            ImageFormat::Png,
+        );
+        let rgba = prepare_image_with_options(&color_png, 1024, png_options).expect("rgb png");
+        assert_luma_matches_rgba(&luma, &rgba, DecodeBackend::PngCrate);
+
+        let jpeg_options = options_with_jpeg(DecoderPreference::Default);
+        let jpeg = encode(gray, ImageFormat::Jpeg);
+        let luma = prepare_image_with_options(&jpeg, 1024, jpeg_options).expect("gray jpeg");
+        let expanded = decode_zune_jpeg(&jpeg)
+            .and_then(DecodedPixels::into_rgba)
+            .expect("expanded jpeg");
+        let backend = DecodeBackend::ZuneJpeg;
+        let rgba = prepare_decoded_rgba(expanded, 1024, jpeg_options, backend, jpeg.len())
+            .expect("rgba jpeg");
+        assert_luma_matches_rgba(&luma, &rgba, backend);
+    }
+}
+
+fn assert_luma_matches_rgba(
+    luma: &super::PreparedPage,
+    rgba: &super::PreparedPage,
+    backend: DecodeBackend,
+) {
+    assert_eq!(luma.decode_backend, backend);
+    assert!(luma.pixels.is_luma(), "{backend:?}");
+    assert_eq!(luma.byte_size, luma.display_width * luma.display_height);
+    assert!(!rgba.pixels.is_luma(), "{backend:?}");
+    assert_eq!(luma.color_image(), rgba.color_image(), "{backend:?}");
 }
 
 #[test]

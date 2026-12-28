@@ -6,8 +6,9 @@ use super::{
     viewer::{StripAnchor, ViewMode, SPREAD_GAP_POINTS},
     PendingBookmarkJump, SeededPreparedPage, SuiSuiViewApp,
 };
+use crate::core::i18n::I18n;
 use crate::core::source::{
-    classify_path, open_source_from_path, BookSource, SharedSource, SourceKind,
+    classify_path, open_source_from_path, BookSource, SharedSource, SourceError, SourceKind,
 };
 use crate::core::state::{
     AppSettings, BookRecordAdoption, FitMode, PageBookmarkPathRebase, PreparedBookState,
@@ -19,6 +20,7 @@ use crate::core::worker::{
 };
 use crossbeam_channel::{unbounded, Receiver};
 use egui::Vec2;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Instant;
@@ -70,13 +72,16 @@ pub(in crate::app) struct LoaderEvent {
 }
 
 pub(in crate::app) enum LoaderFailure {
-    Source(String),
+    Source(SourceError),
+    /// The thread opening the book ended without a result.
+    Job(BackgroundJobError),
 }
 
 impl LoaderFailure {
-    fn message(&self) -> &str {
+    fn text(&self, i18n: I18n) -> String {
         match self {
-            Self::Source(message) => message,
+            Self::Source(error) => source_task::source_error_text(error, i18n),
+            Self::Job(error) => error.to_string(),
         }
     }
 }
@@ -219,59 +224,50 @@ pub(crate) fn start_startup_open_loader(path: PathBuf, store: &StateStore) -> Op
     thread::Builder::new()
         .name("suisuiview-startup-source-loader".to_owned())
         .spawn(move || {
-            let started = Instant::now();
-            let source_result = open_source_from_path(&load_path);
-            perf::record_open_source(started, origin.perf_label(), source_result.is_ok());
-            let result = match source_result {
-                Ok((source, forced_page)) => Ok(prepare_source_open(
-                    &store,
-                    source,
-                    forced_page,
-                    origin,
-                    &load_path,
-                    resume_by_file_identity,
-                )),
-                Err(error) => Err(LoaderFailure::Source(error.to_string())),
-            };
-            let seeded_page = result.as_ref().ok().and_then(|prepared| {
-                let page_index = selected_open_page(
-                    prepared.source.as_ref(),
-                    None,
-                    prepared.forced_page,
-                    prepared.speculative_reading_position.as_ref(),
-                    None,
-                );
+            let event = startup_loader_event(load_path, generation, origin, |load_path| {
                 let started = Instant::now();
-                let seeded = prepare_seeded_first_page(
-                    prepared.source.as_ref(),
-                    page_index,
-                    target_long_edge,
-                    decode,
-                    false,
-                    None,
-                );
-                perf::record_startup_seed_prepare(
-                    started,
-                    origin.perf_label(),
-                    page_index,
-                    target_long_edge,
-                    seeded.is_some(),
-                );
-                seeded
+                let source_result = open_source_from_path(load_path);
+                perf::record_open_source(started, origin.perf_label(), source_result.is_ok());
+                let result = match source_result {
+                    Ok((source, forced_page)) => Ok(prepare_source_open(
+                        &store,
+                        source,
+                        forced_page,
+                        origin,
+                        load_path,
+                        resume_by_file_identity,
+                    )),
+                    Err(error) => Err(LoaderFailure::Source(error)),
+                };
+                let seeded_page = result.as_ref().ok().and_then(|prepared| {
+                    let page_index = selected_open_page(
+                        prepared.source.as_ref(),
+                        None,
+                        prepared.forced_page,
+                        prepared.speculative_reading_position.as_ref(),
+                        None,
+                    );
+                    let started = Instant::now();
+                    let seeded = prepare_seeded_first_page(
+                        prepared.source.as_ref(),
+                        page_index,
+                        target_long_edge,
+                        decode,
+                        false,
+                        None,
+                    );
+                    perf::record_startup_seed_prepare(
+                        started,
+                        origin.perf_label(),
+                        page_index,
+                        target_long_edge,
+                        seeded.is_some(),
+                    );
+                    seeded
+                });
+                (result, seeded_page)
             });
-            let _ = event_tx.send(LoaderEvent {
-                generation,
-                path: load_path,
-                origin,
-                initial_direction: NavigationDirection::Forward,
-                view_fallback: None,
-                explicit_page: None,
-                failure_action: OpenFailureAction::KeepCurrent,
-                result,
-                seeded_page,
-                seeded_followup_page: None,
-                discovery_attempt: 1,
-            });
+            let _ = event_tx.send(event);
         })
         .ok()?;
 
@@ -281,6 +277,37 @@ pub(crate) fn start_startup_open_loader(path: PathBuf, store: &StateStore) -> Op
         origin,
         started_at,
     })
+}
+
+/// Runs `open` and wraps what it found. No `BackgroundJob` exists yet at
+/// startup to report a panic in a parser or decoder, and without any event the
+/// window would stay on "Opening", so a panic counts as a failed open here.
+fn startup_loader_event(
+    path: PathBuf,
+    generation: u64,
+    origin: OpenOrigin,
+    open: impl FnOnce(
+        &Path,
+    ) -> (
+        Result<PreparedSourceOpen, LoaderFailure>,
+        Option<SeededPreparedPage>,
+    ),
+) -> LoaderEvent {
+    let (result, seeded_page) = catch_unwind(AssertUnwindSafe(|| open(&path)))
+        .unwrap_or_else(|_| (Err(LoaderFailure::Job(BackgroundJobError::Stopped)), None));
+    LoaderEvent {
+        generation,
+        path,
+        origin,
+        initial_direction: NavigationDirection::Forward,
+        view_fallback: None,
+        explicit_page: None,
+        failure_action: OpenFailureAction::KeepCurrent,
+        result,
+        seeded_page,
+        seeded_followup_page: None,
+        discovery_attempt: 1,
+    }
 }
 
 impl SuiSuiViewApp {
@@ -426,11 +453,12 @@ impl SuiSuiViewApp {
                 );
             }
             Err(failure) => {
-                let message = self.i18n().with_vars(
+                let i18n = self.i18n();
+                let message = i18n.with_vars(
                     "status.open_failed",
                     &[
                         ("path", event.path.display().to_string()),
-                        ("error", failure.message().to_string()),
+                        ("error", failure.text(i18n)),
                     ],
                 );
                 self.finish_book_state_open_failure(&event.path, message, event.failure_action);
@@ -470,12 +498,16 @@ impl SuiSuiViewApp {
     ) {
         // The message names the file, so only the outcome is logged.
         super::navigation::sibling_turn_log(|| format!("open failure action={failure_action:?}"));
+        self.open_notice = None;
         match failure_action {
             OpenFailureAction::KeepCurrent => {
                 self.refresh_worker_prefetch();
-                self.notify(message);
+                self.notify(message.clone());
             }
-            OpenFailureAction::ClearCurrent => self.clear_local_book_state(message),
+            OpenFailureAction::ClearCurrent => self.clear_local_book_state(message.clone()),
+        }
+        if self.session.source.is_none() {
+            self.open_failure = Some(message);
         }
     }
 
@@ -573,8 +605,12 @@ impl SuiSuiViewApp {
             view_fallback,
             self.settings.remember_zoom_per_book,
         );
-        self.reading_direction = resolved_view.reading_direction;
-        self.fit_mode = resolved_view.fit_mode;
+        // Opened directly and new to the app: the view mode stays, so the
+        // direction that belongs to it does too.
+        let unrecorded = reading_position.is_none() && view_fallback.is_none();
+        if !unrecorded {
+            self.reading_direction = resolved_view.reading_direction;
+        }
         match resolved_view.view_mode {
             // A persisted/inherited mode enters via the open-path helper (fit
             // forcing without the worker/persist side effects of set_view_mode).
@@ -587,8 +623,9 @@ impl SuiSuiViewApp {
                     .with_reading_direction(self.reading_direction);
             }
         }
-        // The strip now honours a persisted fit (it drives the centered column's
-        // width via `strip_column_width`), so no fit override on open.
+        // The strip honours a persisted fit: it drives the centered column's
+        // width via `strip_column_width`.
+        self.fit_mode = open_fit_mode(&resolved_view, self.view_mode, unrecorded);
 
         let pending_page = self
             .pending_bookmark_jump
@@ -630,15 +667,29 @@ impl SuiSuiViewApp {
                 .as_ref()
                 .is_some_and(|pending| pending.path == opened_path);
         if clear_pending_bookmark_jump {
-            self.pending_bookmark_jump = None;
+            if let Some(pending) = self.pending_bookmark_jump.take() {
+                // A single image's bookmark can be stored under another path
+                // than the one opened for it.
+                self.missing_bookmark_pages
+                    .forget_found(&pending.path.to_string_lossy(), source.as_ref());
+            }
         }
         // Everything the previous book cached, prompted or had pending goes
         // with its session; the new one starts from what was resolved above.
         // A book that takes over the strip also takes over what the strip's own
-        // fit displaced, or leaving the strip would keep that fit.
-        let paged_fit = self.session.paged_fit_mode_before_strip.filter(|_| {
-            reading_position.is_none() && self.view_mode == ViewMode::VerticalStrip
-        });
+        // fit displaced, or leaving the strip would keep that fit. A record
+        // saved in the strip holds the strip's fit and not the displaced one,
+        // so its pages go back to the default; a record without a view mode
+        // still holds the fit of its pages.
+        let paged_fit = if self.view_mode != ViewMode::VerticalStrip {
+            None
+        } else if reading_position.is_some() {
+            resolved_view.view_mode.map(|_| FitMode::default())
+        } else {
+            self.session
+                .paged_fit_mode_before_strip
+                .or(unrecorded.then_some(resolved_view.fit_mode))
+        };
         self.replace_session(Some(OpenedBook {
             position_unknown: prepared_book_state.record_unavailable,
             source: source.clone(),
@@ -676,6 +727,9 @@ impl SuiSuiViewApp {
                 ("count", page_count.to_string()),
             ],
         ));
+        if let Some(notice) = self.open_notice.take() {
+            self.notify(notice);
+        }
         self.persist_reading_position();
         // No title or path: this log may be pasted into a bug report.
         super::navigation::sibling_turn_log(|| {
@@ -906,6 +960,18 @@ fn resolve_open_view(
                 strip_offset_frac: None,
             },
         ),
+    }
+}
+
+/// The fit a book opens with in `mode`. One with neither a record nor an
+/// inherited view (`unrecorded`) that opens into a running strip gets the fit
+/// width every strip starts with: the default fit page would squeeze a
+/// webtoon's column to a sliver.
+fn open_fit_mode(view: &ResolvedOpenView, mode: ViewMode, unrecorded: bool) -> FitMode {
+    if unrecorded && mode == ViewMode::VerticalStrip {
+        FitMode::FitWidth
+    } else {
+        view.fit_mode
     }
 }
 

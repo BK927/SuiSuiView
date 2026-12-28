@@ -8,6 +8,12 @@ license = "GPL-3.0-only"
 publish = false
 default-run = "suisuiview"
 
+# A benchmark tool; the other binaries are found by themselves.
+[[bin]]
+name = "make_perf_fixture"
+path = "src/bin/make_perf_fixture.rs"
+required-features = ["dev-bench"]
+
 # The windowless core lives in the layered crates under `crates/`; each
 # feature below is forwarded to the crates that test it.
 [features]
@@ -51,7 +57,6 @@ glutin = "0.32.3"
 glutin-winit = "0.5.0"
 image.workspace = true
 gif.workspace = true
-lcms2.workspace = true
 lru.workspace = true
 # Also in the tree through resvg: system fonts are mapped, not read.
 memmap2 = "0.9"
@@ -64,13 +69,16 @@ sysinfo = "0.37"
 trash = "5.2"
 webp = { workspace = true, optional = true }
 wgpu.workspace = true
-windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Packaging", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_ColorSystem", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_HiDpi", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Packaging", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_ColorSystem", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_HiDpi", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 zip.workspace = true
 suisuiview-foundation.workspace = true
 suisuiview-source.workspace = true
 suisuiview-state.workspace = true
 suisuiview-render.workspace = true
 suisuiview-bench = { workspace = true, optional = true }
+
+[dev-dependencies]
+lcms2.workspace = true
 
 [build-dependencies]
 winresource = "0.1"

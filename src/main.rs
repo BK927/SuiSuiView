@@ -8,12 +8,28 @@ mod startup_window;
 use suisuiview::core;
 
 use crate::core::i18n::I18n;
+use crate::core::plugin::locator::is_virtual_book_path;
 use crate::core::source::{classify_path, SourceKind};
-use crate::core::state::{RendererMode, StateStore, WindowPlacement};
+use crate::core::state::{StartupProblem, StateStore};
+use crate::startup_window::StartupWindowGuardMode;
 use std::path::PathBuf;
 
 const DEFAULT_WINDOW_SIZE: [f32; 2] = [1280.0, 820.0];
 const MIN_WINDOW_SIZE: [f32; 2] = [860.0, 560.0];
+/// winit shows the window *inside* create_window (before any post-create Rust
+/// code can mask it), so the main-window flash can only be caught by the
+/// guard's WH_CALLWNDPROC hook. Every renderer/placement combination holds
+/// that mask until the host reveals it on the first rendered frame via
+/// `reveal_main_windows()`. The retired MaskMainUntilStable mode instead
+/// revealed the Glow-maximized window as soon as it reported visible, but
+/// that state is winit's transient pre-paint show inside create_window, so
+/// the reveal exposed an unpainted frame that winit then hid again — a
+/// visible ~26ms blink at startup.
+const STARTUP_WINDOW_GUARD_MODE: StartupWindowGuardMode = if cfg!(target_os = "windows") {
+    StartupWindowGuardMode::MaskMainUntilRevealed
+} else {
+    StartupWindowGuardMode::AuxiliaryOnly
+};
 const RESTART_BYPASS_SINGLE_INSTANCE_ENV: &str = "SUISUIVIEW_RESTART_BYPASS_SINGLE_INSTANCE";
 const GPU_DEMOTION_GLOW_RESTART_ENV: &str = "SUISUIVIEW_GPU_DEMOTION_GLOW_RESTART";
 
@@ -33,7 +49,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // their explicit profile path. Validate before any state load or IPC.
     crate::core::profile::initialize()?;
     if let Some(first_arg) = std::env::args_os().nth(1) {
-        if is_gui_cli_redirect_arg(&first_arg) {
+        if suisuiview::cli::is_gui_cli_redirect_arg(&first_arg) {
             show_cli_redirect_message();
             return Ok(());
         }
@@ -49,11 +65,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => StateStore::without_profile(&error),
     };
     panic_notice::set_language(store.settings().language);
+    let i18n = I18n::from_language(store.settings().language);
+    if let Some(problem) = store.startup_problem() {
+        show_startup_error(startup_problem_text(problem, i18n));
+    }
     let host = HostKind::selected();
     // The native host creates its window hidden and shows it itself, so only
     // the winit host needs the flash guard's hook.
     let _startup_flash_guard = (host == HostKind::Winit)
-        .then(|| startup_window::start_flash_guard(startup_window_guard_mode(&store)));
+        .then(|| startup_window::start_flash_guard(STARTUP_WINDOW_GUARD_MODE));
     // Whether this PC has a Windows codec decides who opens HEIC/HEIF, JPEG
     // XR and RAW files that a plugin claims; registering does not probe yet.
     #[cfg(all(windows, feature = "format-wic"))]
@@ -104,7 +124,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         app::winit_host::glow_forced(),
         app::winit_host::enabled_for_settings(store.settings()),
     );
-    let i18n = I18n::from_language(store.settings().language);
     if wants_wgpu {
         let mut handoff_store = store.clone();
         if let Err(error) = handoff_store.clear_fast_start_failure_notice() {
@@ -129,7 +148,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     failure.error
                 );
                 if !failure.stage.should_demote_gpu() {
-                    show_gpu_fallback_error(i18n.with_vars(
+                    show_startup_error(i18n.with_vars(
                         "startup.glow_failed",
                         &[
                             ("stage", failure.stage.key().to_owned()),
@@ -150,7 +169,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!(
                         "SuiSuiView could not persist the Glow fallback; restart cancelled: {error}"
                     );
-                    show_gpu_fallback_error(i18n.with_vars(
+                    show_startup_error(i18n.with_vars(
                         "startup.gpu_fallback_save_failed",
                         &[("error", error.to_string())],
                     ));
@@ -160,7 +179,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     app::restart_current_process_into_glow(startup_open_path.as_deref())
                 {
                     eprintln!("SuiSuiView restart into Glow host failed: {error}");
-                    show_gpu_fallback_error(i18n.with_vars(
+                    show_startup_error(i18n.with_vars(
                         "startup.gpu_fallback_restart_failed",
                         &[("error", error.to_string())],
                     ));
@@ -178,7 +197,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             );
             // Release builds have no console, and there is no lower renderer to
             // fall back to, so this dialog is the only sign of the failure.
-            show_gpu_fallback_error(i18n.with_vars(
+            show_startup_error(i18n.with_vars(
                 "startup.glow_failed",
                 &[
                     ("stage", failure.stage.key().to_owned()),
@@ -262,7 +281,19 @@ fn wants_wgpu_for_startup(
     !demotion_glow_restart && !glow_forced && wgpu_setting
 }
 
-fn show_gpu_fallback_error(description: String) {
+fn startup_problem_text(problem: &StartupProblem, i18n: I18n) -> String {
+    match problem {
+        StartupProblem::DatabaseReplaced { kept_as } => {
+            i18n.with_vars("startup.database_replaced", &[("name", kept_as.clone())])
+        }
+        StartupProblem::SettingsReset => i18n.text("startup.settings_reset"),
+        StartupProblem::Unavailable { error } => {
+            i18n.with_vars("startup.data_unavailable", &[("error", error.clone())])
+        }
+    }
+}
+
+fn show_startup_error(description: String) {
     #[cfg(target_os = "windows")]
     {
         let _ = rfd::MessageDialog::new()
@@ -277,23 +308,19 @@ fn show_gpu_fallback_error(description: String) {
     let _ = description;
 }
 
-fn is_gui_cli_redirect_arg(arg: &std::ffi::OsString) -> bool {
-    arg == "--help"
-        || arg == "-h"
-        || arg == "help"
-        || arg == "--perf-scan"
-        || arg == "--quality-scan"
-        || arg == "--effect-bench"
-        || arg == "--upscale-bench"
-        || arg == "--upscale-quality-scan"
-        || arg == "--gpu-copy-bench"
-        || arg == "--plugin-check"
-}
-
 fn startup_open_path() -> Option<PathBuf> {
     let _stall_scope =
         crate::core::stall_trace::scope(crate::core::stall_trace::Stage::StartupPath);
-    std::env::args_os().skip(1).map(PathBuf::from).find(|path| {
+    startup_path_from(std::env::args_os().skip(1).map(PathBuf::from))
+}
+
+/// The first argument the app can open, else the first that is a file at all,
+/// so that the window says why it cannot open that one. Made absolute: books
+/// are remembered by path, and a running window that takes the path over has
+/// another working folder.
+fn startup_path_from(args: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    let args: Vec<PathBuf> = args.collect();
+    let openable = args.iter().find(|path| {
         matches!(
             classify_path(path),
             SourceKind::Folder
@@ -302,31 +329,12 @@ fn startup_open_path() -> Option<PathBuf> {
                 | SourceKind::PluginFile
                 | SourceKind::PluginRemote
         )
-    })
-}
-
-fn startup_window_guard_mode(store: &StateStore) -> startup_window::StartupWindowGuardMode {
-    startup_window_guard_mode_for(store.settings().renderer_mode, store.window_placement())
-}
-
-fn startup_window_guard_mode_for(
-    _renderer_mode: RendererMode,
-    _placement: &WindowPlacement,
-) -> startup_window::StartupWindowGuardMode {
-    use startup_window::StartupWindowGuardMode::{AuxiliaryOnly, MaskMainUntilRevealed};
-    if !cfg!(target_os = "windows") {
-        return AuxiliaryOnly;
+    });
+    let path = openable.or_else(|| args.iter().find(|path| path.is_file()))?;
+    if is_virtual_book_path(path) {
+        return Some(path.clone());
     }
-    // winit shows the window *inside* create_window (before any post-create Rust
-    // code can mask it), so the main-window flash can only be caught by the
-    // guard's WH_CALLWNDPROC hook. Every renderer/placement combination holds
-    // that mask until the host reveals it on the first rendered frame via
-    // `reveal_main_windows()`. The retired MaskMainUntilStable mode instead
-    // revealed the Glow-maximized window as soon as it reported visible, but
-    // that state is winit's transient pre-paint show inside create_window, so
-    // the reveal exposed an unpainted frame that winit then hid again — a
-    // visible ~26ms blink at startup.
-    MaskMainUntilRevealed
+    Some(std::path::absolute(path).unwrap_or_else(|_| path.clone()))
 }
 
 fn window_icon() -> egui::IconData {
@@ -345,9 +353,8 @@ fn window_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
-    use super::{startup_window_guard_mode_for, wants_wgpu_for_startup, window_icon};
-    use crate::core::state::{RendererMode, WindowPlacement};
-    use crate::startup_window::StartupWindowGuardMode;
+    use super::{startup_path_from, wants_wgpu_for_startup, window_icon};
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn embedded_window_icon_loads_from_ico() {
@@ -371,32 +378,33 @@ mod tests {
         assert!(!wants_wgpu_for_startup(false, true, true));
     }
 
-    #[test]
-    fn startup_window_guard_mode_per_renderer_and_placement() {
-        let maximized = WindowPlacement {
-            inner_size: Some([1280.0, 820.0]),
-            outer_position: None,
-            outer_position_px: None,
-            normal_rect_px: None,
-            maximized: true,
-        };
-        let windowed = WindowPlacement {
-            maximized: false,
-            ..maximized.clone()
-        };
+    fn startup_path(args: &[&Path]) -> Option<PathBuf> {
+        startup_path_from(args.iter().map(|arg| arg.to_path_buf()))
+    }
 
-        // Every renderer/placement combination masks the main window via the
-        // guard hook (the flash happens inside create_window) and holds the mask
-        // until the host reveals it on the first rendered frame.
-        let expected = if cfg!(target_os = "windows") {
-            StartupWindowGuardMode::MaskMainUntilRevealed
-        } else {
-            StartupWindowGuardMode::AuxiliaryOnly
-        };
-        for placement in [&maximized, &windowed] {
-            for renderer in [RendererMode::LowMemoryGlow, RendererMode::Wgpu] {
-                assert_eq!(startup_window_guard_mode_for(renderer, placement), expected);
-            }
-        }
+    #[test]
+    fn a_relative_startup_path_is_made_absolute() {
+        let path = startup_path(&[Path::new("book.cbz")]).unwrap();
+        assert!(path.is_absolute(), "{}", path.display());
+        assert!(path.ends_with("book.cbz"));
+
+        // A plugin's address is not a file path.
+        let address = Path::new("suisui-plugin:demo/shelf/book");
+        assert_eq!(startup_path(&[address]).as_deref(), Some(address));
+    }
+
+    #[test]
+    fn a_startup_file_the_app_cannot_read_is_passed_on_to_be_explained() {
+        let dir = std::env::temp_dir().join(format!("suisuiview-startup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let notes = dir.join("notes.pdfx");
+        std::fs::write(&notes, b"notes").unwrap();
+        let book = dir.join("book.cbz");
+        let switch = Path::new("--unknown");
+
+        assert_eq!(startup_path(&[switch, &notes]), Some(notes.clone()));
+        assert_eq!(startup_path(&[&notes, &book]), Some(book.clone()));
+        assert_eq!(startup_path(&[switch]), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

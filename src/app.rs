@@ -188,10 +188,14 @@ enum PageTurnKind {
     Jump,
 }
 
+/// Page turns waiting behind the one still being decoded. `tapped`: a discrete
+/// key press asked for them. The key release takes back only what a held key,
+/// the wheel or a click queued.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct QueuedPageTurns {
     direction: NavigationDirection,
     remaining: usize,
+    tapped: bool,
 }
 
 /// A sibling-book turn reserved behind the committed `pending_sibling_book_turn`
@@ -318,6 +322,11 @@ pub struct SuiSuiViewApp {
     sibling_book_visual_hold_until: Option<Instant>,
     source_task: background_job::BackgroundJob<opening::SourceTaskOutput>,
     source_task_failure_action: opening::OpenFailureAction,
+    /// Why the last open failed, only while no book is open: the empty viewer
+    /// shows it until the next open, as the toast is soon gone.
+    open_failure: Option<String>,
+    /// What to tell the reader once the book now opening is installed.
+    open_notice: Option<String>,
     retry_loader: opening::LoaderJob,
     seeded_loader: opening::LoaderJob,
     /// Crosses a switch on purpose: the GPU cleanup it schedules also frees
@@ -326,6 +335,9 @@ pub struct SuiSuiViewApp {
     pending_gpu_original_inspection_cleanup: bool,
     fullscreen: bool,
     maximized: bool,
+    /// The host still hides the window and maximizes it with the reveal, so
+    /// its present size is not the one the pages will be shown at.
+    awaiting_maximized_reveal: bool,
     window_position_checked: bool,
     window_last_native_pixels_per_point: Option<f32>,
     window_size_save_block_until: Option<Instant>,
@@ -386,6 +398,8 @@ impl SuiSuiViewApp {
             runtime.startup_reveal() == runtime::StartupReveal::AfterFirstFrame;
         platform::install_app_fonts(&egui_ctx);
         ui::apply_app_theme(&egui_ctx);
+        // Its Ctrl+Plus and Ctrl+Minus scale the interface; here they zoom the page.
+        egui_ctx.options_mut(|options| options.zoom_with_keyboard = false);
         let startup_open_parts = startup_open.map(StartupOpen::into_parts);
         let (loader_rx, loader_generation, loader_pending, startup_open_trace) =
             match startup_open_parts {
@@ -483,12 +497,15 @@ impl SuiSuiViewApp {
             sibling_book_visual_hold_until: None,
             source_task: Default::default(),
             source_task_failure_action: opening::OpenFailureAction::KeepCurrent,
+            open_failure: None,
+            open_notice: None,
             retry_loader: Default::default(),
             seeded_loader: Default::default(),
             pending_original_inspection_cache_cleanup_at: None,
             pending_gpu_original_inspection_cleanup: false,
             fullscreen: false,
             maximized: false,
+            awaiting_maximized_reveal: false,
             window_position_checked: false,
             window_last_native_pixels_per_point: None,
             window_size_save_block_until: None,
@@ -848,6 +865,8 @@ impl SuiSuiViewApp {
         self.seeded_loader.cancel();
         self.loader_generation = self.loader_generation.wrapping_add(1);
         self.loader_pending = false;
+        self.open_failure = None;
+        self.open_notice = None;
         self.bookmark_rows.clear();
         self.pending_bookmark_jump = None;
         self.replace_session(None);
@@ -863,7 +882,7 @@ impl SuiSuiViewApp {
         self.sibling_book_wgpu_present_wait = None;
         self.sibling_book_visual_hold_until = None;
         self.clear_adjacent_seed_cache();
-        self.set_status(status);
+        self.notify(status);
     }
 
     fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
@@ -971,7 +990,8 @@ impl Drop for SuiSuiViewApp {
     fn drop(&mut self) {
         let shutdown_started = Instant::now();
         if self.adjustments.save_at.take().is_some() {
-            if let Err(error) = self.store.update_settings(self.settings.clone()) {
+            let settings = self.with_stored_renderer(self.settings.clone());
+            if let Err(error) = self.store.update_settings(settings) {
                 self.notify_state_save_failed(&error);
             }
         }
@@ -2709,6 +2729,44 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// The key of a quick second tap comes up long before a slow page is there.
+    #[test]
+    fn a_tapped_turn_outlives_its_key_release_and_a_held_one_does_not() {
+        let dir = temp_test_dir("tapped-turn");
+        let (mut app, ctx, _) = strip_test_app(&dir, "tap-book", 10, false);
+        app.view_mode = ViewMode::Single;
+        let send = |app: &mut super::SuiSuiViewApp, pressed: bool| {
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::ArrowRight,
+                    physical_key: None,
+                    pressed,
+                    // egui sets it itself for a key that is still down.
+                    repeat: false,
+                    modifiers: Default::default(),
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.handle_keyboard(ctx));
+        };
+
+        for pressed in [true, false, true, false] {
+            send(&mut app, pressed);
+        }
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(1));
+        assert_eq!(app.session.queued_page_turns.map(|q| q.remaining), Some(1));
+
+        app.clear_pending_page_turns();
+        send(&mut app, true);
+        send(&mut app, true);
+        assert_eq!(app.session.queued_page_turns.map(|q| q.remaining), Some(1));
+        send(&mut app, false);
+        assert!(app.session.queued_page_turns.is_none());
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(1));
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     struct FolderFileTestBook {
         dir: PathBuf,
         id: String,
@@ -3536,6 +3594,39 @@ mod tests {
         app.session.current_page = 0;
         app.previous_page();
         assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(8));
+        // Ten pages on stops at the last pair too, and from there it is a turn
+        // past the end, which wraps here.
+        for (current, expected) in [(4, 8), (3, 9), (8, 0)] {
+            app.clear_pending_page_turns();
+            app.session.current_page = current;
+            app.move_pages(10);
+            assert_eq!(
+                app.session.pending_page_turn.map(|p| p.target),
+                Some(expected),
+                "ten pages from {current}"
+            );
+        }
+
+        // A Smart pair at the end counts as the end as well.
+        app.view_mode = ViewMode::SmartDoubleLeftToRight;
+        app.settings.archive_edge_page_action = crate::core::state::EdgePageAction::Ask;
+        app.clear_pending_page_turns();
+        app.session.current_page = 8;
+        for page in [8, 9] {
+            let key = app.page_key_at(page, app.session.target_long_edge).unwrap();
+            app.session.page_metrics.insert(
+                key.page_id,
+                PageMetrics {
+                    width: 700.0,
+                    height: 1000.0,
+                },
+            );
+            app.session
+                .decoded_pages
+                .put(key, dummy_page(app.session.target_long_edge));
+        }
+        app.move_pages(10);
+        assert!(app.session.edge_prompt.is_some());
         drop(app);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3583,6 +3674,145 @@ mod tests {
     }
 
     #[test]
+    fn a_pinch_zooms_toward_the_pointer_and_a_key_toward_the_middle() {
+        let dir = temp_test_dir("zoom-anchor");
+        let (mut app, ctx, _) = strip_test_app(&dir, "anchor-book", 3, false);
+        app.view_mode = ViewMode::Single;
+        app.fit_mode = FitMode::Manual;
+        let detail_at = |app: &super::SuiSuiViewApp, pos: Pos2| {
+            let spread = app.session.painted_spread.expect("a painted page");
+            (pos - spread.min) / spread.size()
+        };
+        let corner = egui::pos2(300.0, 100.0);
+        let moved = egui::Event::PointerMoved(corner);
+        viewer_pass(&mut app, &ctx, vec![moved], 1.0, false);
+        let before = detail_at(&app, corner);
+        // Two steps in one pass still start from the page on screen.
+        viewer_pass(&mut app, &ctx, vec![egui::Event::Zoom(1.21)], 1.1, false);
+        assert!((app.session.manual_zoom - 1.21).abs() < 1e-3);
+        assert!(app.session.pan != Vec2::ZERO);
+        let after = detail_at(&app, corner);
+        assert!((after - before).length() < 1e-3, "{before:?} {after:?}");
+
+        let middle = VIEWER.center();
+        let before = detail_at(&app, middle);
+        app.apply_command(&ctx, AppCommand::Zoom(1.1));
+        viewer_pass(&mut app, &ctx, vec![], 1.2, false);
+        let after = detail_at(&app, middle);
+        assert!((after - before).length() < 1e-3, "{before:?} {after:?}");
+        assert!(app.session.zoom_from.is_none());
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Between the turn and the next settled paint the page has no place yet.
+    #[test]
+    fn a_wheel_still_running_after_a_turn_does_not_turn_the_next_page() {
+        let dir = temp_test_dir("wheel-after-turn");
+        let (mut app, ctx, _) = strip_test_app(&dir, "wheel-book", 5, false);
+        app.view_mode = ViewMode::Single;
+        app.fit_mode = FitMode::Manual;
+        app.session.manual_zoom = 3.0;
+        app.settings.wheel_mode = crate::core::state::WheelMode::ScrollWhenZoomed;
+        let over_page = egui::Event::PointerMoved(VIEWER.center());
+        viewer_pass(&mut app, &ctx, vec![over_page], 1.0, false);
+        assert!(app.session.spread_overflows_height);
+        // What a page turn leaves behind.
+        app.session.painted_spread = None;
+        let notch = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -1.0),
+            modifiers: egui::Modifiers::NONE,
+        };
+        viewer_pass(&mut app, &ctx, vec![notch], 1.1, false);
+        assert!(app.session.pending_page_turn.is_none());
+        assert_eq!(app.session.current_page, 0);
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rotated_page_is_laid_out_and_decoded_as_it_lies() {
+        let dir = temp_test_dir("rotated-layout");
+        let (mut app, ctx, _) = strip_test_app(&dir, "rotated-book", 1, false);
+        let source = app.session.source.clone().unwrap();
+        let size = |width, height| PageMetrics { width, height };
+        app.session
+            .page_metrics
+            .insert(PageId(0), size(1000.0, 1500.0));
+        app.note_strip_dims_changed();
+        let height = |app: &super::SuiSuiViewApp| {
+            app.strip_fallback_height(source.as_ref(), 1, 1000.0, 800.0)
+        };
+        assert!((height(&app) - 1500.0).abs() < 0.1);
+        app.apply_command(&ctx, AppCommand::RotateClockwise);
+        assert!((height(&app) - 666.7).abs() < 0.1);
+        app.apply_command(&ctx, AppCommand::RotateClockwise);
+        assert!((height(&app) - 1500.0).abs() < 0.1);
+
+        // In fit width it is the file's height that spans the window.
+        app.session
+            .page_metrics
+            .insert(PageId(0), size(6000.0, 4000.0));
+        app.note_strip_dims_changed();
+        app.session.strip_visible_indices = vec![0];
+        let window = egui::vec2(2560.0, 1440.0);
+        for mode in [ViewMode::Single, ViewMode::VerticalStrip] {
+            app.view_mode = mode;
+            assert_eq!(app.target_long_edge_for(window, 1.0), 2560, "{mode:?}");
+            app.apply_command(&ctx, AppCommand::RotateClockwise);
+            assert_eq!(app.target_long_edge_for(window, 1.0), 3840, "{mode:?}");
+            app.apply_command(&ctx, AppCommand::RotateCounterClockwise);
+        }
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_page_key_at_the_end_of_the_strip_asks_at_once() {
+        let dir = temp_test_dir("strip-edge-key");
+        let (mut app, ctx, _) = strip_test_app(&dir, "edge-key-book", 2, false);
+        app.settings.archive_edge_page_action = crate::core::state::EdgePageAction::Ask;
+        app.settings.strip_panel_snap = false;
+        for page in 0..2 {
+            app.session.page_metrics.insert(
+                PageId(page),
+                PageMetrics {
+                    width: 1000.0,
+                    height: 4000.0,
+                },
+            );
+        }
+        app.note_strip_dims_changed();
+        app.strip_jump_to_page(0);
+        let asks = |app: &super::SuiSuiViewApp| app.session.edge_prompt.map(|p| p.direction);
+
+        app.apply_command(&ctx, AppCommand::NextPage);
+        assert_eq!(asks(&app), None);
+        assert!(app.session.strip_scroll_pending_px > 0.0);
+        app.session.strip_scroll_pending_px = 0.0;
+        app.strip_scroll_by(20_000.0);
+        assert_eq!(asks(&app), None, "reaching the end is not going past it");
+        app.apply_command(&ctx, AppCommand::NextPage);
+        assert_eq!(asks(&app), Some(NavigationDirection::Forward));
+
+        // Pushing on keeps the prompt, leaving the end takes it down.
+        app.strip_scroll_by(50.0);
+        assert_eq!(asks(&app), Some(NavigationDirection::Forward));
+        app.strip_scroll_by(-100.0);
+        assert_eq!(asks(&app), None);
+        app.strip_scroll_by(20_000.0);
+        app.open_edge_prompt(NavigationDirection::Forward);
+        app.strip_jump_to_page(0);
+        assert_eq!(asks(&app), None);
+
+        app.apply_command(&ctx, AppCommand::PreviousPage);
+        assert_eq!(asks(&app), Some(NavigationDirection::Backward));
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_strip_slideshow_shows_all_of_a_tall_page() {
         let dir = temp_test_dir("strip-slideshow");
         let (mut app, ctx, _) = strip_test_app(&dir, "strip-show", 2, false);
@@ -3615,6 +3845,29 @@ mod tests {
         app.settings.archive_edge_page_action = crate::core::state::EdgePageAction::Wrap;
         app.advance_slideshow(&ctx);
         assert!(!app.slideshow_running());
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_slideshow_message_names_the_keys_bound_now() {
+        use crate::core::state::{CommandId, Language};
+
+        let dir = temp_test_dir("slideshow-keys");
+        let (mut app, _ctx, _) = strip_test_app(&dir, "slideshow-keys", 2, false);
+        app.settings.language = Language::EnUs;
+        for binding in &mut app.settings.key_bindings {
+            if binding.command == CommandId::ToggleSlideshow {
+                binding.shortcut = KeyShortcut::new(KeyCode::F3);
+            }
+        }
+        app.toggle_slideshow();
+        assert!(app.toast.ends_with("To stop: F3 / Esc"), "{}", app.toast);
+
+        app.toggle_slideshow();
+        app.settings.key_bindings.clear();
+        app.toggle_slideshow();
+        assert!(!app.toast.contains("To stop"), "{}", app.toast);
         drop(app);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3714,6 +3967,14 @@ mod tests {
         app.force_move_pages(1);
         assert!(app.session.pending_page_turn.is_some());
         assert_eq!(app.spread_indices(), vec![3, 4]);
+        // Nor when the key is pressed again, or the turn is given up.
+        app.force_move_pages(1);
+        assert_eq!(app.spread_indices(), vec![3, 4]);
+        assert!(app.session.queued_page_turns.is_none());
+        app.clear_pending_page_turns();
+        assert_eq!(app.session.smart_spread_phase, 1);
+        assert_eq!(app.spread_indices(), vec![3, 4]);
+        app.force_move_pages(1);
         // Taken back, everything is as it was.
         app.force_move_pages(-1);
         assert!(app.session.pending_page_turn.is_none());
@@ -3726,6 +3987,137 @@ mod tests {
         app.commit_pending_page_turn_if_ready();
         assert_eq!(app.spread_indices(), vec![4, 5]);
         drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Turned to as soon as its first page was there, a pair used to show that
+    /// page alone and then move it aside for the second one.
+    #[test]
+    fn a_smart_turn_waits_until_the_size_of_both_pages_is_known() {
+        let dir = temp_test_dir("smart-pair-wait");
+        let (mut app, _ctx, _) = strip_test_app(&dir, "pair-book", 10, false);
+        app.view_mode = ViewMode::SmartDoubleLeftToRight;
+        let target = app.session.target_long_edge;
+        let arrive = |app: &mut super::SuiSuiViewApp, index: usize| {
+            let key = app.page_key_at(index, target).unwrap();
+            app.session.page_metrics.insert(
+                key.page_id,
+                PageMetrics {
+                    width: 700.0,
+                    height: 1000.0,
+                },
+            );
+            app.session.decoded_pages.put(key, dummy_page(target));
+        };
+        for index in [0, 1, 4] {
+            arrive(&mut app, index);
+        }
+        app.jump_to_page(4, NavigationDirection::Forward);
+        assert!(app.session.pending_page_turn.is_some());
+        assert_eq!(app.session.current_page, 0);
+        arrive(&mut app, 5);
+        app.commit_pending_page_turn_if_ready();
+        assert_eq!(app.session.current_page, 4);
+        assert_eq!(app.spread_indices(), vec![4, 5]);
+
+        // A second page that cannot be decoded must not hold the turn up.
+        arrive(&mut app, 6);
+        app.jump_to_page(6, NavigationDirection::Forward);
+        assert!(app.session.pending_page_turn.is_some());
+        let broken = app.page_key_at(7, target).unwrap();
+        app.session.page_errors.insert(
+            broken,
+            crate::core::worker::PageError::Detail("broken".to_owned()),
+        );
+        app.commit_pending_page_turn_if_ready();
+        assert_eq!(app.session.current_page, 6);
+        assert_eq!(app.spread_indices(), vec![6]);
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// With fit width a tall page needs a larger decode than the page before
+    /// it. The turn waiting behind that page must not be lost to it.
+    #[test]
+    fn a_queued_turn_survives_a_page_that_changes_the_decode_size() {
+        let dir = temp_test_dir("queued-new-size");
+        let (mut app, ctx, _) = strip_test_app(&dir, "mixed-book", 10, false);
+        app.view_mode = ViewMode::Single;
+        for (page, height) in [(0, 1000.0), (1, 4000.0)] {
+            app.session.page_metrics.insert(
+                PageId(page),
+                PageMetrics {
+                    width: 1000.0,
+                    height,
+                },
+            );
+        }
+        viewer_pass(&mut app, &ctx, Vec::new(), 1.0, false);
+        let size = app.session.target_long_edge;
+        app.next_page();
+        app.next_page();
+        let key = app.page_key_at(1, size).unwrap();
+        app.session.decoded_pages.put(key, dummy_page(size));
+        app.commit_pending_page_turn_if_ready();
+        assert_eq!(app.session.current_page, 1);
+
+        viewer_pass(&mut app, &ctx, Vec::new(), 1.1, false);
+        assert_ne!(app.session.target_long_edge, size);
+        app.drive_queued_page_turn_after_paint(&ctx);
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(2));
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn leaving_the_strip_for_two_pages_ends_its_scroll() {
+        let dir = temp_test_dir("strip-to-double");
+        let (mut app, ctx, _) = strip_test_app(&dir, "glide-book", 10, false);
+        app.session.strip_scroll_pending_px = 300.0;
+        app.session.strip_flick_pending_px = 50.0;
+        let two_pages = AppCommand::SetDouble(ReadingDirection::LeftToRight);
+        app.apply_command(&ctx, two_pages);
+        assert_eq!(app.view_mode, ViewMode::DoubleLeftToRight);
+        // A slideshow waits for as long as any of it is left.
+        assert_eq!(app.session.strip_scroll_pending_px, 0.0);
+        assert_eq!(app.session.strip_flick_pending_px, 0.0);
+
+        // Asked for again, it leaves the turn being decoded alone.
+        app.next_page();
+        app.apply_command(&ctx, two_pages);
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(2));
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_decode_size_follows_the_shifted_smart_pairs() {
+        let dir = temp_test_dir("smart-decode-size");
+        // With a lone cover the pairs are 1-2, 3-4 and so on. The size of a
+        // page is known up to `known`.
+        for (page_count, known, current, expected) in [
+            // The partner's size is still missing: count on a pair.
+            (10, 4, 3, 2),
+            // The last page of the last pair, as End leaves it.
+            (5, 5, 4, 2),
+            (10, 1, 0, 1),
+        ] {
+            let book = format!("shifted-{page_count}-{current}");
+            let (mut app, _ctx, _) = strip_test_app(&dir, &book, page_count, false);
+            app.view_mode = ViewMode::SmartDoubleLeftToRight;
+            app.session.smart_spread_phase = 1;
+            app.session.current_page = current;
+            for index in 0..known {
+                app.session.page_metrics.insert(
+                    PageId(index),
+                    PageMetrics {
+                        width: 700.0,
+                        height: 1000.0,
+                    },
+                );
+            }
+            assert_eq!(app.page_viewport_count_for_target(), expected, "{book}");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -3842,6 +4234,140 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// The empty window may be saying why the last file could not be opened.
+    #[test]
+    fn close_without_a_book_leaves_the_empty_window_alone() {
+        let dir = temp_test_dir("close-nothing");
+        let (mut app, ctx, _) = strip_test_app(&dir, "closed-book", 3, false);
+        app.toggle_slideshow();
+        app.apply_command(&ctx, AppCommand::CloseBook);
+        assert!(app.session.source.is_none() && app.slideshow_running());
+        app.open_failure = Some("damaged".to_owned());
+        app.toast.clear();
+        app.apply_command(&ctx, AppCommand::CloseBook);
+        assert_eq!(app.open_failure.as_deref(), Some("damaged"));
+        assert!(app.toast.is_empty());
+
+        // A slideshow that lost its book does not talk over the reason either.
+        app.toast = "deleted".to_owned();
+        app.drive_slideshow(&ctx);
+        assert!(!app.slideshow_running());
+        assert_eq!(app.toast, "deleted");
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The window that was maximized before is restored by leaving fullscreen,
+    /// not by shrinking the fullscreen window.
+    #[test]
+    fn maximize_or_restore_leaves_fullscreen() {
+        let dir = temp_test_dir("maximize-fullscreen");
+        let (mut app, ctx, _) = strip_test_app(&dir, "restore-book", 3, false);
+        app.fullscreen = true;
+        app.maximized = true;
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            app.apply_command(ctx, AppCommand::ToggleMaximized)
+        });
+        let commands: Vec<_> = output
+            .viewport_output
+            .into_values()
+            .flat_map(|viewport| viewport.commands)
+            .collect();
+        assert!(
+            commands.contains(&egui::ViewportCommand::Fullscreen(false)),
+            "{commands:?}"
+        );
+        assert!(!maximizes(&commands), "{commands:?}");
+        assert!(!app.fullscreen && app.maximized);
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Tab leads to the toolbar, but must not leave the book without its keys.
+    #[test]
+    fn a_shortcut_takes_the_keyboard_back_from_the_toolbar() {
+        let dir = temp_test_dir("tab-focus");
+        let mut screen = super::test_screen::Screen::new(&dir);
+        let book = dir.join("tab-book");
+        screen.app.session.source = Some(Arc::new(StripTestBook {
+            path: book.clone(),
+            id: "tab-book".to_owned(),
+            count: 10,
+        }));
+        screen.app.session.book_id = Some("tab-book".to_owned());
+        screen.app.session.opened_path = Some(book);
+        screen.app.session.open_origin = Some(super::OpenOrigin::ZipCbz);
+        screen.app.view_mode = ViewMode::Single;
+        screen.settle();
+        let focused = |screen: &super::test_screen::Screen| {
+            screen.app.egui_ctx.memory(|memory| memory.focused())
+        };
+
+        // In fullscreen there is no bar, and Tab used to stop at the page.
+        for fullscreen in [false, true] {
+            screen.app.fullscreen = fullscreen;
+            screen.app.clear_pending_page_turns();
+            screen.press(egui::Key::Tab);
+            screen.press(egui::Key::PageDown);
+            assert_eq!(
+                screen.app.session.pending_page_turn.map(|p| p.target),
+                Some(1),
+                "fullscreen: {fullscreen}"
+            );
+        }
+
+        // The multiply key of the number pad sends its text alone.
+        screen.app.fullscreen = false;
+        screen.app.fit_mode = FitMode::FitPage;
+        screen.press(egui::Key::Tab);
+        screen.write("*");
+        assert_eq!(screen.app.fit_mode, FitMode::Original);
+        assert!(focused(&screen).is_none());
+
+        // Arrow keys belong to a slider in the window beside the page.
+        screen.app.adjustments.open = true;
+        screen.settle();
+        for _ in 0..40 {
+            screen.press(egui::Key::Tab);
+            let layer = focused(&screen)
+                .and_then(|id| screen.app.egui_ctx.read_response(id))
+                .map(|response| response.layer_id.order);
+            if layer == Some(egui::Order::Middle) {
+                break;
+            }
+        }
+        let in_window = focused(&screen);
+        assert!(in_window.is_some());
+        screen.press(egui::Key::ArrowRight);
+        assert!(screen.app.session.pending_page_turn.is_none());
+        screen.app.adjustments.open = false;
+        if let Some(id) = in_window {
+            screen
+                .app
+                .egui_ctx
+                .memory_mut(|memory| memory.surrender_focus(id));
+        }
+
+        // Space presses the button that has the focus.
+        screen.app.clear_pending_page_turns();
+        screen.press(egui::Key::Tab);
+        assert!(focused(&screen).is_some());
+        screen.press(egui::Key::Space);
+        assert!(screen.app.session.pending_page_turn.is_none());
+        screen.press(egui::Key::Escape);
+        assert!(focused(&screen).is_none() && !screen.app.close_requested);
+
+        // A digit typed as a page number is not the two-page shortcut.
+        screen.click("1 / 10");
+        let page_number = focused(&screen);
+        assert!(page_number.is_some());
+        screen.press(egui::Key::Num7);
+        assert_eq!(focused(&screen), page_number);
+        assert_eq!(screen.app.view_mode, ViewMode::Single);
+        drop(screen);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn turning_on_at_the_end_never_leaves_a_book_that_asks() {
         let dir = temp_test_dir("edge-once-more");
@@ -3859,6 +4385,36 @@ mod tests {
         }
         app.apply_command(&ctx, AppCommand::NextBook);
         assert!(app.loader_pending, "the next file is being opened");
+        drop(app);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_wheel_turns_pages_over_the_seek_bar_too() {
+        let dir = temp_test_dir("seek-bar-wheel");
+        let (mut app, ctx, _) = strip_test_app(&dir, "wheel-book", 9, false);
+        app.view_mode = ViewMode::Single;
+        let on_the_bar = egui::pos2(500.0, VIEWER.bottom() - 30.0);
+        for (covered, start, expected) in [(false, 1.0, Some(1)), (true, 5.0, None)] {
+            app.clear_pending_page_turns();
+            let moved = egui::Event::PointerMoved(on_the_bar);
+            viewer_pass(&mut app, &ctx, vec![moved], start, covered);
+            for step in 1..4 {
+                let time = start + 0.2 * f64::from(step);
+                viewer_pass(&mut app, &ctx, vec![], time, covered);
+            }
+            let notch_down = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, -1.0),
+                modifiers: egui::Modifiers::NONE,
+            };
+            viewer_pass(&mut app, &ctx, vec![notch_down], start + 1.0, covered);
+            assert_eq!(
+                app.session.pending_page_turn.map(|p| p.target),
+                expected,
+                "covered: {covered}"
+            );
+        }
         drop(app);
         let _ = fs::remove_dir_all(&dir);
     }

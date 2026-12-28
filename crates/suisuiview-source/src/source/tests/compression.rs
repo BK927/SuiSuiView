@@ -99,6 +99,66 @@ fn unflagged_utf8_entry_names_keep_their_cp437_identity() {
         .ends_with("::페이지-01.png"));
 }
 
+/// Shift-JIS names whose characters end in a backslash byte: 表 is 95 5C and
+/// 十 is 8F 5C. The archiver knew no UTF-8 flag, so they read as CP437.
+#[test]
+fn unflagged_names_with_backslash_bytes_keep_their_pages() {
+    let dir = temp_test_dir("backslash-byte-names");
+    let entries: [(&[u8], &[u8]); 4] = [
+        (b"Q1.jpg", b"\x95\\.jpg"),
+        (b"Q2/001.jpg", b"\x8f\\/001.jpg"),
+        // The page of a hidden file stays hidden.
+        (b"Q3/._x.jpg", b"\x8f\\/._x.jpg"),
+        // Listed so far, only split into a folder and a file.
+        (b"Q4zz.jpg", b"\x95\\\x8e\x86.jpg"),
+    ];
+    let mut bytes = Vec::new();
+    {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut bytes));
+        for (ascii, _) in entries {
+            writer
+                .start_file(
+                    std::str::from_utf8(ascii).unwrap(),
+                    SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+                )
+                .unwrap();
+            writer.write_all(&ascii[..2]).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    clear_utf8_name_flags(&mut bytes);
+    for (ascii, shift_jis) in entries {
+        assert_eq!(ascii.len(), shift_jis.len());
+        for at in 0..bytes.len() - ascii.len() {
+            if bytes[at..].starts_with(ascii) {
+                bytes[at..at + ascii.len()].copy_from_slice(shift_jis);
+            }
+        }
+    }
+    let path = dir.join("book.cbz");
+    fs::write(&path, &bytes).unwrap();
+
+    let source = ZipCbzSource::open(&path).unwrap();
+    let pages: Vec<_> = (0..source.page_count())
+        .map(|index| {
+            (
+                source.page_name(index).unwrap().to_owned(),
+                source.read_page(index).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        pages,
+        [
+            ("Å_/001.jpg".to_owned(), b"Q2".to_vec()),
+            ("ò/Äå.jpg".to_owned(), b"Q4".to_vec()),
+            ("ò_.jpg".to_owned(), b"Q1".to_vec()),
+        ]
+    );
+    drop(source);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// Clears general-purpose bit 11 in every local and central header.
 fn clear_utf8_name_flags(zip: &mut [u8]) {
     for at in 0..zip.len().saturating_sub(4) {

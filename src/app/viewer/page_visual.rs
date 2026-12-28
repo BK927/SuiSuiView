@@ -360,7 +360,7 @@ impl SuiSuiViewApp {
     }
 }
 
-fn exceeds_texture_limit(size: [usize; 2], max_side: usize) -> bool {
+pub(super) fn exceeds_texture_limit(size: [usize; 2], max_side: usize) -> bool {
     max_side > 0 && (size[0] > max_side || size[1] > max_side)
 }
 

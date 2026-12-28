@@ -60,6 +60,7 @@ pub(in crate::app) fn page_error_text(error: &PageError, i18n: I18n) -> String {
             &[("size", page_error_megabytes(*bytes))],
         ),
         PageError::DecoderPanicked => i18n.text("viewer.page_error.decoder_panicked"),
+        PageError::UnknownFormat => i18n.text("viewer.page_error.unknown_format"),
         PageError::Unsupported(content) => i18n.text(match content {
             UnsupportedContent::Heif => "viewer.page_error.unsupported_heif",
             UnsupportedContent::Bpg => "viewer.page_error.unsupported_bpg",
@@ -237,7 +238,7 @@ impl SuiSuiViewApp {
         let pending_indices = self
             .session
             .pending_page_turn
-            .map(|pending| self.spread_indices_for(pending.target))
+            .map(|pending| self.page_turn_indices(pending.target))
             .unwrap_or_default();
         let transition_indices = self
             .session
@@ -460,6 +461,7 @@ mod tests {
                 bytes: 300 * 1024 * 1024,
             },
             PageError::DecoderPanicked,
+            PageError::UnknownFormat,
             PageError::Unsupported(UnsupportedContent::Heif),
             PageError::Unsupported(UnsupportedContent::Bpg),
             PageError::Unsupported(UnsupportedContent::PostScript),

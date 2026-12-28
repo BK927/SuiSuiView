@@ -244,6 +244,71 @@ fn empty_pages_stop_automatic_loading() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Always another page of fifteen books: more than one screen of `frame`, less
+/// than two.
+fn endless_shelf(io: FakeIo) {
+    serve(io, |io, message| {
+        let id = &message["id"];
+        match message["method"].as_str() {
+            Some(method::CATALOG_DESCRIBE) => io.reply(id, json!({ "filters": [] })),
+            Some(method::CATALOG_LIST) => {
+                let first = message["params"]["cursor"].as_u64().unwrap_or(0);
+                let items: Vec<Value> = (first..first + 15)
+                    .map(|book| json!({ "locator": book.to_string(), "title": format!("Book {book}") }))
+                    .collect();
+                io.reply(id, json!({ "items": items, "nextCursor": first + 15 }));
+            }
+            _ => {}
+        }
+    })
+}
+
+#[test]
+fn the_next_page_is_loaded_one_screen_ahead() {
+    let _runtime = runtime_lock();
+    let (root, stats) = install_runtime_with(endless_shelf);
+    let ctx = context_with_fonts();
+    let mut panel = CatalogPanel::default();
+    panel.open(&ctx, runtime::current().unwrap().catalogs(), None);
+    let ahead = run_frames(&ctx, &mut panel, Duration::from_secs(5), |panel| {
+        let view = panel.view.as_ref();
+        view.is_some_and(|view| !view.loading() && view.items.len() == 30)
+    });
+    assert!(ahead, "the next page waited for the end of the first one");
+    run_frames(&ctx, &mut panel, Duration::from_millis(300), |_| false);
+    assert_eq!(
+        stats.received_method(method::CATALOG_LIST).len(),
+        2,
+        "nobody is near the end of the second page"
+    );
+    runtime::replace(None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The first answer can take a minute, and nobody waits for it any more.
+#[test]
+fn another_choice_does_not_wait_for_the_list_of_the_one_before() {
+    let _runtime = runtime_lock();
+    let (root, _stats) = install_runtime();
+    let ctx = egui::Context::default();
+    let mut view = CatalogView::new(runtime::current().unwrap().catalogs().remove(0));
+    view.start_describe(&ctx);
+    settle(&ctx, &mut view);
+    let (release, held) = crossbeam_channel::bounded::<()>(0);
+    view.list.request(&ctx, move || {
+        let _ = held.recv();
+        Err("the old answer".to_owned())
+    });
+
+    view.query.filters.insert("order".into(), "reverse".into());
+    view.start_list(&ctx, false);
+    settle(&ctx, &mut view);
+    assert_eq!(titles(&view), ["gray", "blue"]);
+    drop(release);
+    runtime::replace(None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn the_catalog_view_loads_pages_filters_and_thumbnails_through_the_runtime() {
     let _runtime = runtime_lock();

@@ -7,6 +7,7 @@ use super::{
 use crate::core::effects::{
     apply_effects_to_image, compose_images_horizontally, transformed_page_size, ViewEffects,
 };
+use crate::core::source::BookSource;
 use crate::core::state::{FitMode, PageTransitionStyle};
 use crate::core::worker::MAX_TARGET_LONG_EDGE;
 use egui::{
@@ -158,16 +159,18 @@ impl SuiSuiViewApp {
         page: usize,
         page_count: usize,
     ) -> Vec<usize> {
-        let phase = match self.session.phase_on_screen {
+        smart_spread_indices_for_metrics(page, page_count, self.smart_phase_for(page), |index| {
+            self.page_metrics_at(index)
+        })
+    }
+
+    /// The pairing grid `page` is shown on. The pages on screen keep theirs
+    /// while a turn that shifts the grid is still being prepared.
+    fn smart_phase_for(&self, page: usize) -> u8 {
+        match self.session.phase_on_screen {
             Some(phase) if page == self.session.current_page => phase,
             _ => self.session.smart_spread_phase,
-        };
-        smart_spread_indices_for_metrics(
-            page,
-            page_count,
-            phase,
-            |index| self.page_metrics_at(index),
-        )
+        }
     }
 
     /// Metrics for the page currently at `index`, resolved through the page's
@@ -175,6 +178,12 @@ impl SuiSuiViewApp {
     pub(in crate::app) fn page_metrics_at(&self, index: usize) -> Option<PageMetrics> {
         let page_id = self.session.source.as_ref()?.page_id(index)?;
         self.session.page_metrics.get(&page_id).copied()
+    }
+
+    /// The pages are turned by 90 or 270 degrees, so on screen the width and
+    /// height of their metrics trade places.
+    pub(in crate::app) fn pages_lie_sideways(&self) -> bool {
+        self.session.effects.transform.rotation_quadrants % 2 == 1
     }
 
     pub(in crate::app) fn visible_page_count(&self) -> usize {
@@ -208,7 +217,9 @@ impl SuiSuiViewApp {
 
     pub(in crate::app) fn show_viewer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let available = ui.available_size();
-        let (rect, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
+        // Not `click_and_drag`, which Tab stops at: with the focus on the page
+        // no shortcut would work.
+        let (rect, response) = ui.allocate_exact_size(available, Sense::CLICK | Sense::DRAG);
         let painter = ui.painter_at(rect);
         self.last_viewer_size_points = Some(rect.size());
         let size_px = (rect.size() * ctx.pixels_per_point()).round();
@@ -237,6 +248,10 @@ impl SuiSuiViewApp {
         if self.session.source.is_none() {
             self.session.current_view_state = None;
             if self.delete_in_progress() {
+                return;
+            }
+            if let Some(failure) = &self.open_failure {
+                paint_helpers::paint_wrapped_text(&painter, rect, failure, ui::theme::TEXT_PRIMARY);
                 return;
             }
             painter.text(
@@ -356,14 +371,7 @@ impl SuiSuiViewApp {
         let Some(source) = self.session.source.as_ref() else {
             return;
         };
-        let text = source
-            .page_display_path(self.session.current_page)
-            .or_else(|| {
-                source
-                    .page_name(self.session.current_page)
-                    .map(ToOwned::to_owned)
-            })
-            .unwrap_or_else(|| source.title().to_owned());
+        let text = filename_overlay_text(source.as_ref(), self.session.current_page);
         let font = FontId::proportional(13.0);
         let galley = painter.layout_no_wrap(text, font, ui::theme::TEXT_PRIMARY);
         let max_width = (rect.width() - 36.0).max(80.0);
@@ -377,9 +385,11 @@ impl SuiSuiViewApp {
             Color32::from_rgba_unmultiplied(14, 16, 20, 208),
         );
         let clipped = painter.with_clip_rect(overlay_rect.shrink2(egui::vec2(9.0, 0.0)));
+        // From the right, so that text that is too long loses its beginning
+        // and not the end of the file name.
         clipped.galley(
             egui::pos2(
-                overlay_rect.left() + 9.0,
+                overlay_rect.right() - 9.0 - galley.size().x,
                 overlay_rect.center().y - galley.size().y * 0.5,
             ),
             galley,
@@ -437,14 +447,30 @@ impl SuiSuiViewApp {
             if pages.iter().all(|(_, visual, _)| visual.is_ready()) {
                 self.note_painted_zoom(ctx, scale);
             }
+            let base_origin = self.spread_base_origin(request.viewport, spread_size);
+            if request.settled {
+                if let Some((before, anchor)) = self.session.zoom_from.take() {
+                    self.session.pan = paint_helpers::pan_keeping_point(
+                        before,
+                        anchor.unwrap_or(request.viewport.center()),
+                        spread_size,
+                        base_origin,
+                    );
+                }
+            }
             self.session.pan = paint_helpers::clamp_pan_to_viewport(
                 self.session.pan,
                 request.viewport,
                 spread_size,
-                self.spread_base_origin(request.viewport, spread_size),
+                base_origin,
             );
         }
         let mut cursor = self.spread_origin(request.viewport, spread_size, request.offset);
+        if request.settled {
+            self.session.painted_spread = Some(Rect::from_min_size(cursor, spread_size));
+            self.session.spread_overflows_height =
+                spread_size.y > request.viewport.height() + 0.5;
+        }
 
         let mut spread_contains_current = false;
         let mut spread_fully_drawn = true;
@@ -579,12 +605,10 @@ impl SuiSuiViewApp {
                 // shader takes seconds to build.
                 let force_texture_fallback = stabilizing || !self.effect_shader_is_ready();
                 let max_side = ctx.input(|input| input.max_texture_side);
-                let exceeds_texture_limit =
-                    max_side > 0 && (image_size[0] > max_side || image_size[1] > max_side);
                 let fixed_2x_sr_min_scale = self.settings.fixed_2x_sr_min_scale();
                 let deband = self.active_deband();
                 let active_wgsl = !force_texture_fallback
-                    && !exceeds_texture_limit
+                    && !page_visual::exceeds_texture_limit(image_size, max_side)
                     && gpu_visual_needs_wgsl(
                         image_size,
                         target_size,
@@ -632,6 +656,7 @@ impl SuiSuiViewApp {
                         size_in_motion: !settled
                             || self.session.view_target_settle.viewer_resized(),
                     },
+                    active_wgsl,
                     force_texture_fallback,
                     tint,
                 );
@@ -913,5 +938,73 @@ impl SuiSuiViewApp {
         if index == self.session.current_page {
             self.session.current_view_state = None;
         }
+    }
+}
+
+/// What the file name overlay says: the page's name inside the book, without
+/// the path to the book. A page in an archive or a plugin's book is no file of
+/// its own, so the book's title goes before it.
+fn filename_overlay_text(source: &dyn BookSource, page: usize) -> String {
+    match source.page_display_name(page) {
+        Some(name) if source.page_file_path(page).is_some() => name.into_owned(),
+        Some(name) => format!("{} | {name}", source.title()),
+        None => source.title().to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filename_overlay_text;
+    use crate::core::source::{BookSource, SourceError};
+    use std::path::{Path, PathBuf};
+
+    struct OnePageBook {
+        path: &'static str,
+        page_file: Option<&'static str>,
+    }
+
+    impl BookSource for OnePageBook {
+        fn title(&self) -> &str {
+            "Book One"
+        }
+
+        fn source_path(&self) -> &Path {
+            Path::new(self.path)
+        }
+
+        fn book_id(&self) -> &str {
+            "one"
+        }
+
+        fn page_count(&self) -> usize {
+            1
+        }
+
+        fn page_name(&self, index: usize) -> Option<&str> {
+            (index == 0).then_some("012.jpg")
+        }
+
+        fn page_file_path(&self, _index: usize) -> Option<PathBuf> {
+            self.page_file.map(PathBuf::from)
+        }
+
+        fn read_page(&self, _index: usize) -> Result<Vec<u8>, SourceError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn the_overlay_names_the_file_and_not_the_way_to_it() {
+        let folder = OnePageBook {
+            path: "D:/comics/a long series name/Book One",
+            page_file: Some("D:/comics/a long series name/Book One/012.jpg"),
+        };
+        assert_eq!(filename_overlay_text(&folder, 0), "012.jpg");
+        let archive = OnePageBook {
+            path: "D:/comics/a long series name/Book One.cbz",
+            page_file: None,
+        };
+        assert_eq!(filename_overlay_text(&archive, 0), "Book One | 012.jpg");
+        assert_eq!(filename_overlay_text(&archive, 5), "Book One");
     }
 }

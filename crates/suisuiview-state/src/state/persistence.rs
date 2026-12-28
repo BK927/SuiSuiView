@@ -258,6 +258,13 @@ pub(super) fn merge_reading_record(latest: Option<BookRecord>, update: &BookReco
             merged.known_paths.push(path.clone());
         }
     }
+    // The recent list offers the last path: the one of the newer record.
+    if let Some(newest) = update.known_paths.last() {
+        if update.updated_at >= merged.updated_at && merged.known_paths.last() != Some(newest) {
+            merged.known_paths.retain(|path| path != newest);
+            merged.known_paths.push(newest.clone());
+        }
+    }
     if merged.known_paths.len() > 8 {
         let extra = merged.known_paths.len() - 8;
         merged.known_paths.drain(0..extra);

@@ -126,7 +126,7 @@ impl PageBookmark {
 
     /// Whether this is the bookmark a list row shows as `page`/`page_name`:
     /// by name when the row has one, by index only among unnamed bookmarks.
-    fn is_listed_as(&self, page: usize, page_name: Option<&str>) -> bool {
+    pub(super) fn is_listed_as(&self, page: usize, page_name: Option<&str>) -> bool {
         match page_name {
             Some(name) => self.page_name.as_deref() == Some(name),
             None => self.page_name.is_none() && self.page == page,

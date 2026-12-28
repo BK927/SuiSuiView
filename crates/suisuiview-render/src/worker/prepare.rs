@@ -6,7 +6,7 @@ use super::{
     DecodeBackend, DecodeOptions, DecodeStrategy, PageError, PageNotice, PagePixels, PreparedPage,
     MAX_ORIGINAL_TARGET_LONG_EDGE, MAX_TARGET_LONG_EDGE, MIN_TARGET_LONG_EDGE,
 };
-use image::{ImageReader, Limits};
+use image::{ImageFormat, ImageReader, Limits};
 use std::io::Cursor;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -51,7 +51,8 @@ pub(in crate::worker) struct PreparedPageWithTiming {
 }
 
 /// Runs a decode on untrusted bytes and turns a decoder panic into a page
-/// failure, so one malformed file cannot stop the page worker for every book.
+/// failure, so one malformed file cannot stop the page worker, or another
+/// thread that decodes pages, for every book.
 /// Decoding reads only its inputs, so nothing is left half-updated.
 pub(in crate::worker) fn catch_decode_panic<T>(
     decode: impl FnOnce() -> Result<T, PageError>,
@@ -130,7 +131,16 @@ pub fn prepare_image_with_strategy(
     )
 }
 
+/// A decoder panic comes back as `PageError::DecoderPanicked`.
 pub fn prepare_image_with_options(
+    bytes: &[u8],
+    target_long_edge: u32,
+    options: DecodeOptions,
+) -> Result<PreparedPage, PageError> {
+    catch_decode_panic(|| prepare_image_unguarded(bytes, target_long_edge, options))
+}
+
+fn prepare_image_unguarded(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
@@ -349,7 +359,12 @@ fn prepared_page_from_pixels(
 }
 
 pub(in crate::worker) fn image_reader(bytes: &[u8]) -> Result<ImageReader<Cursor<&[u8]>>, String> {
-    let mut reader = ImageReader::new(Cursor::new(bytes))
+    let mut reader = ImageReader::new(Cursor::new(bytes));
+    if decoder_backend::looks_like_tga(bytes) {
+        // Stays only when the guess below finds no signature.
+        reader.set_format(ImageFormat::Tga);
+    }
+    let mut reader = reader
         .with_guessed_format()
         .map_err(|error| error.to_string())?;
     reader.limits(decode_limits());
@@ -370,10 +385,6 @@ pub fn clamp_target_long_edge(target_long_edge: u32) -> u32 {
 
 pub fn clamp_navigation_target_long_edge(target_long_edge: u32) -> u32 {
     target_long_edge.clamp(MIN_TARGET_LONG_EDGE, MAX_TARGET_LONG_EDGE)
-}
-
-pub fn is_original_inspection_target(target_long_edge: u32) -> bool {
-    clamp_target_long_edge(target_long_edge) > MAX_TARGET_LONG_EDGE
 }
 
 pub fn display_dimensions(

@@ -363,7 +363,8 @@ impl Shared {
     }
 
     /// egui-winit's `take_egui_input`: time, screen rect (none while
-    /// minimized), and the native scale for the root viewport.
+    /// minimized), and the native scale for the root viewport. Also whether
+    /// the window is minimized, which egui-winit leaves to its host.
     pub(super) fn take_egui_input(&self, zoom_factor: f32) -> egui::RawInput {
         self.zoom.set(zoom_factor);
         self.needs_redraw.set(false);
@@ -376,12 +377,13 @@ impl Shared {
         input.raw.screen_rect = (size.x > 0.0 && size.y > 0.0)
             .then(|| egui::Rect::from_min_size(egui::Pos2::ZERO, size));
         input.raw.viewport_id = egui::ViewportId::ROOT;
-        input
+        let viewport = input
             .raw
             .viewports
             .entry(egui::ViewportId::ROOT)
-            .or_default()
-            .native_pixels_per_point = Some(native);
+            .or_default();
+        viewport.native_pixels_per_point = Some(native);
+        viewport.minimized = Some(self.minimized.get());
         input.raw.take()
     }
 

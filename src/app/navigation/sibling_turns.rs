@@ -177,7 +177,7 @@ impl SuiSuiViewApp {
             crate::core::stall_trace::scope(crate::core::stall_trace::Stage::SiblingNavigation);
         let Some(current) = self.current_book_reference_path() else {
             sibling_turn_log(|| "open_now aborted: no current book".to_owned());
-            self.set_status(self.i18n().text("status.no_current_book"));
+            self.notify(self.i18n().text("status.no_current_book"));
             return;
         };
         if perf::adjacent_seed_prefetch_enabled() {

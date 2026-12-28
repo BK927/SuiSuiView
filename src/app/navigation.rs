@@ -141,6 +141,12 @@ impl SuiSuiViewApp {
             if self.take_back_pending_page_turn(direction) {
                 return;
             }
+            // The phase belongs to one turn at a time. Changed again before that
+            // turn is on screen, it would pair the pages still shown anew, and
+            // the queued turn would move by a whole spread.
+            if self.session.pending_page_turn.is_some() || self.session.page_turn_paint_hold {
+                return;
+            }
             let Some(source) = self.session.source.as_ref() else {
                 return;
             };
@@ -159,7 +165,9 @@ impl SuiSuiViewApp {
                     self.session.phase_on_screen = Some(before);
                     self.move_pages(delta);
                     if self.session.pending_page_turn.is_none() {
-                        self.session.phase_on_screen = None;
+                        // A turn already made has cleared it; one that could
+                        // not be made leaves the pairs alone.
+                        self.restore_phase_on_screen();
                     }
                     return;
                 }
@@ -196,8 +204,15 @@ impl SuiSuiViewApp {
         let max_page = source.page_count().saturating_sub(1);
         let target = if delta.is_negative() {
             start.saturating_sub(delta.unsigned_abs())
-        } else {
+        } else if delta <= 1 {
             start.saturating_add(delta as usize).min(max_page)
+        } else if self.spread_indices_for_unordered(start).contains(&max_page) {
+            // The last page is in this spread, also as its second page.
+            start
+        } else {
+            start
+                .saturating_add(delta as usize)
+                .min(self.last_page_target_from(start).unwrap_or(max_page))
         };
         if target == start && delta != 0 {
             // Not while a move to that last (or first) page is still decoding:
@@ -304,11 +319,15 @@ impl SuiSuiViewApp {
     /// on the last page itself could show it alone and shift every pair on the
     /// way back by one, splitting drawn spreads.
     pub(in crate::app) fn last_page_target(&self) -> Option<usize> {
+        self.last_page_target_from(self.session.current_page)
+    }
+
+    fn last_page_target_from(&self, page: usize) -> Option<usize> {
         let last = self.session.source.as_ref()?.page_count().checked_sub(1)?;
         if self.view_mode.step() != 2 || self.view_mode.is_smart() {
             return Some(last);
         }
-        Some(last - last.saturating_sub(self.session.current_page) % 2)
+        Some(last - last.saturating_sub(page) % 2)
     }
 
     pub(in crate::app) fn wrap_edge_page(&mut self, direction: NavigationDirection) {
@@ -364,16 +383,15 @@ impl SuiSuiViewApp {
             return;
         };
         let target = target.min(source.page_count().saturating_sub(1));
-        self.session.queued_page_turns = None;
-        self.session.page_turn_paint_hold = false;
+        let was_pending = self.session.pending_page_turn.is_some();
+        self.clear_pending_page_turns();
         self.session.edge_prompt = None;
         if target == self.session.current_page {
-            if self.session.pending_page_turn.take().is_some() {
+            if was_pending {
                 self.refresh_worker_prefetch();
             }
             return;
         }
-        self.session.pending_page_turn = None;
         self.apply_page_turn_target(target, direction, kind);
     }
 
@@ -503,10 +521,6 @@ impl SuiSuiViewApp {
                     .page_turn_target_from(pending.target, direction)
                     .filter(|target| !on_screen.contains(target));
                 self.clear_pending_page_turns();
-                // The forced turn is off, and so is its pairing.
-                if let Some(phase) = self.session.phase_on_screen.take() {
-                    self.session.smart_spread_phase = phase;
-                }
                 match target {
                     // A jump was pending: one step back from its page.
                     Some(target) => {
@@ -571,14 +585,31 @@ impl SuiSuiViewApp {
         self.session.pending_page_turn = None;
         self.session.queued_page_turns = None;
         self.session.page_turn_paint_hold = false;
+        self.restore_phase_on_screen();
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         {
             self.session.page_turn_started_at = None;
         }
     }
 
+    /// A forced turn that is not made takes its new pairing with it.
+    fn restore_phase_on_screen(&mut self) {
+        if let Some(phase) = self.session.phase_on_screen.take() {
+            self.session.smart_spread_phase = phase;
+        }
+    }
+
+    /// The release of a page-turn key drops the turn its auto-repeat queued, so
+    /// letting go ends the run. A turn the reader tapped for stays: the release
+    /// of that very tap used to swallow it.
     pub(in crate::app) fn clear_queued_page_turns(&mut self) {
-        self.session.queued_page_turns = None;
+        if self
+            .session
+            .queued_page_turns
+            .is_some_and(|queued| !queued.tapped)
+        {
+            self.session.queued_page_turns = None;
+        }
     }
 
     /// Re-send only when opening/reservation state changes. Preserve any visible
@@ -625,7 +656,45 @@ impl SuiSuiViewApp {
             .clamp(1, MAX_QUEUED_WORKER_VISIBLE_PAGES)
     }
 
+    /// The pages a turn to `target` waits for. A Smart spread counts as one page
+    /// until both sizes of its pair are known, so there it is the whole pair,
+    /// which is also what the worker is asked for.
+    pub(in crate::app) fn page_turn_indices(&self, target: usize) -> Vec<usize> {
+        let phase = self.session.smart_spread_phase;
+        // A page before the pairing grid starts has no partner.
+        if !self.view_mode.is_smart() || target < usize::from(phase.min(1)) {
+            return self.spread_indices_for(target);
+        }
+        let page_count = self
+            .session
+            .source
+            .as_ref()
+            .map_or(0, |source| source.page_count());
+        let anchor = worker_center_page_for_mode(target, self.view_mode, phase);
+        (anchor..page_count.min(anchor + 2)).collect()
+    }
+
+    /// Whether the size of a page is known, or never will be.
+    fn page_size_settled(&self, index: usize) -> bool {
+        self.page_metrics_at(index).is_some()
+            || self
+                .page_key_at(index, self.session.target_long_edge)
+                .is_some_and(|key| {
+                    self.session.page_errors.contains_key(&key)
+                        || self.final_quality_page_key(key).is_some()
+                })
+    }
+
     fn page_turn_target_ready(&self, target: usize) -> bool {
+        // Made earlier, the turn would show a page of a Smart pair alone and
+        // then move it aside for the other one.
+        if !self
+            .page_turn_indices(target)
+            .into_iter()
+            .all(|index| self.page_size_settled(index))
+        {
+            return false;
+        }
         let indices = self.spread_indices_for(target);
         if indices.is_empty() {
             return false;
@@ -660,6 +729,9 @@ impl SuiSuiViewApp {
         };
         self.session.last_nav_direction = direction;
         self.session.pan = Vec2::ZERO;
+        // A zoom from now on must not scale from the outgoing page's place.
+        self.session.painted_spread = None;
+        self.session.zoom_from = None;
 
         #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
         if self
@@ -738,6 +810,7 @@ impl SuiSuiViewApp {
         let previous_decode = self.decode_options();
         let previous_intent = self.current_prepared_target_intent();
         self.clear_pending_page_turns();
+        self.keep_place_while_zooming();
         self.begin_manual_zoom();
         self.session.manual_zoom =
             zoom_within_limits(self.session.manual_zoom, self.session.manual_zoom * factor);
@@ -745,6 +818,17 @@ impl SuiSuiViewApp {
         self.request_page_if_decode_or_target_intent_changed(previous_decode, previous_intent);
         // Wheel and pinch zoom arrive several times per frame; debounce the write.
         self.persist_reading_position_deferred();
+    }
+
+    /// Have the next paint, which knows the new size, move the pages so that
+    /// the middle of the viewer keeps showing the same detail; the wheel puts
+    /// the pointer in its place. Further steps before that paint still start
+    /// from what is on screen. The strip holds its place by page instead.
+    fn keep_place_while_zooming(&mut self) {
+        if self.view_mode == ViewMode::VerticalStrip || self.session.zoom_from.is_some() {
+            return;
+        }
+        self.session.zoom_from = self.session.painted_spread.map(|spread| (spread, None));
     }
 
     /// Leave a fit mode at the size on screen, so the first zoom step goes
@@ -777,6 +861,7 @@ impl SuiSuiViewApp {
         let previous_decode = self.decode_options();
         let previous_intent = self.current_prepared_target_intent();
         self.clear_pending_page_turns();
+        self.keep_place_while_zooming();
         self.begin_manual_zoom();
         self.session.manual_zoom =
             zoom_within_limits(self.session.manual_zoom, self.session.manual_zoom + delta);
@@ -831,24 +916,17 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app) fn set_double_mode(&mut self, direction: ReadingDirection) {
-        self.clear_pending_page_turns();
-        let leaving_strip = self.view_mode == ViewMode::VerticalStrip;
-        self.view_mode = match direction {
+        let mode = match direction {
             ReadingDirection::LeftToRight => ViewMode::DoubleLeftToRight,
             ReadingDirection::RightToLeft => ViewMode::DoubleRightToLeft,
         };
-        if leaving_strip {
-            self.restore_paged_fit_after_strip();
+        // `set_view_mode` would ignore it too, but the waiting turn would be
+        // gone by then.
+        if self.view_mode == mode {
+            return;
         }
-        self.reading_direction = direction;
-        self.worker.set_page(
-            self.worker_center_page(),
-            self.session.last_nav_direction,
-            self.session.target_long_edge,
-            self.visible_page_count(),
-            self.worker_options(),
-        );
-        self.persist_reading_position();
+        self.clear_pending_page_turns();
+        self.set_view_mode(mode);
     }
 
     pub(in crate::app) fn toggle_double_mode(&mut self) {
@@ -861,9 +939,18 @@ impl SuiSuiViewApp {
 
     pub(in crate::app) fn update_effects(&mut self, update: impl FnOnce(&mut ViewEffects)) {
         let previous_pixels = self.session.effects.for_render();
+        let was_sideways = self.pages_lie_sideways();
         update(&mut self.session.effects);
         self.session.effects.tone.normalize();
-        self.schedule_adjustment_save();
+        if was_sideways != self.pages_lie_sideways() {
+            // The strip lays such pages out with their sides swapped.
+            self.note_strip_dims_changed();
+        }
+        // Turning a page is not saved. A save would only put this window's
+        // corrections over those another window chose meanwhile.
+        if self.session.effects.saved() != self.settings.view_adjustments {
+            self.schedule_adjustment_save();
+        }
         if previous_pixels != self.session.effects.for_render() {
             self.request_original_texture_only_decode_if_needed();
         }
@@ -1022,6 +1109,7 @@ fn push_queued_page_turn(
             *queue = Some(super::QueuedPageTurns {
                 direction,
                 remaining: 1,
+                tapped: false,
             });
         }
     }

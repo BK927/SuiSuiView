@@ -2,7 +2,7 @@ mod lzma;
 mod compression;
 
 use super::{
-    classify_path, open_source_from_path, read_file_bounded, BookSource, FolderSource,
+    classify_path, cmp_natural, open_source_from_path, read_file_bounded, BookSource, FolderSource,
     PageReadCompression, PageReadSourceKind, SourceError, SourceKind, ZipCbzSource,
 };
 use std::fs::{self, File};
@@ -143,6 +143,86 @@ fn zip_source_filters_metadata_and_non_images() {
     assert_eq!(source.page_name(0), Some("chapter/page-001.jpg"));
     assert_eq!(source.page_name(1), Some("chapter/page-2.jpg"));
     assert_eq!(source.page_name(2), Some("chapter/page-10.jpg"));
+}
+
+const CHAPTERS: [&str; 4] = [
+    "Chapter 1/001.jpg",
+    "Chapter 1 Extra/001.jpg",
+    "Chapter 1.5/001.jpg",
+    "Chapter 2/001.jpg",
+];
+
+fn page_names(source: &dyn BookSource) -> Vec<String> {
+    (0..source.page_count())
+        .map(|index| source.page_name(index).unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn zip_chapters_read_in_folder_order_under_their_old_book_id() {
+    let dir = temp_test_dir("zip-chapter-order");
+    let path = dir.join("book.cbz");
+    write_stored_zip(&path, &CHAPTERS);
+
+    let source = ZipCbzSource::open(&path).unwrap();
+
+    assert_eq!(page_names(&source), CHAPTERS);
+    for (index, name) in CHAPTERS.iter().enumerate() {
+        assert_eq!(source.read_page(index).unwrap(), name.as_bytes());
+    }
+    // Reading positions and bookmarks are saved under the id over this order.
+    let mut pages = source.pages.clone();
+    pages.sort_by(|a, b| cmp_natural(&a.name, &b.name));
+    assert_ne!(pages[0].name, CHAPTERS[0]);
+    assert_eq!(source.book_id(), super::zip_book_id(&pages));
+    drop(source);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn folder_chapters_read_in_folder_order_under_their_old_book_id() {
+    let dir = temp_test_dir("folder-chapter-order");
+    for name in CHAPTERS {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, name).unwrap();
+    }
+
+    let source = FolderSource::open(&dir).unwrap();
+
+    assert_eq!(page_names(&source), CHAPTERS);
+    let mut pages = Vec::new();
+    super::collect_folder_pages(&dir, &dir, &mut pages).unwrap();
+    pages.sort_by(|a, b| cmp_natural(&a.relative_name, &b.relative_name));
+    assert_ne!(pages[0].relative_name, CHAPTERS[0]);
+    assert_eq!(source.book_id(), super::folder_book_id(&pages));
+
+    let refreshed = source.refresh_snapshot().unwrap().unwrap();
+    assert_eq!(page_names(refreshed.as_ref()), CHAPTERS);
+    assert_eq!(refreshed.book_id(), source.book_id());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_zip_opens_its_hidden_pages_only_when_it_has_no_others() {
+    let dir = temp_test_dir("zip-hidden-folder");
+    let open = |names: &[&str]| {
+        let path = dir.join("book.cbz");
+        write_stored_zip(&path, names);
+        ZipCbzSource::open(&path)
+    };
+
+    let source = open(&[".hack GU v01/001.jpg", ".hack GU v01/._001.jpg"]).unwrap();
+    assert_eq!(page_names(&source), [".hack GU v01/001.jpg"]);
+    drop(source);
+    let source = open(&["cover.jpg", ".thumbs/cover.jpg"]).unwrap();
+    assert_eq!(page_names(&source), ["cover.jpg"]);
+    drop(source);
+    assert!(matches!(
+        open(&["__MACOSX/._001.jpg", "notes.txt"]),
+        Err(SourceError::NoPages(_))
+    ));
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -456,6 +536,17 @@ fn write_test_zip(path: &Path) {
         zip.write_all(bytes).unwrap();
     }
 
+    zip.finish().unwrap();
+}
+
+/// Entries in reverse order, each holding its own name.
+fn write_stored_zip(path: &Path, names: &[&str]) {
+    let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for name in names.iter().rev() {
+        zip.start_file(*name, options).unwrap();
+        zip.write_all(name.as_bytes()).unwrap();
+    }
     zip.finish().unwrap();
 }
 

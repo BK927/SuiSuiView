@@ -1,13 +1,13 @@
 use super::{
     bmp, clamp_target_long_edge, clip, display_dimensions_with_upscale, gif, jpeg, png,
-    prepare_image_with_image_crate, prepared_page_from_rgba, raw_preview, reject_oversized_original,
-    resize_rgba, DecodeBackend, DecodeOptions, FallbackFailure, PageError, PageNotice,
-    PreparedPage,
+    prepare_image_with_image_crate, prepared_page_from_luma, prepared_page_from_rgba, raw_preview,
+    reject_oversized_original, resize_luma, resize_rgba, DecodeBackend, DecodeOptions,
+    FallbackFailure, PageError, PageNotice, PreparedPage,
 };
-use image::RgbaImage;
+use image::{GrayImage, RgbaImage};
 #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
 use std::time::Instant;
-use suisuiview_foundation::decoder_backend::{self, DecodedRgba, DecoderFormat};
+use suisuiview_foundation::decoder_backend::{self, DecodedPixels, DecodedRgba, DecoderFormat};
 use suisuiview_foundation::formats::SystemCodec;
 use suisuiview_state::state::DecoderPreference;
 
@@ -443,30 +443,45 @@ fn prepare_libavif_or_fallback(
     )
 }
 
-fn prepare_direct_or_image_fallback(
+fn prepare_direct_or_image_fallback<T: Into<DecodedPixels>>(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
     backend: DecodeBackend,
-    decode: fn(&[u8]) -> Result<DecodedRgba, String>,
+    decode: fn(&[u8]) -> Result<T, String>,
 ) -> Result<PreparedPage, PageError> {
     #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
     let decode_started = Instant::now();
     match decode(bytes) {
         Ok(decoded) => {
+            let decoded: DecodedPixels = decoded.into();
             #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
-            super::record_prepare_stage(
-                "direct_decode",
-                backend,
-                decode_started.elapsed(),
-                target_long_edge,
-                bytes.len(),
-                decoded.width,
-                decoded.height,
-                decoded.width,
-                decoded.height,
-            );
-            prepare_decoded_rgba(decoded, target_long_edge, options, backend, bytes.len())
+            {
+                let (width, height) = decoded.dimensions();
+                super::record_prepare_stage(
+                    "direct_decode",
+                    backend,
+                    decode_started.elapsed(),
+                    target_long_edge,
+                    bytes.len(),
+                    width,
+                    height,
+                    width,
+                    height,
+                );
+            }
+            match decoded {
+                DecodedPixels::Rgba(decoded) => {
+                    prepare_decoded_rgba(decoded, target_long_edge, options, backend, bytes.len())
+                }
+                DecodedPixels::Luma {
+                    width,
+                    height,
+                    pixels,
+                } => {
+                    prepare_decoded_luma(pixels, width, height, target_long_edge, options, backend)
+                }
+            }
         }
         Err(error) => {
             prepare_unavailable_or_image_fallback(bytes, target_long_edge, options, backend, &error)
@@ -626,6 +641,43 @@ pub(super) fn prepare_unavailable_or_image_fallback(
             fallback: fallback_error,
         }))),
     }
+}
+
+/// Keeps a gray page at one byte per pixel. Pages with an ICC transform to
+/// apply go through the image crate and never come here.
+fn prepare_decoded_luma(
+    pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    target_long_edge: u32,
+    options: DecodeOptions,
+    decode_backend: DecodeBackend,
+) -> Result<PreparedPage, PageError> {
+    reject_oversized_original(width, height)?;
+    let luma = GrayImage::from_raw(width, height, pixels)
+        .ok_or_else(|| "Decoded luma buffer did not match dimensions".to_owned())?;
+    let target_long_edge = clamp_target_long_edge(target_long_edge);
+    let (display_width, display_height) = display_dimensions_with_upscale(
+        width,
+        height,
+        target_long_edge,
+        options.allow_display_upscale,
+    )?;
+    let display = if display_width == width && display_height == height {
+        luma
+    } else {
+        let resize_filter = options.scale_filter_for(width, height, display_width, display_height);
+        resize_luma(&luma, display_width, display_height, resize_filter)
+    };
+    prepared_page_from_luma(
+        display.into_raw(),
+        width,
+        height,
+        display_width,
+        display_height,
+        target_long_edge,
+        decode_backend,
+    )
 }
 
 pub(super) fn prepare_decoded_rgba(

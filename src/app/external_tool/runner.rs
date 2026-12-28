@@ -26,6 +26,9 @@ const STALE_AFTER: Duration = Duration::from_secs(10 * 60);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// How often finished pictures are looked for while the program runs.
 const LOOK_INTERVAL: Duration = Duration::from_millis(50);
+/// How long the program may take to end once all its pictures are taken. The
+/// next run waits for it.
+const EXIT_GRACE: Duration = Duration::from_secs(1);
 /// How long the removal of a run's folder is tried.
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(3);
 /// How much of the program's output is kept for an error message.
@@ -120,7 +123,8 @@ impl ToolRun<'_> {
         Ok(results)
     }
 
-    /// Runs the program to its end and returns its last line of output.
+    /// Runs the program to its end, or until it has nothing more to give, and
+    /// returns its last line of output.
     fn run_program(
         &self,
         folder: &Path,
@@ -142,6 +146,7 @@ impl ToolRun<'_> {
         let stderr = launched.stderr.map(keep_tail);
         let mut process = launched.process;
         let started = Instant::now();
+        let mut all_taken: Option<Instant> = None;
         let stopped = loop {
             if cancelled() {
                 break Some(ToolError::Cancelled);
@@ -149,10 +154,16 @@ impl ToolRun<'_> {
             if process.has_exited() {
                 break None;
             }
+            if all_taken.is_some_and(|since| since.elapsed() >= EXIT_GRACE) {
+                break None;
+            }
             if started.elapsed() >= self.timeout {
                 break Some(ToolError::TimedOut);
             }
             watch.look(cancelled);
+            if all_taken.is_none() && watch.has_taken_all() {
+                all_taken = Some(Instant::now());
+            }
             std::thread::sleep(POLL_INTERVAL);
         };
         // Also ends anything the program started and left running.
@@ -218,6 +229,12 @@ impl OutputWatch<'_, '_> {
             };
         }
         self.looked = Instant::now();
+    }
+
+    fn has_taken_all(&self) -> bool {
+        self.files
+            .iter()
+            .all(|file| matches!(file, SeenFile::Taken))
     }
 }
 

@@ -10,7 +10,7 @@ use crate::core::worker::{
     DecodeBackend, DecodeOptions, NavigationDirection, PageError, PagePixels, PreparedPage,
     DEFAULT_TARGET_LONG_EDGE,
 };
-use egui::Vec2;
+use egui::{Rect, Vec2};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -97,6 +97,8 @@ fn read_for_a_while(session: &mut ReaderSession) {
     session.smart_spread_phase = 1;
     session.effects.transform.rotation_quadrants = 1;
     session.pan = Vec2::new(30.0, -12.0);
+    session.painted_spread = Some(Rect::EVERYTHING);
+    session.zoom_from = Some((Rect::EVERYTHING, None));
     session.target_long_edge = 3072;
     session.decoded_pages.put(key, prepared(2048));
     session.decoded_bytes = 4;
@@ -138,6 +140,7 @@ fn read_for_a_while(session: &mut ReaderSession) {
     session.queued_page_turns = Some(QueuedPageTurns {
         direction: NavigationDirection::Forward,
         remaining: 2,
+        tapped: true,
     });
     session.page_turn_paint_hold = true;
     session.edge_prompt = Some(EdgePrompt::new(NavigationDirection::Forward, 0));
@@ -151,6 +154,8 @@ fn read_for_a_while(session: &mut ReaderSession) {
 /// Nothing a book leaves behind while it is read survives into `session`.
 fn assert_fresh(session: &ReaderSession) {
     assert_eq!(session.pan, Vec2::ZERO);
+    assert!(session.painted_spread.is_none());
+    assert!(session.zoom_from.is_none());
     assert_eq!(session.effects.transform, ViewTransform::default());
     assert!(session.current_view_state.is_none());
     assert!(session.decoded_pages.is_empty());

@@ -175,31 +175,15 @@ impl SuiSuiViewApp {
             }
         });
         ui.menu_button(text("context.rotate_menu"), |ui| {
+            // These turns add up. The commands that set a fixed angle, where a
+            // second click does nothing, are left to their keys.
             for (key, shortcut, command) in [
+                ("context.rotate_ccw", "Ctrl+L", A::RotateCounterClockwise),
+                ("context.rotate_cw", "Ctrl+R", A::RotateClockwise),
                 ("context.rotate_0", "Alt+↑", A::SetRotation(0)),
-                ("context.rotate_left", "Alt+←", A::SetRotation(3)),
-                ("context.rotate_right", "Alt+→", A::SetRotation(1)),
-                ("context.rotate_180", "Alt+↓", A::SetRotation(2)),
             ] {
                 self.context_action(ui, ctx, &text(key), shortcut, command, has_book);
             }
-            ui.separator();
-            self.context_action(
-                ui,
-                ctx,
-                &text("context.rotate_ccw"),
-                "Ctrl+L",
-                A::RotateCounterClockwise,
-                has_book,
-            );
-            self.context_action(
-                ui,
-                ctx,
-                &text("context.rotate_cw"),
-                "Ctrl+R",
-                A::RotateClockwise,
-                has_book,
-            );
             ui.separator();
             let transform = self.session.effects.transform;
             self.context_toggle(

@@ -303,14 +303,23 @@ pub(super) fn key_code_from_egui(key: Key) -> Option<KeyCode> {
         Key::F3 => KeyCode::F3,
         Key::F4 => KeyCode::F4,
         Key::F5 => KeyCode::F5,
+        Key::F6 => KeyCode::F6,
+        Key::F7 => KeyCode::F7,
+        Key::F8 => KeyCode::F8,
+        Key::F9 => KeyCode::F9,
+        Key::F10 => KeyCode::F10,
         Key::F11 => KeyCode::F11,
+        Key::F12 => KeyCode::F12,
         Key::A => KeyCode::A,
         Key::B => KeyCode::B,
         Key::C => KeyCode::C,
+        Key::D => KeyCode::D,
         Key::E => KeyCode::E,
         Key::F => KeyCode::F,
         Key::G => KeyCode::G,
+        Key::H => KeyCode::H,
         Key::I => KeyCode::I,
+        Key::J => KeyCode::J,
         Key::K => KeyCode::K,
         Key::L => KeyCode::L,
         Key::M => KeyCode::M,
@@ -322,8 +331,10 @@ pub(super) fn key_code_from_egui(key: Key) -> Option<KeyCode> {
         Key::S => KeyCode::S,
         Key::T => KeyCode::T,
         Key::U => KeyCode::U,
+        Key::V => KeyCode::V,
         Key::W => KeyCode::W,
         Key::X => KeyCode::X,
+        Key::Y => KeyCode::Y,
         Key::Z => KeyCode::Z,
         Key::Escape => KeyCode::Escape,
         Key::Enter => KeyCode::Enter,
@@ -344,6 +355,11 @@ pub(super) fn key_code_from_egui(key: Key) -> Option<KeyCode> {
         Key::CloseBracket => KeyCode::CloseBracket,
         Key::Backtick => KeyCode::Backtick,
         Key::Slash => KeyCode::Slash,
+        Key::Backslash => KeyCode::Backslash,
+        Key::Comma => KeyCode::Comma,
+        Key::Period => KeyCode::Period,
+        Key::Semicolon => KeyCode::Semicolon,
+        Key::Quote => KeyCode::Quote,
         Key::Plus => KeyCode::Plus,
         Key::Equals => KeyCode::Equals,
         Key::Minus => KeyCode::Minus,
@@ -391,7 +407,53 @@ fn is_shifted_asterisk_key(key: Key, modifiers: egui::Modifiers) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::test_screen::Screen;
     use crate::core::state::{default_key_bindings, default_mouse_bindings, KeyBinding};
+
+    #[test]
+    fn letters_function_keys_and_punctuation_can_be_shortcuts() {
+        let letters = ('A'..='Z').map(String::from);
+        let functions = (1..=12).map(|number| format!("F{number}"));
+        for name in letters.chain(functions) {
+            let key = Key::from_name(&name).unwrap();
+            let label = key_code_from_egui(key).map(KeyCode::label);
+            assert_eq!(label, Some(name.as_str()));
+        }
+        for name in [",", ".", ";", "'", "\\", "/"] {
+            let key = Key::from_name(name).unwrap();
+            assert_eq!(key_code_from_egui(key).map(KeyCode::label), Some(name));
+        }
+        // What the editor accepts has to come back from the saved settings.
+        for code in Key::ALL.iter().filter_map(|key| key_code_from_egui(*key)) {
+            let saved = serde_json::to_string(&KeyShortcut::new(code)).unwrap();
+            let read: KeyShortcut = serde_json::from_str(&saved).unwrap();
+            assert_eq!(read.key, code);
+        }
+    }
+
+    /// egui takes the same keys for scaling the whole interface.
+    #[test]
+    fn the_zoom_keys_do_not_scale_the_interface() {
+        let dir = std::env::temp_dir().join(format!("suisuiview-zoom-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let screen = Screen::new(&dir);
+        let ctx = &screen.app.egui_ctx;
+        let modifiers = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+        for events in [
+            vec![key_event(Key::Equals, true, false, modifiers)],
+            Vec::new(),
+        ] {
+            let input = egui::RawInput {
+                events,
+                modifiers,
+                ..egui::RawInput::default()
+            };
+            let _ = ctx.run(input, |_| {});
+        }
+        assert_eq!(ctx.zoom_factor(), 1.0);
+        drop(screen);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn default_shortcuts_match_existing_core_commands() {

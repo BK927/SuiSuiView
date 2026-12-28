@@ -375,6 +375,12 @@ impl SuiSuiViewApp {
                 made_by: Some(tool.clone()),
                 ..ToolPages::default()
             };
+            // A new book comes here too. Its page ids are those of the last
+            // one, so a run or a page that held still there would pass for its
+            // own.
+            self.external_tool.job.cancel();
+            self.external_tool.running.clear();
+            self.external_tool.settled = None;
         }
         if self.external_tool.paused.is_some() || !self.view_allows_tool() {
             return;
@@ -389,7 +395,7 @@ impl SuiSuiViewApp {
         certain.extend(self.tool_candidates(&tool.tool.tool, next));
         let later = self.tool_candidates(&tool.tool.tool, later);
         let budget = self.tool_picture_budget();
-        let gray = &mut self.session.tool_pages.gray;
+        let ToolPages { gray, pictures, .. } = &mut self.session.tool_pages;
         self.external_tool.certain = certain.len();
         let wanted = pages_that_fit(certain, later, budget, |page| {
             let pixels = &page.page.pixels;
@@ -397,12 +403,16 @@ impl SuiSuiViewApp {
                 .entry(page.key)
                 .or_insert_with(|| runner::is_gray(pixels));
             let bytes_per_pixel = if gray { 1 } else { pixels.bytes_per_pixel() };
-            picture_bytes(page.page.image_size(), bytes_per_pixel, page.scale)
+            let asked = picture_bytes(page.page.image_size(), bytes_per_pixel, page.scale);
+            // A picture made at a larger scale stays, and takes its own size.
+            pictures
+                .peek(&page.key)
+                .map_or(asked, |held| asked.max(held.image.pixels.byte_len()))
         });
         self.external_tool.wanted = wanted.iter().map(|page| page.key).collect();
         if self.external_tool.job.pending() {
             let running = &self.external_tool.running;
-            // With all its pictures here, the program is left to end by itself.
+            // With all its pictures here, the run is about to end by itself.
             let useful =
                 running.is_empty() || wanted.iter().any(|page| running.contains(&page.key));
             if !useful {
@@ -562,10 +572,19 @@ impl SuiSuiViewApp {
     /// The size the pages on screen are drawn at, from the last paint. The
     /// decode target cannot tell: it follows the window, not the page.
     fn shown_extent(&self) -> Option<ShownExtent> {
+        if self.view_mode == ViewMode::VerticalStrip {
+            // The strip draws every page as wide as its column, whatever the
+            // page's own width. Across the column lies the height of a page
+            // turned on its side.
+            let column = self.strip_column_width(self.last_viewer_size_points?);
+            return Some(ShownExtent {
+                by_width: !self.pages_lie_sideways(),
+                pixels: column * self.egui_ctx.pixels_per_point(),
+            });
+        }
         let zoom = self.shown_zoom()?;
         let page = self.page_metrics_at(*self.visible_page_indices().first()?)?;
-        let by_width =
-            self.view_mode == ViewMode::VerticalStrip || self.fit_mode == FitMode::FitWidth;
+        let by_width = self.fit_mode == FitMode::FitWidth;
         Some(ShownExtent {
             by_width,
             pixels: zoom * if by_width { page.width } else { page.height },

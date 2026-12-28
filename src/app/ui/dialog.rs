@@ -4,11 +4,11 @@ use egui::{
     RichText, Stroke, TextFormat,
 };
 
-pub(in crate::app) const SPLIT_DIALOG_SIZE: egui::Vec2 = egui::vec2(700.0, 500.0);
-pub(in crate::app) const ABOUT_DIALOG_SIZE: egui::Vec2 = egui::vec2(640.0, 440.0);
+pub(in crate::app) const SPLIT_DIALOG_SIZE: egui::Vec2 = egui::vec2(736.0, 500.0);
+pub(in crate::app) const ABOUT_DIALOG_SIZE: egui::Vec2 = egui::vec2(676.0, 440.0);
 pub(in crate::app) const MIN_SPLIT_DIALOG_SIZE: egui::Vec2 = egui::vec2(560.0, 340.0);
 pub(in crate::app) const MIN_ABOUT_DIALOG_SIZE: egui::Vec2 = egui::vec2(520.0, 320.0);
-pub(in crate::app) const NAV_WIDTH: f32 = 136.0;
+pub(in crate::app) const NAV_WIDTH: f32 = 172.0;
 pub(in crate::app) const DIALOG_SCREEN_MARGIN: f32 = 48.0;
 
 pub(in crate::app) fn rail_frame() -> Frame {
@@ -111,16 +111,21 @@ pub(in crate::app) fn nav_button(
         theme::TEXT_MUTED
     };
 
-    ui.add_sized(
-        [ui.available_width(), 36.0],
-        // An empty text on the right pushes the label to the left edge.
-        Button::new(nav_label(icon_code, icon_style, label, color))
-            .right_text("")
-            .wrap_mode(egui::TextWrapMode::Truncate)
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(CornerRadius::same(6)),
-    )
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding.x = 9.0;
+        ui.spacing_mut().icon_spacing = 0.0;
+        ui.add_sized(
+            [ui.available_width(), 36.0],
+            // An empty text on the right pushes the label to the left edge.
+            Button::new(nav_label(icon_code, icon_style, label, color))
+                .right_text("")
+                .wrap_mode(egui::TextWrapMode::Truncate)
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(CornerRadius::same(6)),
+        )
+    })
+    .inner
 }
 
 fn nav_label(
@@ -163,6 +168,62 @@ fn nav_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::i18n::{I18n, ResolvedLanguage};
+
+    /// "Performance" used to read "Perfor…" in the English settings.
+    #[test]
+    fn no_navigation_entry_is_cut_off() {
+        let ctx = egui::Context::default();
+        crate::app::platform::install_app_fonts(&ctx);
+        theme::apply_app_theme(&ctx);
+        let sections = [
+            "settings.section.general",
+            "settings.section.rendering",
+            "settings.section.performance",
+            "settings.section.file_associations",
+            "about.section.image",
+            "about.section.notices",
+        ];
+        for language in [ResolvedLanguage::EnUs, ResolvedLanguage::KoKr] {
+            let i18n = I18n::resolved(language);
+            // The first pass only measures and paints nothing.
+            for pass in 0..3 {
+                let output = ctx.run(egui::RawInput::default(), |ctx| {
+                    egui::Area::new("rail".into()).show(ctx, |ui| {
+                        show_sized_frame(ui, egui::vec2(NAV_WIDTH, 400.0), rail_frame(), |ui| {
+                            for key in sections {
+                                let label = i18n.text(key);
+                                nav_button(
+                                    ui,
+                                    false,
+                                    icons::EYE,
+                                    icons::IconStyle::Regular,
+                                    &label,
+                                );
+                            }
+                        });
+                    });
+                });
+                if pass == 0 {
+                    continue;
+                }
+                let labels: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if !text.galley.text().is_empty() => {
+                            Some(&text.galley)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(labels.len(), sections.len());
+                for label in labels {
+                    assert!(!label.elided, "{} is cut off", label.text());
+                }
+            }
+        }
+    }
 
     /// Icons in one column and one line per entry, also for the longest label.
     #[test]

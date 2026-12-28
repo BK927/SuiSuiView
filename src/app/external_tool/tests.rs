@@ -207,6 +207,50 @@ mod runs {
         assert!(run("60", 1, short).0.is_empty());
     }
 
+    /// The next run waits for this one, so a program that hangs at its end must
+    /// not hold it up until the timeout.
+    #[test]
+    fn a_program_with_nothing_more_to_give_is_ended() {
+        let dir = TestDir::new("linger");
+        let made = dir.0.join("made.png");
+        image::GrayImage::from_pixel(8, 12, image::Luma([90]))
+            .save(&made)
+            .unwrap();
+        let path = made.display().to_string();
+        let tool = tool_with(&[
+            "/d",
+            "/c",
+            "copy",
+            &path,
+            "{out}\\000.png",
+            "&",
+            "ping",
+            "-n",
+            "60",
+            "127.0.0.1",
+            "&rem",
+            "{in}",
+        ]);
+        let mut came = 0;
+        let started = Instant::now();
+        let left = ToolRun {
+            tool: &tool.tool,
+            program: &cmd(),
+            scale: 2,
+            work_root: &dir.0.join("work"),
+            timeout: Duration::from_secs(40),
+        }
+        .run(
+            &[gray([4, 6], 10)],
+            &|| false,
+            Some(&mut |_: usize, _: ToolImage| came += 1),
+        )
+        .expect("the program made its picture");
+        assert!(left.is_empty());
+        assert_eq!(came, 1);
+        assert!(started.elapsed() < Duration::from_secs(15));
+    }
+
     /// The app asked for 2x; another shape or another scale is not that.
     #[test]
     fn only_the_page_at_the_scale_asked_for_is_accepted() {
@@ -906,6 +950,28 @@ fn only_pages_whose_pictures_fit_are_prepared_further_ahead() {
     assert_eq!(kept(MAX_PICTURES + 3, usize::MAX), MAX_PICTURES);
 }
 
+/// A page shown smaller than before keeps its larger picture, which leaves less
+/// room for later pages than the scale asked for now suggests.
+#[test]
+fn a_larger_picture_made_before_counts_with_its_own_size() {
+    let dir = TestDir::new("held");
+    let ctx = egui::Context::default();
+    let mut app = app_with_enlarged_pages(&dir, &ctx);
+    app.settings.cache_memory_mode = crate::core::state::CacheMemoryMode::Saver;
+    app.drive_external_tool(&ctx);
+    assert!(app.external_tool.wanted.len() > 2);
+    let side = 8000;
+    assert!(side * side > app.tool_picture_budget());
+    let target = app.session.target_long_edge;
+    let held = [0, 1].map(|page| ToolPageKey::from(app.page_key_at(page, target).unwrap()));
+    for key in held {
+        let picture = ToolPicture::new(PAGE, 4, gray([side, side], 0));
+        app.session.tool_pages.pictures.put(key, picture);
+    }
+    app.drive_external_tool(&ctx);
+    assert_eq!(app.external_tool.wanted, held);
+}
+
 /// One large picture can be more than the whole budget. The reader still turns
 /// to a finished page.
 #[test]
@@ -949,6 +1015,47 @@ fn the_strip_prepares_the_page_that_is_scrolled_in_next() {
     assert_eq!(app.next_turns_indices(5), [1, 0]);
     app.settings.prefetch_enabled = false;
     assert!(app.next_turns_indices(5).is_empty());
+}
+
+/// A double page among the others is as wide as the column too, so it needs less
+/// enlargement and changes nothing for the pages after it.
+#[test]
+fn every_page_of_the_strip_is_measured_against_the_column() {
+    let dir = TestDir::new("column");
+    let ctx = egui::Context::default();
+    let mut app = app_with_enlarged_pages(&dir, &ctx);
+    app.view_mode = ViewMode::VerticalStrip;
+    app.fit_mode = FitMode::FitWidth;
+    app.last_viewer_size_points = Some(egui::vec2(72.0, 90.0));
+    let target = app.session.target_long_edge;
+    let [double, after] = [2, 3].map(|page| app.page_key_at(page, target).unwrap());
+    let mut page = PreparedPage::clone(app.session.decoded_pages.peek(&double).unwrap());
+    let size = [2 * PAGE[0], PAGE[1]];
+    page.pixels = PagePixels::Luma(Arc::new(vec![50; size[0] * size[1]]));
+    page.original_width = size[0];
+    page.display_width = size[0];
+    page.byte_size = size[0] * size[1];
+    let metrics = super::super::PageMetrics::from_page(&page);
+    app.session.page_metrics.insert(double.page_id, metrics);
+    app.session.decoded_pages.put(double, Arc::new(page));
+    app.note_strip_dims_changed();
+    app.session.strip_visible_indices = vec![2, 3];
+
+    let asked: Vec<_> = visible_candidates(&app)
+        .iter()
+        .map(|page| (page.key, page.scale))
+        .collect();
+    assert_eq!(asked, [(ToolPageKey::from(after), 2)]);
+
+    // On their sides both pages lie with the same height across the column.
+    app.session.effects.transform.rotation_quadrants = 1;
+    app.note_strip_dims_changed();
+    let asked: Vec<_> = visible_candidates(&app)
+        .iter()
+        .map(|page| (page.key, page.scale))
+        .collect();
+    let both = [double, after].map(|key| (ToolPageKey::from(key), 2));
+    assert_eq!(asked, both);
 }
 
 #[test]
@@ -1021,6 +1128,44 @@ fn a_late_picture_of_another_book_is_dropped() {
     let other_book = app.gpu_paint_book_key() ^ 1;
     finish_run(&mut app, &ctx, other_book);
     assert_eq!(painted(&mut app, &ctx).0, PAGE);
+}
+
+/// Both books have a page 0. The run for the first one must neither hold up the
+/// second one nor count as its own, and flipping through books starts none.
+#[test]
+fn the_next_book_ends_the_run_of_the_one_before() {
+    let dir = TestDir::new("next-book");
+    let ctx = egui::Context::default();
+    let mut app = app_with_enlarged_pages(&dir, &ctx);
+    app.drive_external_tool(&ctx);
+    let tool = app.external_tool.tool.clone().expect("the tool is on");
+    let book = app.gpu_paint_book_key();
+    app.external_tool
+        .job
+        .request_cancellable(&ctx, move |cancellation| {
+            while !cancellation.cancelled() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            FinishedRun {
+                tool,
+                book,
+                scale: 2,
+                single: true,
+                pages: Vec::new(),
+                result: Err(ToolError::Cancelled),
+            }
+        });
+    app.external_tool.running = vec![visible_candidates(&app)[0].key];
+    std::thread::sleep(QUIET + Duration::from_millis(20));
+
+    // Every book starts without tool pictures.
+    app.session.tool_pages = ToolPages::default();
+    app.drive_external_tool(&ctx);
+    assert!(app.external_tool.running.is_empty());
+    assert!(
+        !app.external_tool.job.pending(),
+        "its page has not held still"
+    );
 }
 
 #[test]
@@ -1250,6 +1395,12 @@ fn escape_quits_only_when_nothing_else_is_open() {
     for _ in 0..2 {
         frame(&mut app, &ctx);
     }
+    app.adjustments.open = true;
+    assert!(!escape(&mut app), "the adjustment window was open");
+    assert!(!app.adjustments.open);
+    app.debug_compare.enabled = true;
+    assert!(!escape(&mut app), "the comparison was open");
+    assert!(!app.debug_compare.enabled);
     assert!(escape(&mut app), "nothing was open any more");
 }
 

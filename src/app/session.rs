@@ -27,7 +27,7 @@ use crate::core::effects::ViewEffects;
 use crate::core::source::{PageId, SharedSource};
 use crate::core::state::{AppSettings, FitMode};
 use crate::core::worker::{NavigationDirection, PageError, PendingWorkerEvent, PreparedPage};
-use egui::{TextureHandle, Vec2};
+use egui::{Pos2, Rect, TextureHandle, Vec2};
 use lru::LruCache;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -142,6 +142,14 @@ pub(in crate::app) struct ReaderSession {
     pub(in crate::app) tool_pages: ToolPages,
     /// Zoom of the last settled paged paint (see `shown_zoom`).
     pub(in crate::app) painted_zoom: Option<f32>,
+    /// Where the last settled paged paint put the current page or pair.
+    pub(in crate::app) painted_spread: Option<Rect>,
+    /// Whether that was taller than the viewer. Unlike the place it outlives a
+    /// page turn, so a wheel still running does not turn the next page too.
+    pub(in crate::app) spread_overflows_height: bool,
+    /// Where the pages were before a zoom that is not painted yet, and the
+    /// point it keeps in place (`None`: the middle of the viewer).
+    pub(in crate::app) zoom_from: Option<(Rect, Option<Pos2>)>,
     pub(in crate::app) queued_page_turns: Option<QueuedPageTurns>,
     pub(in crate::app) page_turn_paint_hold: bool,
     #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]
@@ -206,6 +214,9 @@ impl ReaderSession {
             adjusted_on_screen: HashMap::new(),
             tool_pages: ToolPages::default(),
             painted_zoom: None,
+            painted_spread: None,
+            spread_overflows_height: false,
+            zoom_from: None,
             queued_page_turns: None,
             page_turn_paint_hold: false,
             #[cfg(any(feature = "perf-dev", feature = "perf-diagnostics"))]

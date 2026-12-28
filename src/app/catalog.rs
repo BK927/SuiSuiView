@@ -129,6 +129,15 @@ impl CatalogView {
         self.describe.pending() || self.list.pending()
     }
 
+    /// Whether the next page is loaded without being asked for, as it is while
+    /// recent pages added items.
+    fn loads_more_by_itself(&self) -> bool {
+        !self.loading()
+            && self.error.is_none()
+            && self.next_cursor.is_some()
+            && self.empty_pages < MAX_EMPTY_AUTO_PAGES
+    }
+
     /// The plugin's own colour, if it has one.
     fn accent(&self) -> Accent {
         let color = self.description.as_ref().and_then(|it| it.color);
@@ -181,6 +190,8 @@ impl CatalogView {
             self.empty_pages = 0;
             self.selection = 0;
             self.keep_selected = None;
+            // The answer to the choice before must not hold up this one.
+            self.list = BackgroundJob::default();
         }
         let plugin_id = self.entry.plugin_id.clone();
         let catalog_id = self.entry.catalog_id.clone();

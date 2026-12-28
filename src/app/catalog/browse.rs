@@ -370,7 +370,6 @@ fn show_header(
     let refresh = header.icon(icons::ARROW_CLOCKWISE, &refresh, false, !view.loading());
     if refresh.clicked() {
         panel.thumbnails.invalidate_pending();
-        panel.thumbnails.forget_failures();
         view.start_describe(ctx);
     }
     if view.entry.content_warning {
@@ -602,7 +601,6 @@ fn show_status(
             );
             if ui.button(i18n.text("catalog.retry")).clicked() {
                 thumbnails.invalidate_pending();
-                thumbnails.forget_failures();
                 view.retry(ctx);
             }
         });
@@ -784,13 +782,17 @@ fn show_items(
                     response.on_hover_ui(|ui| item_tip(ui, item, painter.look.i18n));
                 }
             }
+            // One screen ahead, so the reader does not run into the spinner.
+            load_more = has_footer
+                && viewport.bottom() + viewport.height() >= bottom
+                && view.loads_more_by_itself();
             if has_footer && viewport.bottom() >= bottom {
                 let rect = Rect::from_min_size(
                     pos2(left, page.y + bottom + 12.0),
                     vec2(width, FOOTER_HEIGHT),
                 );
                 let footer = egui::UiBuilder::new().id_salt("footer").max_rect(rect);
-                load_more = show_footer(&mut ui.new_child(footer), view, painter.look.i18n);
+                load_more |= show_footer(&mut ui.new_child(footer), view, painter.look.i18n);
             }
         });
     // What scrolls away under the filters fades instead of being cut.
@@ -819,8 +821,8 @@ fn item_tip(ui: &mut egui::Ui, item: &CatalogItem, i18n: I18n) {
     }
 }
 
-/// Below the last item. Returns whether to load the next page: on its own
-/// while recent pages added items, otherwise when the user asks.
+/// Below the last item: a spinner, or a button for a page that does not load by
+/// itself. Returns whether the user asks for it.
 fn show_footer(ui: &mut egui::Ui, view: &CatalogView, i18n: I18n) -> bool {
     if view.list.pending() {
         ui.horizontal(|ui| {
@@ -829,11 +831,9 @@ fn show_footer(ui: &mut egui::Ui, view: &CatalogView, i18n: I18n) -> bool {
         });
         return false;
     }
-    if view.error.is_some() || view.next_cursor.is_none() {
+    let by_itself = view.empty_pages < MAX_EMPTY_AUTO_PAGES;
+    if view.error.is_some() || view.next_cursor.is_none() || by_itself {
         return false;
-    }
-    if view.empty_pages < MAX_EMPTY_AUTO_PAGES {
-        return true;
     }
     ui.button(i18n.text("catalog.load_more")).clicked()
 }

@@ -200,6 +200,7 @@ impl SuiSuiViewApp {
     pub(in crate::app) fn apply_wheel_gesture_steps(
         &mut self,
         ui: &egui::Ui,
+        viewer: egui::Rect,
         scroll_points: f32,
         zoom_delta: f32,
     ) {
@@ -225,6 +226,15 @@ impl SuiSuiViewApp {
         };
         for _ in 0..steps.unsigned_abs() {
             self.apply_command(ui.ctx(), command);
+        }
+        // The pointer marks what the reader wants to see. Keys and buttons
+        // have no such place and keep the middle of the viewer.
+        let pointer = ui
+            .ctx()
+            .pointer_hover_pos()
+            .map(|pos| pos - self.compare_pane_shift(ui.ctx(), viewer, pos));
+        if let Some((_, anchor)) = self.session.zoom_from.as_mut() {
+            *anchor = pointer;
         }
     }
 }

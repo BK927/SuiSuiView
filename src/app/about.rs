@@ -1,5 +1,6 @@
 use super::image_info::ImageInfoStatus;
 use super::ui::{dialog, icons, theme};
+use super::worker_events::page_error_text;
 use super::{SuiSuiViewApp, ViewMode};
 use crate::core::generation_info::{GenerationInfo, GenerationTool};
 use crate::core::i18n::I18n;
@@ -194,25 +195,48 @@ fn show_image_info(app: &mut SuiSuiViewApp, ctx: &egui::Context, ui: &mut egui::
             info_card(ui, &i18n.text("about.image.failed.title"), |ui| {
                 ui.label(RichText::new(error).color(theme::TEXT_MUTED));
             });
+            show_file_location_card(ui, app, None, i18n);
+            show_view_state_card(ui, app, i18n);
         }
         ImageInfoStatus::Ready(info) => show_image_info_ready(app, ui, info.as_ref(), i18n),
     }
 }
 
 fn show_image_info_ready(app: &SuiSuiViewApp, ui: &mut egui::Ui, info: &ImageInfo, i18n: I18n) {
-    show_summary_card(ui, info, i18n);
+    show_summary_card(ui, info, app, i18n);
     if let Some(generation) = &info.generation {
         show_generation_card(ui, generation, i18n);
     }
     show_exif_card(ui, &info.exif, i18n);
-    show_color_card(ui, &info.color, app, i18n);
+    // Without the decoder's colors nothing is known about a profile either,
+    // and the card would claim that there is none.
+    if info.summary.color_type.is_some() {
+        show_color_card(ui, &info.color, app, i18n);
+    }
     show_detail_tags_card(ui, &info.exif_tags, &info.gps_tags, i18n);
-    show_file_location_card(ui, app, info, i18n);
+    show_file_location_card(ui, app, Some(info.summary.file_bytes), i18n);
     show_view_state_card(ui, app, i18n);
 }
 
-fn show_summary_card(ui: &mut egui::Ui, info: &ImageInfo, i18n: I18n) {
+fn show_summary_card(ui: &mut egui::Ui, info: &ImageInfo, app: &SuiSuiViewApp, i18n: I18n) {
+    // Formats the analysis cannot measure were still measured for the page,
+    // but not at their own size if they are drawn to fit the window, show an
+    // embedded preview or had their margins cut.
+    let page_has_own_size = !app.settings.auto_crop_margins
+        && !matches!(info.summary.format.as_deref(), Some("SVG" | "AI" | "CLIP"));
+    let dimensions = match info.summary.dimensions {
+        Some((width, height)) => format!("{width} x {height}"),
+        None => app
+            .page_metrics_at(app.session.current_page)
+            .filter(|_| page_has_own_size)
+            .map(|page| format!("{:.0} x {:.0}", page.width, page.height))
+            .unwrap_or_else(|| unknown(i18n)),
+    };
     info_card(ui, &i18n.text("about.image.summary.title"), |ui| {
+        if let Some(error) = &info.summary.decode_error {
+            ui.label(RichText::new(page_error_text(error, i18n)).color(theme::TEXT_MUTED));
+            ui.add_space(6.0);
+        }
         info_grid(
             ui,
             "image_summary_grid",
@@ -221,21 +245,21 @@ fn show_summary_card(ui: &mut egui::Ui, info: &ImageInfo, i18n: I18n) {
                     &i18n.text("about.image.summary.format"),
                     info.summary.format.clone().unwrap_or_else(|| unknown(i18n)),
                 ),
-                (
-                    &i18n.text("about.image.summary.dimensions"),
-                    format!("{} x {}", info.summary.width, info.summary.height),
-                ),
+                (&i18n.text("about.image.summary.dimensions"), dimensions),
                 (
                     &i18n.text("about.image.summary.file_size"),
                     bytes_label(info.summary.file_bytes),
                 ),
                 (
                     &i18n.text("about.image.summary.color_type"),
-                    info.summary.color_type.clone(),
+                    value_or_unknown(&info.summary.color_type, i18n),
                 ),
                 (
                     &i18n.text("about.image.summary.channels"),
-                    info.summary.channel_count.to_string(),
+                    info.summary
+                        .channel_count
+                        .map(|channels| channels.to_string())
+                        .unwrap_or_else(|| unknown(i18n)),
                 ),
                 (
                     &i18n.text("about.image.summary.bit_depth"),
@@ -246,11 +270,17 @@ fn show_summary_card(ui: &mut egui::Ui, info: &ImageInfo, i18n: I18n) {
                 ),
                 (
                     &i18n.text("about.image.summary.bits_per_pixel"),
-                    format!("{} bpp", info.summary.bits_per_pixel),
+                    info.summary
+                        .bits_per_pixel
+                        .map(|bits| format!("{bits} bpp"))
+                        .unwrap_or_else(|| unknown(i18n)),
                 ),
                 (
                     &i18n.text("about.image.summary.alpha"),
-                    yes_no(info.summary.has_alpha, i18n),
+                    info.summary
+                        .has_alpha
+                        .map(|alpha| yes_no(alpha, i18n))
+                        .unwrap_or_else(|| unknown(i18n)),
                 ),
                 (
                     &i18n.text("about.image.summary.animation"),
@@ -274,7 +304,10 @@ fn show_exif_card(ui: &mut egui::Ui, exif: &ExifInfo, i18n: I18n) {
             ui,
             "image_exif_grid",
             &[
-                ("Orientation", value_or_unknown(&exif.orientation, i18n)),
+                (
+                    &i18n.text("about.image.exif.orientation"),
+                    value_or_unknown(&exif.orientation, i18n),
+                ),
                 (
                     &i18n.text("about.image.exif.captured_at"),
                     value_or_unknown(&exif.captured_at, i18n),
@@ -361,7 +394,10 @@ fn show_color_card(ui: &mut egui::Ui, color: &ColorProfileInfo, app: &SuiSuiView
                     "Chromaticity",
                     value_or_unknown(&color.png_chromaticities, i18n),
                 ),
-                ("Density", value_or_unknown(&color.png_density, i18n)),
+                (
+                    &i18n.text("about.image.color.density"),
+                    value_or_unknown(&color.png_density, i18n),
+                ),
                 (
                     &i18n.text("about.image.color.icc_setting"),
                     on_off(app.settings.apply_embedded_icc, i18n),
@@ -399,7 +435,12 @@ fn show_detail_tags_card(
     });
 }
 
-fn show_file_location_card(ui: &mut egui::Ui, app: &SuiSuiViewApp, info: &ImageInfo, i18n: I18n) {
+fn show_file_location_card(
+    ui: &mut egui::Ui,
+    app: &SuiSuiViewApp,
+    file_bytes: Option<usize>,
+    i18n: I18n,
+) {
     let Some(source) = app.session.source.as_ref() else {
         return;
     };
@@ -451,7 +492,7 @@ fn show_file_location_card(ui: &mut egui::Ui, app: &SuiSuiViewApp, info: &ImageI
                 ),
                 (
                     &i18n.text("about.image.file.source_bytes"),
-                    bytes_label(info.summary.file_bytes),
+                    file_bytes.map(bytes_label).unwrap_or_else(|| unknown(i18n)),
                 ),
             ],
         );
@@ -772,9 +813,11 @@ fn actual_scaler_filter_label(app: &SuiSuiViewApp, i18n: I18n) -> String {
     let Some(state) = app.session.current_view_state.as_ref() else {
         return unknown(i18n);
     };
-    format!(
-        "Prepare: {} / Display: {}",
-        state.prepare_scale.label(),
-        state.wgpu_scale.label()
+    i18n.with_vars(
+        "about.image.view.scaling",
+        &[
+            ("prepare", state.prepare_scale.label_i18n(i18n)),
+            ("display", state.wgpu_scale.label_i18n(i18n)),
+        ],
     )
 }

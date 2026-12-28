@@ -8,12 +8,17 @@
 //! continues there. It is app state, so it carries on into the next book.
 
 use super::commands::AppCommand;
-use super::{KeyboardLayer, SuiSuiViewApp, ViewMode};
+use super::{platform, KeyboardLayer, SuiSuiViewApp, ViewMode};
 use crate::core::state::{
-    EdgePageAction, SLIDESHOW_INTERVAL_SECS_MAX, SLIDESHOW_INTERVAL_SECS_MIN,
+    CommandId, EdgePageAction, SLIDESHOW_INTERVAL_SECS_MAX, SLIDESHOW_INTERVAL_SECS_MIN,
 };
 use crate::core::worker::NavigationDirection;
 use std::time::{Duration, Instant};
+
+/// Turning pages does not count as use of the PC, so the screen would go dark
+/// in the middle of a slideshow. The shortest time-out Windows offers is one
+/// minute, and a page can stay longer than that.
+const KEEP_SCREEN_ON_INTERVAL: Duration = Duration::from_secs(30);
 
 /// What the reader is showing, as the clock sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,10 +103,22 @@ impl SuiSuiViewApp {
             slideshow_interval(secs),
             Instant::now(),
         ));
-        self.notify(self.i18n().with_vars(
-            "status.slideshow.started",
-            &[("seconds", slideshow_interval(secs).as_secs().to_string())],
-        ));
+        // Every key can be changed, so name the ones bound now.
+        let keys = [CommandId::ToggleSlideshow, CommandId::QuitFromEsc]
+            .into_iter()
+            .filter_map(|command| self.shortcut_hint_for_command(command))
+            .collect::<Vec<_>>()
+            .join(" / ");
+        let message = if keys.is_empty() {
+            "status.slideshow.started.no_key"
+        } else {
+            "status.slideshow.started"
+        };
+        let seconds = slideshow_interval(secs).as_secs().to_string();
+        self.notify(
+            self.i18n()
+                .with_vars(message, &[("seconds", seconds), ("keys", keys)]),
+        );
         self.egui_ctx.request_repaint();
     }
 
@@ -153,8 +170,9 @@ impl SuiSuiViewApp {
             return;
         }
         let Some(book_id) = self.session.book_id.clone() else {
+            // Whatever closed the book has said so; there is room for one notice.
             if !self.loader_pending {
-                self.stop_slideshow(self.i18n().text("status.slideshow.stopped"));
+                self.slideshow = None;
             }
             return;
         };
@@ -171,8 +189,14 @@ impl SuiSuiViewApp {
             *clock = SlideshowClock::new(interval, Instant::now());
         }
         match clock.poll(Instant::now(), Some(shown), held) {
-            SlideshowTick::Advance => self.advance_slideshow(ctx),
-            SlideshowTick::Wait(wait) => ctx.request_repaint_after(wait),
+            SlideshowTick::Advance => {
+                platform::restart_idle_timers();
+                self.advance_slideshow(ctx);
+            }
+            SlideshowTick::Wait(wait) => {
+                platform::restart_idle_timers();
+                ctx.request_repaint_after(wait.min(KEEP_SCREEN_ON_INTERVAL));
+            }
             SlideshowTick::Hold => {}
         }
     }

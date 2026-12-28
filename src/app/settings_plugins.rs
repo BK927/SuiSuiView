@@ -547,84 +547,81 @@ fn show_plugin_options(ui: &mut egui::Ui, plugin: &InstalledPlugin, locale: &str
     let mut edited = false;
     let mut commit = false;
     ui.add_space(2.0);
-    egui::Grid::new(("plugin_options", id))
-        .num_columns(2)
-        .spacing([12.0, 6.0])
-        .show(ui, |ui| {
-            for spec in specs {
-                ui.label(spec.title.resolve(locale));
-                let current = values.get(&spec.key).cloned().unwrap_or(Value::Null);
-                let next = match spec.kind {
-                    SettingKind::Enum => {
-                        let selected = current.as_str().unwrap_or_default().to_owned();
-                        let selected_title = spec
-                            .options
-                            .iter()
-                            .find(|option| option.value == selected)
-                            .map_or_else(String::new, |option| {
-                                option.title.resolve(locale).to_owned()
-                            });
-                        let mut chosen = None;
-                        egui::ComboBox::from_id_salt(("plugin_option", id, &spec.key))
-                            .selected_text(selected_title)
-                            .show_ui(ui, |ui| {
-                                for option in &spec.options {
-                                    let title = option.title.resolve(locale);
-                                    if ui
-                                        .selectable_label(option.value == selected, title)
-                                        .clicked()
-                                        && option.value != selected
-                                    {
-                                        chosen = Some(Value::from(option.value.clone()));
-                                    }
+    theme::control_grid(ui, ("plugin_options", id), 2, [12.0, 6.0], |ui| {
+        for spec in specs {
+            ui.label(spec.title.resolve(locale));
+            let current = values.get(&spec.key).cloned().unwrap_or(Value::Null);
+            let next = match spec.kind {
+                SettingKind::Enum => {
+                    let selected = current.as_str().unwrap_or_default().to_owned();
+                    let selected_title = spec
+                        .options
+                        .iter()
+                        .find(|option| option.value == selected)
+                        .map_or_else(String::new, |option| {
+                            option.title.resolve(locale).to_owned()
+                        });
+                    let mut chosen = None;
+                    egui::ComboBox::from_id_salt(("plugin_option", id, &spec.key))
+                        .selected_text(selected_title)
+                        .show_ui(ui, |ui| {
+                            for option in &spec.options {
+                                let title = option.title.resolve(locale);
+                                if ui
+                                    .selectable_label(option.value == selected, title)
+                                    .clicked()
+                                    && option.value != selected
+                                {
+                                    chosen = Some(Value::from(option.value.clone()));
                                 }
-                            });
-                        commit |= chosen.is_some();
-                        chosen
-                    }
-                    SettingKind::Bool => {
-                        let mut on = current.as_bool().unwrap_or(false);
-                        let clicked = ui.checkbox(&mut on, "").changed();
-                        commit |= clicked;
-                        clicked.then(|| Value::from(on))
-                    }
-                    SettingKind::Number => {
-                        let integer = [spec.default.as_ref(), Some(&current)]
-                            .into_iter()
-                            .flatten()
-                            .all(|value| value.is_i64() || value.is_u64());
-                        let mut number = current.as_f64().or(spec.min).unwrap_or(0.0);
-                        let range = spec.min.unwrap_or(f64::MIN)..=spec.max.unwrap_or(f64::MAX);
-                        let mut drag = egui::DragValue::new(&mut number).range(range);
-                        if integer {
-                            drag = drag.fixed_decimals(0).speed(1.0);
-                        }
-                        let response = ui.add(drag);
-                        commit |= response.drag_stopped()
-                            || response.lost_focus()
-                            || (response.changed() && !response.dragged() && !response.has_focus());
-                        response.changed().then(|| {
-                            if integer {
-                                Value::from(number.round() as i64)
-                            } else {
-                                Value::from(number)
                             }
-                        })
-                    }
-                    SettingKind::String | SettingKind::Path => {
-                        let mut text = current.as_str().unwrap_or_default().to_owned();
-                        let response = ui.text_edit_singleline(&mut text);
-                        commit |= response.lost_focus();
-                        response.changed().then(|| Value::from(text))
-                    }
-                };
-                if let Some(next) = next {
-                    values.insert(spec.key.clone(), next);
-                    edited = true;
+                        });
+                    commit |= chosen.is_some();
+                    chosen
                 }
-                ui.end_row();
+                SettingKind::Bool => {
+                    let mut on = current.as_bool().unwrap_or(false);
+                    let clicked = ui.checkbox(&mut on, "").changed();
+                    commit |= clicked;
+                    clicked.then(|| Value::from(on))
+                }
+                SettingKind::Number => {
+                    let integer = [spec.default.as_ref(), Some(&current)]
+                        .into_iter()
+                        .flatten()
+                        .all(|value| value.is_i64() || value.is_u64());
+                    let mut number = current.as_f64().or(spec.min).unwrap_or(0.0);
+                    let range = spec.min.unwrap_or(f64::MIN)..=spec.max.unwrap_or(f64::MAX);
+                    let mut drag = egui::DragValue::new(&mut number).range(range);
+                    if integer {
+                        drag = drag.fixed_decimals(0).speed(1.0);
+                    }
+                    let response = ui.add(drag);
+                    commit |= response.drag_stopped()
+                        || response.lost_focus()
+                        || (response.changed() && !response.dragged() && !response.has_focus());
+                    response.changed().then(|| {
+                        if integer {
+                            Value::from(number.round() as i64)
+                        } else {
+                            Value::from(number)
+                        }
+                    })
+                }
+                SettingKind::String | SettingKind::Path => {
+                    let mut text = current.as_str().unwrap_or_default().to_owned();
+                    let response = ui.text_edit_singleline(&mut text);
+                    commit |= response.lost_focus();
+                    response.changed().then(|| Value::from(text))
+                }
+            };
+            if let Some(next) = next {
+                values.insert(spec.key.clone(), next);
+                edited = true;
             }
-        });
+            ui.end_row();
+        }
+    });
     if edited || commit {
         let had_save_in_flight = existing.as_ref().is_some_and(|pending| pending.saving);
         let revision = NEXT_OPTION_REVISION.fetch_add(1, Ordering::AcqRel);

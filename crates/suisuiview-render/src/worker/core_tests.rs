@@ -216,7 +216,7 @@ fn failed_fallback_keeps_both_decoder_errors() {
     };
     assert_eq!(failure.backend, DecodeBackend::LibWebp);
     assert_eq!(failure.reason, "backend not enabled");
-    assert!(matches!(failure.fallback, super::PageError::Detail(_)));
+    assert_eq!(failure.fallback, super::PageError::UnknownFormat);
     // Worker events carry a page error where they used to carry a String.
     assert!(std::mem::size_of::<super::PageError>() <= std::mem::size_of::<String>());
 }

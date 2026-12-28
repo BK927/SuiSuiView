@@ -72,7 +72,11 @@ impl SuiSuiViewApp {
             16.0
         };
 
-        egui::Area::new(egui::Id::new("status_toast"))
+        // An area keeps the width of what it showed before, and would break the
+        // next, longer text there. A new text is measured anew.
+        let text = (!self.loader_pending).then_some(&self.toast);
+        egui::Area::new(egui::Id::new(("status_toast", text)))
+            .default_width(420.0)
             .anchor(Align2::RIGHT_TOP, egui::vec2(-16.0, top_offset))
             .order(egui::Order::Foreground)
             .interactable(false)

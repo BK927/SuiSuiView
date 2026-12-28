@@ -10,7 +10,8 @@ pub(in crate::app) struct GridLayout {
     pub(in crate::app) columns: usize,
     pub(in crate::app) cell: Vec2,
     pub(in crate::app) gap: f32,
-    /// Right-to-left books fill each row from the right, like their spreads.
+    /// A right-to-left two-page view fills each row from the right, like its
+    /// spreads.
     pub(in crate::app) mirrored: bool,
 }
 

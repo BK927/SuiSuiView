@@ -62,6 +62,51 @@ impl DecodedRgba {
     }
 }
 
+/// The output of decoders that keep gray images at one byte per pixel.
+pub enum DecodedPixels {
+    Rgba(DecodedRgba),
+    Luma {
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+    },
+}
+
+impl DecodedPixels {
+    fn luma(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self, String> {
+        expect_len(pixels.len(), checked_pixel_count(width, height)?, "luma")?;
+        Ok(Self::Luma {
+            width,
+            height,
+            pixels,
+        })
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        match self {
+            Self::Rgba(decoded) => (decoded.width, decoded.height),
+            Self::Luma { width, height, .. } => (*width, *height),
+        }
+    }
+
+    pub fn into_rgba(self) -> Result<DecodedRgba, String> {
+        match self {
+            Self::Rgba(decoded) => Ok(decoded),
+            Self::Luma {
+                width,
+                height,
+                pixels,
+            } => rgba_from_luma(pixels, width, height),
+        }
+    }
+}
+
+impl From<DecodedRgba> for DecodedPixels {
+    fn from(decoded: DecodedRgba) -> Self {
+        Self::Rgba(decoded)
+    }
+}
+
 pub fn detect_format(bytes: &[u8]) -> Option<DecoderFormat> {
     if bytes.len() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff {
         return Some(DecoderFormat::Jpeg);
@@ -111,7 +156,26 @@ pub fn detect_format(bytes: &[u8]) -> Option<DecoderFormat> {
     None
 }
 
-pub fn decode_zune_jpeg(bytes: &[u8]) -> Result<DecodedRgba, String> {
+/// Whether the bytes start with a plausible TGA header. TGA has no signature,
+/// so this only counts where no signature of another format matches.
+pub fn looks_like_tga(bytes: &[u8]) -> bool {
+    let Some(header) = bytes.first_chunk::<18>() else {
+        return false;
+    };
+    let (color_map, image_type, depth, descriptor) = (header[1], header[2], header[16], header[17]);
+    let color_map_fits = match image_type {
+        1 | 9 => color_map == 1,
+        2 | 3 | 10 | 11 => color_map <= 1,
+        _ => false,
+    };
+    color_map_fits
+        && matches!(depth, 8 | 15 | 16 | 24 | 32)
+        && header[12..14] != [0, 0]
+        && header[14..16] != [0, 0]
+        && descriptor & 0xC0 == 0
+}
+
+pub fn decode_zune_jpeg(bytes: &[u8]) -> Result<DecodedPixels, String> {
     let options = DecoderOptions::new_fast()
         .set_max_width(MAX_DECODE_DIMENSION as usize)
         .set_max_height(MAX_DECODE_DIMENSION as usize)
@@ -120,14 +184,19 @@ pub fn decode_zune_jpeg(bytes: &[u8]) -> Result<DecodedRgba, String> {
     decoder.decode_headers().map_err(|error| error.to_string())?;
     let (width, height) = dimensions_to_u32(decoder.dimensions())?;
     ensure_backend_rgba_budget(width, height, "JPEG output")?;
+    if decoder.input_colorspace() == Some(ColorSpace::Luma) {
+        decoder.set_options(options.jpeg_set_out_colorspace(ColorSpace::Luma));
+        let pixels = decoder.decode().map_err(|error| error.to_string())?;
+        return DecodedPixels::luma(width, height, pixels);
+    }
     let pixels = decoder.decode().map_err(|error| error.to_string())?;
     let colorspace = decoder
         .output_colorspace()
         .ok_or_else(|| "zune-jpeg did not report output colorspace".to_owned())?;
-    rgba_from_colorspace(pixels, colorspace, width, height)
+    rgba_from_colorspace(pixels, colorspace, width, height).map(DecodedPixels::Rgba)
 }
 
-pub fn decode_png_crate(bytes: &[u8]) -> Result<DecodedRgba, String> {
+pub fn decode_png_crate(bytes: &[u8]) -> Result<DecodedPixels, String> {
     let limits = png::Limits {
         bytes: MAX_DECODED_IMAGE_BYTES,
     };
@@ -144,7 +213,7 @@ pub fn decode_png_crate(bytes: &[u8]) -> Result<DecodedRgba, String> {
         .next_frame(&mut pixels)
         .map_err(|error| error.to_string())?;
     pixels.truncate(info.buffer_size());
-    rgba_from_png_pixels(
+    decoded_png_pixels(
         pixels,
         info.color_type,
         info.bit_depth,
@@ -273,7 +342,13 @@ pub fn decode_gif_first_frame(bytes: &[u8]) -> Result<DecodedRgba, String> {
 
 pub fn decode_bmp(bytes: &[u8]) -> Result<DecodedRgba, String> {
     let header = parse_bmp_file_header(bytes)?;
-    decode_bmp_pixels(bytes, &header)
+    let mut decoded = decode_bmp_pixels(bytes, &header)?;
+    if header.bits_per_pixel == 32 {
+        // The fourth byte of an uncompressed BMP file is unused; only icons
+        // keep alpha there.
+        set_opaque_alpha(&mut decoded.pixels);
+    }
+    Ok(decoded)
 }
 
 pub fn decode_ico(bytes: &[u8]) -> Result<DecodedRgba, String> {
@@ -296,7 +371,7 @@ pub fn decode_ico(bytes: &[u8]) -> Result<DecodedRgba, String> {
         .ok_or_else(|| "ICO payload points outside the file".to_owned())?;
 
     if payload.starts_with(b"\x89PNG\r\n\x1a\n") {
-        decode_png_crate(payload)
+        decode_png_crate(payload).and_then(DecodedPixels::into_rgba)
     } else {
         let header = parse_dib_header(payload, 0, 0, Some(entry.width), Some(entry.height))?;
         decode_bmp_pixels(payload, &header)
@@ -311,23 +386,24 @@ pub fn decode_libavif(bytes: &[u8]) -> Result<DecodedRgba, String> {
     DecodedRgba::new(width, height, pixels.to_vec())
 }
 
-fn rgba_from_png_pixels(
+fn decoded_png_pixels(
     pixels: Vec<u8>,
     color_type: PngColorType,
     bit_depth: PngBitDepth,
     width: u32,
     height: u32,
-) -> Result<DecodedRgba, String> {
+) -> Result<DecodedPixels, String> {
     if bit_depth != PngBitDepth::Eight {
         return Err("PNG direct candidate expected normalized 8-bit output".to_owned());
     }
     match color_type {
-        PngColorType::Grayscale => rgba_from_luma(pixels, width, height),
+        PngColorType::Grayscale => return DecodedPixels::luma(width, height, pixels),
         PngColorType::GrayscaleAlpha => rgba_from_luma_alpha(pixels, width, height),
         PngColorType::Rgb => rgba_from_rgb(pixels, width, height),
         PngColorType::Rgba => DecodedRgba::new(width, height, pixels),
         PngColorType::Indexed => Err("Indexed PNG was not expanded to RGB".to_owned()),
     }
+    .map(DecodedPixels::Rgba)
 }
 
 fn rgba_from_colorspace(
@@ -1013,5 +1089,7 @@ fn is_xml_name_char(ch: char) -> bool {
     is_xml_name_start(ch) || ch.is_alphanumeric() || matches!(ch, '-' | '.' | '\u{B7}')
 }
 
+#[cfg(test)]
+mod decode_tests;
 #[cfg(test)]
 mod detect_tests;

@@ -335,16 +335,22 @@ impl SuiSuiViewApp {
         &mut self,
         direction: isize,
     ) -> Option<AdjacentSeedCache> {
-        self.take_adjacent_seed_matching(direction, None, None)
+        let current = self.current_book_reference_path()?;
+        self.take_adjacent_seed_matching(&current, direction, None, None)
     }
 
+    /// The seed for what follows the deleted book `deleted`. Its path comes
+    /// from the caller because the delete has already let go of the source
+    /// that names the current book.
     pub(in crate::app) fn take_adjacent_seed_for_successor(
         &mut self,
+        deleted: &Path,
         path: &Path,
         direction: NavigationDirection,
         explicit_page: Option<usize>,
     ) -> Option<AdjacentSeedCache> {
         self.take_adjacent_seed_matching(
+            deleted,
             signed_navigation_direction(direction),
             Some(path),
             explicit_page,
@@ -470,6 +476,7 @@ impl SuiSuiViewApp {
 
     fn take_adjacent_seed_matching(
         &mut self,
+        current: &Path,
         direction: isize,
         path: Option<&Path>,
         _explicit_page: Option<usize>,
@@ -477,14 +484,13 @@ impl SuiSuiViewApp {
         if !perf::adjacent_seed_prefetch_enabled() {
             return None;
         }
-        let current = self.current_book_reference_path()?;
         let direction = direction.signum();
         let position = self.adjacent_seed_cache.iter().position(|cache| {
             adjacent_seed_matches_successor(
                 &cache.base_path,
                 &cache.path,
                 cache.direction,
-                &current,
+                current,
                 path,
                 direction,
             )

@@ -1,4 +1,4 @@
-use crate::core::formats::descriptor_for_extension;
+use crate::core::formats::{descriptor_for_extension, is_built_in_archive_extension};
 use crate::core::source::readable_entry_name;
 use std::path::{Path, PathBuf};
 
@@ -94,7 +94,10 @@ fn looks_like_page_label(text: &str) -> bool {
 }
 
 fn is_archive_path(path: &str) -> bool {
-    matches!(extension(path).as_deref(), Some("zip" | "cbz"))
+    Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(is_built_in_archive_extension)
 }
 
 fn is_image_path(path: &Path) -> bool {
@@ -102,13 +105,6 @@ fn is_image_path(path: &Path) -> bool {
         .and_then(|extension| extension.to_str())
         .and_then(descriptor_for_extension)
         .is_some_and(|descriptor| descriptor.is_image_page())
-}
-
-fn extension(path: &str) -> Option<String> {
-    Path::new(path)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(|extension| extension.to_lowercase())
 }
 
 fn page_file_name(path: &str) -> String {
@@ -169,15 +165,12 @@ mod tests {
 
     #[test]
     fn bookmark_display_uses_archive_separator() {
-        assert_eq!(
-            bookmark_display_parts(
-                Some("C:/books/book.cbz"),
-                Some("chapter/page-001.jpg"),
-                "ignored",
-            )
-            .full,
-            "C:/books/book.cbz | chapter/page-001.jpg"
-        );
+        for archive in ["C:/books/book.cbz", "C:/books/book.CBR", "C:/books/book.7z"] {
+            assert_eq!(
+                bookmark_display_parts(Some(archive), Some("chapter/page-001.jpg"), "ignored").full,
+                format!("{archive} | chapter/page-001.jpg")
+            );
+        }
     }
 
     #[test]

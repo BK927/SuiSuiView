@@ -18,6 +18,8 @@ const SHORTCUT_MIN_KEY_WIDTH: f32 = 96.0;
 pub(in crate::app) struct ShortcutCapture {
     command: CommandId,
     replace_index: Option<usize>,
+    /// The last key pressed is one no shortcut can have.
+    rejected: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +156,7 @@ impl SuiSuiViewApp {
                                 self.shortcut_capture = Some(ShortcutCapture {
                                     command,
                                     replace_index: None,
+                                    rejected: false,
                                 });
                                 self.shortcut_conflict = None;
                                 ui.close();
@@ -189,10 +192,11 @@ impl SuiSuiViewApp {
                         } else {
                             i18n.text("settings.keyboard.add")
                         };
-                        if ui.small_button(edit_label).clicked() {
+                        if theme::compact_button(ui, edit_label).clicked() {
                             self.shortcut_capture = Some(ShortcutCapture {
                                 command,
                                 replace_index,
+                                rejected: false,
                             });
                             self.shortcut_conflict = None;
                         }
@@ -237,6 +241,10 @@ impl SuiSuiViewApp {
                     return;
                 }
                 let Some(shortcut) = shortcut_from_input_event(&event, modifiers) else {
+                    self.shortcut_capture = Some(ShortcutCapture {
+                        rejected: true,
+                        ..capture
+                    });
                     continue;
                 };
                 self.capture_shortcut(draft, changed, capture, shortcut);
@@ -270,6 +278,11 @@ impl SuiSuiViewApp {
         } else {
             i18n.text("settings.keyboard.add_help")
         };
+        let prompt = if capture.rejected {
+            i18n.text("settings.keyboard.key_unusable")
+        } else {
+            i18n.text("settings.keyboard.press_key")
+        };
 
         egui::Window::new(title)
             .id(egui::Id::new("shortcut_capture_dialog"))
@@ -288,11 +301,7 @@ impl SuiSuiViewApp {
                                 .color(theme::TEXT_PRIMARY),
                         );
                         ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(i18n.text("settings.keyboard.press_key"))
-                                .size(14.0)
-                                .color(theme::ACCENT),
-                        );
+                        ui.label(RichText::new(prompt).size(14.0).color(theme::ACCENT));
                     });
                     ui.add_space(10.0);
                     ui.add_sized(
@@ -429,23 +438,18 @@ pub(in crate::app) fn show_mouse_settings(
                 }
             });
             ui.add_space(6.0);
-            egui::Grid::new("settings_mouse_binding_grid")
-                .num_columns(3)
-                .spacing([12.0, 8.0])
-                .show(ui, |ui| {
-                    for gesture in MouseGesture::ALL {
-                        ui.label(gesture.label_i18n(i18n));
-                        mouse_command_combo(ui, draft, changed, gesture, i18n);
-                        if ui
-                            .small_button(i18n.text("settings.mouse.default"))
-                            .clicked()
-                        {
-                            reset_mouse_gesture(&mut draft.mouse_bindings, gesture);
-                            *changed = true;
-                        }
-                        ui.end_row();
+            theme::control_grid(ui, "settings_mouse_binding_grid", 3, [12.0, 8.0], |ui| {
+                for gesture in MouseGesture::ALL {
+                    ui.label(gesture.label_i18n(i18n));
+                    mouse_command_combo(ui, draft, changed, gesture, i18n);
+                    let default = i18n.text("settings.mouse.default");
+                    if theme::compact_button(ui, default).clicked() {
+                        reset_mouse_gesture(&mut draft.mouse_bindings, gesture);
+                        *changed = true;
                     }
-                });
+                    ui.end_row();
+                }
+            });
         },
     );
 }
@@ -620,8 +624,8 @@ fn keyboard_table_header(ui: &mut egui::Ui, i18n: I18n) {
 /// One text of a table row: as wide as its column, as tall as it needs.
 fn shortcut_cell(ui: &mut egui::Ui, width: f32, text: RichText) -> egui::Response {
     ui.allocate_ui_with_layout(
-        egui::vec2(width, 24.0),
-        egui::Layout::top_down(egui::Align::Min),
+        egui::vec2(width, theme::CONTROL_HEIGHT),
+        egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.set_width(width);
             ui.add(egui::Label::new(text).wrap())
@@ -820,7 +824,42 @@ fn reset_mouse_gesture(bindings: &mut Vec<MouseBinding>, gesture: MouseGesture) 
 
 #[cfg(test)]
 mod tests {
-    use super::{shortcut_groups, CommandId};
+    use super::{shortcut_groups, CommandId, KeyBinding, KeyShortcut, ShortcutCapture};
+    use crate::app::catalog::tests::runtime_lock;
+    use crate::app::settings::SettingsSection;
+    use crate::app::test_screen::Screen;
+    use crate::core::state::KeyCode;
+
+    #[test]
+    fn the_shortcut_editor_says_when_a_key_cannot_be_used() {
+        // Saving the new shortcut reaches the process-wide plugin runtime.
+        let _runtime = runtime_lock();
+        let dir = std::env::temp_dir().join(format!("suisuiview-shortcut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut screen = Screen::new(&dir);
+        screen.app.settings_section = SettingsSection::Keyboard;
+        screen.app.settings_open = true;
+        screen.app.shortcut_capture = Some(ShortcutCapture {
+            command: CommandId::NextPage,
+            replace_index: None,
+            rejected: false,
+        });
+        screen.settle();
+        assert!(screen.shows("Press the key to register"));
+
+        // Shift and the slash key arrive as a key of their own.
+        screen.press(egui::Key::Questionmark);
+        assert!(screen.shows("This key cannot be used"));
+
+        screen.press(egui::Key::D);
+        assert!(screen.app.shortcut_capture.is_none());
+        assert!(screen.app.settings.key_bindings.contains(&KeyBinding {
+            command: CommandId::NextPage,
+            shortcut: KeyShortcut::new(KeyCode::D),
+        }));
+        drop(screen);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_shortcut_editor_lists_every_command_once() {
@@ -854,7 +893,7 @@ mod tests {
                         super::shortcut_cell(ui, key, egui::RichText::new(keys).monospace());
                         buttons = 0.0;
                         for change in ["Change", "변경"] {
-                            let width = ui.small_button(change).rect.width()
+                            let width = theme::compact_button(ui, change).rect.width()
                                 + 10.0
                                 + ui.button("...").rect.width();
                             buttons = buttons.max(width);

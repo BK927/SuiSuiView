@@ -1,4 +1,5 @@
 use super::settings::{checkbox_with_help, grid_label_with_help, setting_group};
+use super::ui::theme;
 use crate::core::i18n::I18n;
 use crate::core::state::{
     AppSettings, CpuScaleFilter, TopBarItems, WgpuUpscaleMethod, DEFAULT_TOP_BAR_CPU_SCALE_FILTERS,
@@ -215,17 +216,13 @@ fn show_quick_scaler_candidates<T, I>(
 {
     ui.horizontal_wrapped(|ui| {
         ui.label(title);
-        if ui
-            .small_button(i18n.text("settings.view.top_bar_scalers.defaults"))
-            .clicked()
-        {
+        let defaults_label = i18n.text("settings.view.top_bar_scalers.defaults");
+        if theme::compact_button(ui, defaults_label).clicked() {
             *selected = defaults.to_vec();
             *changed = true;
         }
-        if ui
-            .small_button(i18n.text("settings.view.top_bar_scalers.clear"))
-            .clicked()
-        {
+        let clear_label = i18n.text("settings.view.top_bar_scalers.clear");
+        if theme::compact_button(ui, clear_label).clicked() {
             selected.clear();
             *changed = true;
         }

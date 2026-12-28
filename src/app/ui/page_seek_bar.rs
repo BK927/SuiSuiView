@@ -8,7 +8,7 @@ use super::theme;
 use crate::app::{KeyboardLayer, OpenOrigin, SuiSuiViewApp, ViewMode};
 use crate::core::state::ReadingDirection;
 use crate::core::worker::NavigationDirection;
-use egui::{self, Align2, Color32, FontId, Rect, Sense, Vec2};
+use egui::{self, Align2, Color32, FontId, LayerId, Order, Rect, Sense, Vec2};
 
 const BAR_HEIGHT: f32 = 40.0;
 const BAR_MARGIN: f32 = 12.0;
@@ -33,8 +33,20 @@ impl SuiSuiViewApp {
         .then_some(pages)
     }
 
+    /// Whether the wheel is for the viewer: over it, or over the seek bar on
+    /// it, which has no use for the wheel and stays while the pointer rests
+    /// there.
+    pub(in crate::app) fn wheel_reaches_viewer(viewer: &egui::Response) -> bool {
+        let bar = LayerId::new(Order::Foreground, seek_bar_id());
+        viewer.hovered()
+            || viewer
+                .ctx
+                .pointer_hover_pos()
+                .is_some_and(|pos| viewer.ctx.layer_id_at(pos) == Some(bar))
+    }
+
     pub(in crate::app) fn show_page_seek_bar(&mut self, ctx: &egui::Context, viewer: Rect) {
-        let id = egui::Id::new("page_seek_bar");
+        let id = seek_bar_id();
         let track_id = id.with("track");
         let was_open: bool = ctx.data(|data| data.get_temp(id)).unwrap_or(false);
         let pages = self.seekable_pages(ctx);
@@ -64,7 +76,7 @@ impl SuiSuiViewApp {
             viewer.bottom() - BAR_MARGIN - BAR_HEIGHT + slide,
         );
         let target = egui::Area::new(id)
-            .order(egui::Order::Foreground)
+            .order(Order::Foreground)
             .fixed_pos(corner)
             .interactable(open || alpha >= MIN_INTERACTIVE_ALPHA)
             .show(ctx, |ui| {
@@ -138,6 +150,10 @@ impl SuiSuiViewApp {
             self.jump_to_page(page, direction);
         }
     }
+}
+
+fn seek_bar_id() -> egui::Id {
+    egui::Id::new("page_seek_bar")
 }
 
 /// `button_down` keeps a page being dragged across the bottom from opening it.

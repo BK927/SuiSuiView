@@ -92,6 +92,7 @@ fn queued_page_turns_are_capped() {
         Some(QueuedPageTurns {
             direction: NavigationDirection::Forward,
             remaining: MAX_QUEUED_PAGE_TURNS,
+            tapped: false,
         })
     );
 }
@@ -101,6 +102,7 @@ fn opposite_page_turn_clears_single_queued_turn() {
     let mut queue = Some(QueuedPageTurns {
         direction: NavigationDirection::Forward,
         remaining: 1,
+        tapped: false,
     });
 
     push_queued_page_turn(&mut queue, NavigationDirection::Backward);

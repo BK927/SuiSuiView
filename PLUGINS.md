@@ -68,7 +68,7 @@ sees is your tool's work, only resized to fit the window.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `id` | yes | Your own name: `a-z`, `0-9`, `.`, `_`, `-`, up to 64 characters. Adding a plugin with the same `id` replaces the earlier one |
+| `id` | yes | Your own name: `a-z`, `0-9`, `.`, `_`, `-`, up to 64 characters, starting and ending with a letter or digit, without two dots in a row. Adding a plugin with the same `id` replaces the earlier one |
 | `name` | yes | Shown to the user. One text, or one per language |
 | `version` | yes | Your version, for example `1.0.0` |
 | `protocol` | yes | `"1"` |
@@ -148,7 +148,8 @@ List only scales your tool really makes well. If it has one 2x model, write
 6. Exit when you are done. A finished PNG is shown while the program still works
    on the next page, so write each result as soon as you have it, the pages in
    order, and do not change it afterwards. Other formats are read after the
-   program has ended.
+   program has ended. Once SuiSuiView has read a PNG for every page, the program
+   has about one second left to end.
 
 All pages in a run use the same scale. If one result is missing or wrong, only
 that page keeps its normal look.
@@ -227,6 +228,11 @@ messages of catalogs are described here yet; please
 [open an issue](https://github.com/BK927/SuiSuiView/issues) if you want to write
 such a plugin.
 
+SuiSuiView ends the program after about five minutes without a request, and when
+the user changes one of its settings. The next request starts it again. Cursors,
+locators and thumbnail references must therefore mean the same to a program that
+was just started.
+
 ## A catalog
 
 SuiSuiView draws the list, remembers what the user has read, and handles the
@@ -283,8 +289,9 @@ Asked when the list opens and when the user refreshes it.
 
 ### The items
 
-Asked for the first page, for more while the user scrolls, and again from the
-start when a filter or the search changes.
+Asked for the first page, for more about one screen before the user reaches the
+end, and again from the start when a filter or the search changes, even while an
+earlier request is not answered yet.
 
 **`catalog/list` parameters**
 
@@ -333,7 +340,7 @@ start when a filter or the search changes.
 | `pageCountHint` | no | Number of pages |
 | `thumbnail` | no | Any text that tells you which picture is meant |
 | `badges` | no | Up to three short labels on the cover. Text, or an object with `highlight` for the one that should stand out |
-| `nextCursor` | no | Anything you like. `null` or missing at the end of the list |
+| `nextCursor` | no | Anything you like that still works after your program was started again. `null` or missing at the end of the list |
 
 ### The pictures
 
@@ -449,8 +456,9 @@ before 1.2.7 show only `items`, so put what matters there as well.
 ```
 
 Both fields are optional. `message` is shown for a moment. `refresh` asks for the
-list again, for example after an item was removed. Answer with an error if it did
-not work; its text is shown to the user.
+list again, for example after an item was removed. The list then starts again
+from its first page, so leave it out if nothing in the list changed. Answer with
+an error if it did not work; its text is shown to the user.
 
 ## Versions
 

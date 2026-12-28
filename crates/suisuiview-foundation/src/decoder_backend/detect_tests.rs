@@ -1,4 +1,4 @@
-use super::{detect_format, DecoderFormat};
+use super::{detect_format, looks_like_tga, DecoderFormat};
 
 /// A minimal TIFF header whose IFD0 holds `tags` (no values needed).
 fn tiff_with_tags(little: bool, tags: &[u16]) -> Vec<u8> {
@@ -74,6 +74,33 @@ fn heif_and_jpeg_xr_are_recognized_and_avif_stays_avif() {
         detect_format(b"II\xbc\x01\x20\x00\x00\x00"),
         Some(DecoderFormat::JpegXr)
     );
+}
+
+#[test]
+fn only_a_consistent_header_counts_as_tga() {
+    // 5x3, 24 bits, uncompressed colours.
+    let mut tga = [0_u8; 18];
+    tga[2] = 2;
+    tga[12] = 5;
+    tga[14] = 3;
+    tga[16] = 24;
+    assert!(looks_like_tga(&tga));
+    assert_eq!(detect_format(&tga), None);
+
+    assert!(!looks_like_tga(&tga[..17]));
+    for (offset, value) in [
+        (1, 2),     // no such colour map type
+        (2, 1),     // an indexed image without its colour map
+        (2, 4),     // no such image type
+        (12, 0),    // no width
+        (14, 0),    // no height
+        (16, 12),   // no such depth
+        (17, 0x40), // reserved bits
+    ] {
+        let mut broken = tga;
+        broken[offset] = value;
+        assert!(!looks_like_tga(&broken), "byte {offset} = {value}");
+    }
 }
 
 #[test]

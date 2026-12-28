@@ -166,10 +166,12 @@ impl ThumbnailCache {
 
     /// Discard queued and in-flight requests (for example when closing the
     /// catalog, switching catalogs/filters, or hiding thumbnails). Cached
-    /// textures stay available.
+    /// textures stay available, and what failed is asked for again the next
+    /// time it is shown.
     pub(super) fn invalidate_pending(&mut self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.in_flight.clear();
+        self.forget_failures();
     }
 
     /// Keeps only the pictures shown last.
@@ -179,8 +181,7 @@ impl ThumbnailCache {
         }
     }
 
-    /// Forget failures so a retry fetches again; cached images stay.
-    pub(super) fn forget_failures(&mut self) {
+    fn forget_failures(&mut self) {
         let failed: Vec<ThumbnailKey> = self
             .entries
             .iter()
@@ -278,5 +279,20 @@ mod tests {
         assert_eq!(cache.entries.cap().get(), 250);
         cache.make_room(40, COVERS_KEPT);
         assert_eq!(cache.entries.cap().get(), COVERS_KEPT);
+    }
+
+    /// Leaving the list or choosing a tab is enough; Refresh would lose the
+    /// reader's place.
+    #[test]
+    fn a_failed_cover_gets_another_try() {
+        let mut cache = ThumbnailCache::default();
+        let key = ThumbnailKey {
+            plugin_id: "synth".to_owned(),
+            thumbnail: "cover".to_owned(),
+            edge: COVER_EDGE,
+        };
+        cache.entries.put(key.clone(), Entry::Failed);
+        cache.invalidate_pending();
+        assert!(!cache.entries.contains(&key));
     }
 }

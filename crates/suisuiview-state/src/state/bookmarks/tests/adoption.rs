@@ -558,6 +558,134 @@ fn adopt_record_refuses_to_move_other_copy_scopes() {
     assert!(store.book_record("folder-v2:edited-a").is_none());
 }
 
+fn save_mark(store: &mut StateStore, book_id: &str, path: &str, page: usize, name: Option<&str>) {
+    store
+        .upsert_page_bookmark(
+            book_id,
+            Path::new(path),
+            page,
+            format!("{book_id} {page}"),
+            name.map(str::to_owned),
+        )
+        .unwrap();
+}
+
+/// Opening a folder through one of its images stores the image's path in the
+/// folder's record. It is the same book, so its places move along.
+#[test]
+fn a_folder_also_opened_through_an_image_moves_whole_when_it_changes() {
+    let base = unique_base("adopt-folder-and-image");
+    let (folder, image) = ("C:/books/f", "C:/books/f/003.jpg");
+    let mut store = store_at(&base);
+    save_page(&mut store, "folder:before", folder, 12);
+    save_page(&mut store, "folder:before", image, 2);
+    save_mark(&mut store, "folder:before", folder, 12, Some("013.jpg"));
+    save_mark(&mut store, "folder:before", image, 4, Some("005.jpg"));
+
+    // It must keep working for every later change, too.
+    for book_id in ["folder-v2:after", "folder-v2:again"] {
+        assert_eq!(
+            store
+                .adopt_record_for_path(book_id, Path::new(folder))
+                .unwrap(),
+            BookRecordAdoption::Adopted
+        );
+        let record = store_at(&base).book_record(book_id).unwrap();
+        assert_eq!(record.path_positions[folder].last_page, 12);
+        assert_eq!(record.path_positions[image].last_page, 2);
+        assert_eq!(record.known_paths, [image, folder]);
+        let mut marks: Vec<(&str, Option<&str>)> = record
+            .page_bookmarks
+            .iter()
+            .map(|mark| (mark.source_path.as_str(), mark.page_name.as_deref()))
+            .collect();
+        marks.sort_unstable();
+        assert_eq!(marks, [(folder, Some("013.jpg")), (image, Some("005.jpg"))]);
+    }
+    assert!(store.book_record("folder:before").is_none());
+    drop(store);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn a_changed_folder_opened_through_an_image_first_still_gets_its_places_back() {
+    let base = unique_base("adopt-image-first");
+    let (folder, image) = ("C:/books/f", "C:/books/f/003.jpg");
+    let mut store = store_at(&base);
+    save_page(&mut store, "folder:before", folder, 12);
+    save_page(&mut store, "folder:before", image, 2);
+    save_mark(&mut store, "folder:before", image, 2, Some("003.jpg"));
+    save_mark(&mut store, "folder:before", image, 4, Some("005.jpg"));
+    // Saved before bookmarks remembered page names.
+    save_mark(&mut store, "folder:before", image, 3, None);
+
+    // The image proves nothing about the whole folder.
+    assert_eq!(
+        store
+            .adopt_record_for_path("folder-v2:after", Path::new(image))
+            .unwrap(),
+        BookRecordAdoption::Conflict
+    );
+    save_page(&mut store, "folder-v2:after", image, 3);
+    save_mark(&mut store, "folder-v2:after", image, 3, Some("003.jpg"));
+
+    assert_eq!(
+        store
+            .adopt_record_for_path("folder-v2:after", Path::new(folder))
+            .unwrap(),
+        BookRecordAdoption::Adopted
+    );
+    let record = store.book_record("folder-v2:after").unwrap();
+    assert_eq!(record.path_positions[folder].last_page, 12);
+    assert_eq!(record.path_positions[image].last_page, 3);
+    assert_eq!(record.known_paths, [image, folder]);
+    let mut marks: Vec<(Option<&str>, &str)> = record
+        .page_bookmarks
+        .iter()
+        .map(|mark| (mark.page_name.as_deref(), mark.title.as_str()))
+        .collect();
+    marks.sort_unstable();
+    // The page marked in both records keeps the mark of the open book.
+    assert_eq!(
+        marks,
+        [
+            (None, "folder:before 3"),
+            (Some("003.jpg"), "folder-v2:after 3"),
+            (Some("005.jpg"), "folder:before 4"),
+        ]
+    );
+    assert!(record
+        .page_bookmarks
+        .iter()
+        .all(|mark| mark.source_path == image));
+    drop(store);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn only_images_directly_in_a_folder_belong_to_its_scope() {
+    let base = unique_base("adopt-folder-scope");
+    let mut store = store_at(&base);
+    // A copy in a subfolder, an image of that copy and one beside the folder.
+    for (index, other) in ["f/copy", "f/copy/003.jpg", "003.jpg"].iter().enumerate() {
+        let root = format!("C:/books/{index}");
+        let folder = format!("{root}/f");
+        let before = format!("folder:before-{index}");
+        save_page(&mut store, &before, &folder, 12);
+        save_page(&mut store, &before, &format!("{root}/{other}"), 2);
+        assert_eq!(
+            store
+                .adopt_record_for_path(&format!("folder-v2:after-{index}"), Path::new(&folder))
+                .unwrap(),
+            BookRecordAdoption::Conflict,
+            "{other}"
+        );
+        assert_eq!(store.book_record(&before).unwrap().path_positions.len(), 2);
+    }
+    drop(store);
+    fs::remove_dir_all(base).unwrap();
+}
+
 #[test]
 fn adopt_record_keeps_both_records_when_current_path_bookmarks_conflict() {
     let mut store = test_store("adopt-manual-conflict");

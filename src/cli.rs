@@ -16,9 +16,6 @@ mod upscale_render_args;
 
 const CLI_NAME: &str = "suisuiview-cli";
 
-pub const REDIRECT_MESSAGE: &str =
-    "CLI 명령은 suisuiview-cli를 사용하세요.\n예: suisuiview-cli --plugin-check <plugin-dir>";
-
 #[cfg(feature = "dev-bench")]
 const HELP: &str = "\
 SuiSuiView CLI
@@ -680,9 +677,10 @@ fn unknown_arg(arg: OsString) -> CliError {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_gui_cli_redirect_arg, parse_args, CliAction};
     #[cfg(feature = "dev-bench")]
     use super::CliCommand;
+    use super::{is_gui_cli_redirect_arg, parse_args, CliAction, HELP};
+    use crate::core::i18n::{I18n, Language};
     use std::ffi::OsString;
     #[cfg(feature = "dev-bench")]
     use std::path::PathBuf;
@@ -824,5 +822,15 @@ mod tests {
         assert!(!is_gui_cli_redirect_arg(&OsString::from(
             "C:/books/book.cbz"
         )));
+
+        // The message shown for them has to name a command that works.
+        for language in [Language::KoKr, Language::EnUs] {
+            let message = I18n::from_language(language).text("startup.cli_redirect");
+            let command = message
+                .split_whitespace()
+                .find(|word| word.starts_with("--"))
+                .expect("an example command");
+            assert!(HELP.contains(command), "{command}");
+        }
     }
 }

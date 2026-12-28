@@ -13,9 +13,10 @@
 //! nothing else acts on the book being deleted.
 
 use super::{
-    commands::DeleteMode, opening::OpenViewFallback, perf, OpenOrigin, PendingDeleteDialog,
-    SuiSuiViewApp,
+    commands::DeleteMode, opening::OpenViewFallback, perf, sibling_books::is_sibling_book_entry,
+    OpenOrigin, PendingDeleteDialog, SuiSuiViewApp,
 };
+use crate::core::formats::is_image_page_name;
 use crate::core::natural::cmp_natural;
 use crate::core::source::{classify_path, BookSource, SourceKind};
 use crate::core::worker::NavigationDirection;
@@ -132,12 +133,16 @@ impl DeleteOpenPlan {
     fn open_after_successful_delete(
         self,
         app: &mut SuiSuiViewApp,
+        deleted: &Path,
         view_fallback: OpenViewFallback,
     ) {
         if self.can_use_adjacent_seed() {
-            if let Some(cache) =
-                app.take_adjacent_seed_for_successor(&self.path, self.direction, self.explicit_page)
-            {
+            if let Some(cache) = app.take_adjacent_seed_for_successor(
+                deleted,
+                &self.path,
+                self.direction,
+                self.explicit_page,
+            ) {
                 app.install_adjacent_seed_cache(
                     cache,
                     self.direction,
@@ -358,7 +363,7 @@ impl SuiSuiViewApp {
             Ok(()) => {
                 super::sibling_books::invalidate_sibling_book_cache();
                 if let Some(next) = outcome.successor {
-                    next.open_after_successful_delete(self, job.view_fallback);
+                    next.open_after_successful_delete(self, &job.target, job.view_fallback);
                     self.notify(message);
                 } else {
                     self.clear_local_book_state(message);
@@ -532,12 +537,7 @@ fn folder_after_page_delete(
 }
 
 fn adjacent_book_after_delete(target: &Path) -> Option<DeleteOpenPlan> {
-    let entries = sorted_sibling_entries(target, |path| {
-        matches!(
-            classify_path(path),
-            SourceKind::Folder | SourceKind::ZipCbz | SourceKind::PluginFile
-        )
-    })?;
+    let entries = sorted_sibling_entries(target, is_sibling_book_entry)?;
     adjacent_entry_after_delete(&entries, target).map(|(path, direction)| DeleteOpenPlan {
         path,
         direction,
@@ -546,9 +546,7 @@ fn adjacent_book_after_delete(target: &Path) -> Option<DeleteOpenPlan> {
 }
 
 fn adjacent_image_after_delete(target: &Path) -> Option<DeleteOpenPlan> {
-    let entries = sorted_sibling_entries(target, |path| {
-        matches!(classify_path(path), SourceKind::SingleImage)
-    })?;
+    let entries = sorted_sibling_entries(target, is_sibling_image_entry)?;
     adjacent_entry_after_delete(&entries, target).map(|(path, direction)| DeleteOpenPlan {
         path,
         direction,
@@ -556,12 +554,32 @@ fn adjacent_image_after_delete(target: &Path) -> Option<DeleteOpenPlan> {
     })
 }
 
-fn sorted_sibling_entries(current: &Path, keep: impl Fn(&Path) -> bool) -> Option<Vec<PathBuf>> {
+/// The listing already tells files from folders, so plain entries need no disk
+/// query of their own; only links and other unusual entries do.
+fn is_sibling_image_entry(entry: &fs::DirEntry, path: &Path) -> bool {
+    match entry.file_type() {
+        Ok(file_type) if file_type.is_dir() => false,
+        Ok(file_type) if file_type.is_file() => path
+            .file_name()
+            .is_some_and(|name| is_image_page_name(&name.to_string_lossy())),
+        _ => classify_path(path) == SourceKind::SingleImage,
+    }
+}
+
+/// Input waits while this runs, and it needs a fresh listing: `keep` should
+/// not ask the disk about every entry of a big or remote folder.
+fn sorted_sibling_entries(
+    current: &Path,
+    keep: impl Fn(&fs::DirEntry, &Path) -> bool,
+) -> Option<Vec<PathBuf>> {
     let parent = current.parent()?;
     let mut entries = fs::read_dir(parent)
         .ok()?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| keep(path))
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            keep(&entry, &path).then_some(path)
+        })
         .collect::<Vec<_>>();
     entries.sort_by(|left, right| {
         let left_name = left
@@ -786,12 +804,15 @@ mod tests {
     fn adjacent_image_after_delete_uses_natural_sort() {
         let dir = temp_test_dir("delete-images-natural");
         fs::write(dir.join("image-1.jpg"), b"").unwrap();
-        fs::write(dir.join("image-2.jpg"), b"").unwrap();
+        fs::write(dir.join("image-3.jpg"), b"").unwrap();
         fs::write(dir.join("image-10.jpg"), b"").unwrap();
+        // Neither is a picture to go on to, whatever its name.
+        fs::create_dir_all(dir.join("image-2.jpg")).unwrap();
+        fs::write(dir.join("image-2.txt"), b"").unwrap();
 
         let plan = adjacent_image_after_delete(&dir.join("image-1.jpg")).unwrap();
 
-        assert_eq!(plan.path, dir.join("image-2.jpg"));
+        assert_eq!(plan.path, dir.join("image-3.jpg"));
         assert_eq!(plan.direction, NavigationDirection::Forward);
         let _ = fs::remove_dir_all(dir);
     }

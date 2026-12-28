@@ -75,6 +75,9 @@ impl SuiSuiViewApp {
         // chance to block viewer shortcuts (and handle Escape) even if a search
         // field underneath still owns focus from the previous frame.
         let overlay_owns_keyboard = self.keyboard_layer() != KeyboardLayer::Viewer;
+        if !overlay_owns_keyboard {
+            self.return_focus_for_viewer_key(ctx);
+        }
         if overlay_owns_keyboard
             || (!self.settings_is_capturing_keyboard() && !ctx.wants_keyboard_input())
         {

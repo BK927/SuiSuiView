@@ -129,6 +129,7 @@ impl WinitHostApp {
         app.gpu_target_format = Some(target_format);
         app.effect_shader = Some(effect_shader);
         app.gpu_is_integrated = device_type == wgpu::DeviceType::IntegratedGpu;
+        app.awaiting_maximized_reveal = self.startup_placement.maximized;
 
         window.request_redraw();
         self.stage = Some(Stage::Wgpu {
@@ -159,7 +160,14 @@ impl WinitHostApp {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         painter.handle_screenshots(&mut egui_state.egui_input_mut().events);
-        let raw_input = egui_state.take_egui_input(&window);
+        let mut raw_input = egui_state.take_egui_input(&window);
+        // egui-winit leaves this to the host; `on_surface_error` needs it to
+        // stop asking for frames that cannot be shown.
+        raw_input
+            .viewports
+            .entry(ViewportId::ROOT)
+            .or_default()
+            .minimized = window.is_minimized();
         let egui_ctx = egui_state.egui_ctx().clone();
         // Lock the render format for this entire frame before page callbacks
         // are built. A checkbox changed inside update_frame applies next frame.
@@ -225,6 +233,9 @@ impl WinitHostApp {
             // frame is painted, perform the single final show — directly
             // maximized when the saved placement was maximized.
             reveal_main_window(&window, self.startup_placement);
+            if std::mem::take(&mut app.awaiting_maximized_reveal) {
+                window.request_redraw();
+            }
         }
 
         if app_requested_close(&viewport_info) {

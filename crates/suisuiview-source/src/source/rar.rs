@@ -9,8 +9,8 @@
 
 use super::{
     is_supported_image_name, normalize_zip_name, page_identity::next_source_instance_id,
-    page_too_large, BookSource, PageReadCompression, PageReadHint, PageReadSourceKind,
-    SharedSource, SourceError, MAX_SOURCE_PAGE_BYTES,
+    page_too_large, ArchiveProblem, BookSource, PageReadCompression, PageReadHint,
+    PageReadSourceKind, SharedSource, SourceError, HIDDEN_ENTRY_RULES, MAX_SOURCE_PAGE_BYTES,
 };
 use crate::plugin::transport::Launcher;
 use blake3::Hasher;
@@ -20,7 +20,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use suisuiview_foundation::natural::cmp_natural;
+use suisuiview_foundation::natural::{cmp_natural, cmp_natural_path};
 
 mod client;
 mod stream;
@@ -124,45 +124,52 @@ impl RarSource {
         let listing = client.open(&path).map_err(open_error)?;
 
         let mut pages = Vec::new();
-        for entry in &listing.entries {
-            if entry.dir || entry.link {
-                continue;
+        for hidden in HIDDEN_ENTRY_RULES {
+            for entry in &listing.entries {
+                if entry.dir || entry.link {
+                    continue;
+                }
+                let Some(name) = normalize_zip_name(&entry.name, hidden) else {
+                    continue;
+                };
+                if !options.every_file && !is_supported_image_name(&name) {
+                    continue;
+                }
+                pages.push(RarPage {
+                    name,
+                    display: entry.display.as_deref().map(|display| {
+                        display
+                            .replace('\\', "/")
+                            .trim_start_matches('/')
+                            .to_owned()
+                    }),
+                    entry: entry.index as usize,
+                    size: entry.size,
+                    packed: entry.packed_size,
+                    crc32: entry.crc32,
+                    blake2: entry.blake2,
+                    encrypted: entry.encrypted,
+                    stored: entry.stored,
+                    unsupported: entry.unsupported,
+                });
             }
-            let Some(name) = normalize_zip_name(&entry.name) else {
-                continue;
-            };
-            if !options.every_file && !is_supported_image_name(&name) {
-                continue;
+            if !pages.is_empty() {
+                break;
             }
-            pages.push(RarPage {
-                name,
-                display: entry.display.as_deref().map(|display| {
-                    display
-                        .replace('\\', "/")
-                        .trim_start_matches('/')
-                        .to_owned()
-                }),
-                entry: entry.index as usize,
-                size: entry.size,
-                packed: entry.packed_size,
-                crc32: entry.crc32,
-                blake2: entry.blake2,
-                encrypted: entry.encrypted,
-                stored: entry.stored,
-                unsupported: entry.unsupported,
-            });
         }
-        pages.sort_by(|a, b| cmp_natural(&a.name, &b.name));
         if pages.is_empty() {
             return Err(SourceError::NoPages(path));
         }
+        // Saved books are keyed by a hash over the pages in this order.
+        pages.sort_by(|a, b| cmp_natural(&a.name, &b.name));
+        let book_id = rar_book_id(&pages);
+        pages.sort_by(|a, b| cmp_natural_path(&a.name, &b.name));
 
         let title = path
             .file_stem()
             .and_then(|name| name.to_str())
             .unwrap_or("Archive")
             .to_owned();
-        let book_id = rar_book_id(&pages);
         let pages = Arc::new(pages);
         let restart = Restart {
             path: path.clone(),
@@ -358,25 +365,36 @@ fn open_error(error: ClientError) -> SourceError {
     let ClientError::Failed { code, message } = error else {
         return SourceError::Unsupported(stream::client_message(&error));
     };
-    SourceError::Unsupported(match code {
-        ErrorCode::PasswordProtected => {
+    let (problem, detail) = match code {
+        ErrorCode::PasswordProtected => (
+            ArchiveProblem::Encrypted,
             "This RAR archive is password-protected; encrypted archives are not supported"
-                .to_owned()
-        }
-        ErrorCode::MultiVolume => {
+                .to_owned(),
+        ),
+        ErrorCode::MultiVolume => (
+            ArchiveProblem::MultiVolume,
             "This RAR archive is split into volumes; multi-volume RAR archives are not supported"
-                .to_owned()
-        }
+                .to_owned(),
+        ),
         // The worker refuses only solid RAR 4 archives with this code.
-        ErrorCode::Unsupported => {
+        ErrorCode::Unsupported => (
+            ArchiveProblem::SolidRar4,
             "This RAR archive uses RAR 4 solid compression, which the built-in RAR reader does not support"
-                .to_owned()
+                .to_owned(),
+        ),
+        ErrorCode::Damaged => (
+            ArchiveProblem::Damaged,
+            format!("RAR archive is damaged: {message}"),
+        ),
+        ErrorCode::NotRar => return SourceError::Unsupported("Not a RAR archive".to_owned()),
+        ErrorCode::Io => {
+            return SourceError::Unsupported(format!(
+                "RAR archive could not be opened: {message}"
+            ))
         }
-        ErrorCode::NotRar => "Not a RAR archive".to_owned(),
-        ErrorCode::Damaged => format!("RAR archive is damaged: {message}"),
-        ErrorCode::Io => format!("RAR archive could not be opened: {message}"),
-        _ => format!("RAR archive could not be read: {message}"),
-    })
+        _ => return SourceError::Unsupported(format!("RAR archive could not be read: {message}")),
+    };
+    SourceError::Archive { problem, detail }
 }
 
 #[cfg(test)]

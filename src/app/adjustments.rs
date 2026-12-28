@@ -1,3 +1,4 @@
+use super::ui::theme;
 use super::SuiSuiViewApp;
 use crate::core::deband::{CustomDeband, DebandStrength};
 use crate::core::effects::{ImageFilter, ScanAdjustmentPreset, ViewEffects};
@@ -67,7 +68,7 @@ impl SuiSuiViewApp {
                 "texture_limit" | "invalid_size" | "size_overflow" => "adjust.skip_size",
                 _ => "adjust.skip_other",
             };
-            format!("{} ({reason})", i18n.text(key))
+            i18n.text(key)
         } else if status.pending > 0 {
             i18n.with_vars(
                 "adjust.refine_pending",
@@ -102,6 +103,28 @@ impl SuiSuiViewApp {
             .request_repaint_after(Duration::from_millis(300));
     }
 
+    /// The save merges in what other windows stored meanwhile. Take that over:
+    /// with stale values left here, the next save would undo their changes.
+    fn save_adjustments(&mut self, ctx: &egui::Context) {
+        let saved = self
+            .store
+            .update_settings(self.with_stored_renderer(self.settings.clone()));
+        let mut latest = self.store.settings().clone();
+        if saved.is_err() {
+            // Nothing was stored; the reader's choices stay on screen.
+            AdjustmentOptions::from(&self.settings).apply(&mut latest);
+        }
+        // The page here keeps its correction and this window its renderer.
+        latest.view_adjustments = self.settings.view_adjustments;
+        latest.renderer_mode = self.settings.renderer_mode;
+        if latest != self.settings {
+            self.install_persisted_settings(ctx, latest, false, false);
+        }
+        if let Err(error) = saved {
+            self.notify_state_save_failed(&error);
+        }
+    }
+
     pub(super) fn show_adjustment_window(&mut self, ctx: &egui::Context) {
         let i18n = self.i18n();
         let was_uncorrected = self.adjustments.uncorrected;
@@ -110,9 +133,7 @@ impl SuiSuiViewApp {
             let now = Instant::now();
             if now >= at {
                 self.adjustments.save_at = None;
-                if let Err(error) = self.store.update_settings(self.settings.clone()) {
-                    self.notify_state_save_failed(&error);
-                }
+                self.save_adjustments(ctx);
             } else {
                 // An earlier repaint may have won egui's deadline coalescing.
                 ctx.request_repaint_after(at.saturating_duration_since(now));
@@ -195,6 +216,7 @@ impl SuiSuiViewApp {
                     });
                     ui.collapsing(i18n.text("adjust.deband"), |ui| {
                         ui.add_enabled_ui(self.gpu_effects_available, |ui| {
+                            ui.spacing_mut().interact_size.y = theme::CONTROL_HEIGHT;
                             egui::ComboBox::from_id_salt("deband-control")
                                 .selected_text(settings.deband.label_i18n(i18n))
                                 .show_ui(ui, |ui| {
@@ -308,55 +330,65 @@ fn show_scan_presets(ui: &mut egui::Ui, effects: &mut ViewEffects, i18n: I18n) {
 
 pub(super) fn edit_effects(ui: &mut egui::Ui, effects: &mut ViewEffects, i18n: I18n) -> bool {
     let before = *effects;
-    egui::ComboBox::from_id_salt("adjust-filter")
-        .selected_text(effects.filter.label_i18n(i18n))
-        .show_ui(ui, |ui| {
-            for filter in [
-                ImageFilter::None,
-                ImageFilter::Smooth,
-                ImageFilter::SmoothSharpen,
-                ImageFilter::RcasSharpen,
-            ] {
-                ui.selectable_value(&mut effects.filter, filter, filter.label_i18n(i18n));
+    egui::Grid::new("adjust-effects")
+        .num_columns(4)
+        .spacing([12.0, 4.0])
+        .min_row_height(theme::CONTROL_HEIGHT)
+        .show(ui, |ui| {
+            ui.label(i18n.text("adjust.filter"));
+            egui::ComboBox::from_id_salt("adjust-filter")
+                .selected_text(effects.filter.label_i18n(i18n))
+                .show_ui(ui, |ui| {
+                    for filter in [
+                        ImageFilter::None,
+                        ImageFilter::Smooth,
+                        ImageFilter::SmoothSharpen,
+                        ImageFilter::RcasSharpen,
+                    ] {
+                        ui.selectable_value(&mut effects.filter, filter, filter.label_i18n(i18n));
+                    }
+                });
+            ui.end_row();
+            macro_rules! row {
+                ($field:ident, $range:expr, $default:expr, $key:literal) => {
+                    ui.label(i18n.text($key));
+                    ui.add(egui::Slider::new(&mut effects.tone.$field, $range).show_value(false));
+                    ui.add(egui::DragValue::new(&mut effects.tone.$field).range($range));
+                    if theme::compact_button(ui, "↺").clicked() {
+                        effects.tone.$field = $default;
+                    }
+                    ui.end_row();
+                };
             }
+            row!(filter_pct, 0..=200, 100, "adjust.filter_strength");
+            ui.checkbox(&mut effects.gamma, i18n.text("adjust.gamma"));
+            ui.add(egui::Slider::new(&mut effects.tone.gamma_pct, 10..=400).show_value(false));
+            ui.add(
+                egui::DragValue::new(&mut effects.tone.gamma_pct)
+                    .range(10..=400)
+                    .custom_formatter(|v, _| format!("{:.2}", v / 100.0))
+                    .custom_parser(parse_hundredths),
+            );
+            if theme::compact_button(ui, "↺").clicked() {
+                effects.gamma = false;
+                effects.tone.gamma_pct = 120;
+            }
+            ui.end_row();
+            row!(brightness_pct, -100..=100, 0, "adjust.brightness");
+            row!(contrast_pct, 0..=200, 100, "adjust.contrast");
+            row!(
+                black,
+                0..=effects.tone.white.saturating_sub(1),
+                0,
+                "adjust.black"
+            );
+            row!(
+                white,
+                effects.tone.black.saturating_add(1)..=255,
+                255,
+                "adjust.white"
+            );
         });
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut effects.gamma, i18n.text("adjust.gamma"));
-        ui.add(
-            egui::Slider::new(&mut effects.tone.gamma_pct, 10..=400)
-                .custom_formatter(|v, _| format!("{:.2}", v / 100.0))
-                .custom_parser(parse_hundredths),
-        );
-        if ui.small_button("↺").clicked() {
-            effects.gamma = false;
-            effects.tone.gamma_pct = 120;
-        }
-    });
-    macro_rules! row {
-        ($field:ident, $range:expr, $default:expr, $key:literal) => {
-            ui.horizontal(|ui| {
-                ui.add(egui::Slider::new(&mut effects.tone.$field, $range).text(i18n.text($key)));
-                if ui.small_button("↺").clicked() {
-                    effects.tone.$field = $default;
-                }
-            });
-        };
-    }
-    row!(brightness_pct, -100..=100, 0, "adjust.brightness");
-    row!(contrast_pct, 0..=200, 100, "adjust.contrast");
-    row!(
-        black,
-        0..=effects.tone.white.saturating_sub(1),
-        0,
-        "adjust.black"
-    );
-    row!(
-        white,
-        effects.tone.black.saturating_add(1)..=255,
-        255,
-        "adjust.white"
-    );
-    row!(filter_pct, 0..=200, 100, "adjust.filter_strength");
     ui.checkbox(&mut effects.invert_colors, i18n.text("adjust.invert"));
     effects.tone.normalize();
     before != *effects
@@ -368,4 +400,69 @@ pub(super) fn parse_hundredths(text: &str) -> Option<f64> {
         .ok()
         .filter(|value| value.is_finite())
         .map(|value| value * 100.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::catalog::tests::runtime_lock;
+    use crate::app::test_screen::Screen;
+    use crate::core::deband::DebandStrength;
+    use crate::core::state::StateStore;
+    use std::time::Instant;
+
+    /// The first save already merged the other window's change in. The next
+    /// one must not take it back.
+    #[test]
+    fn saving_corrections_keeps_what_another_window_changed() {
+        // Installing settings reaches the process-wide plugin runtime.
+        let _runtime = runtime_lock();
+        let dir = std::env::temp_dir().join(format!("suisuiview-adjust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut screen = Screen::new(&dir);
+        let mut other = StateStore::open_in(&dir);
+        let mut settings = other.settings().clone();
+        settings.show_status_bar = true;
+        settings.deband = DebandStrength::Weak;
+        other.update_settings(settings).unwrap();
+
+        let ctx = egui::Context::default();
+        let app = &mut screen.app;
+        app.update_effects(|effects| effects.gamma = true);
+        app.adjustments.save_at = Some(Instant::now());
+        app.show_adjustment_window(&ctx);
+        app.update_effects(|effects| effects.invert_colors = true);
+        app.adjustments.save_at = Some(Instant::now());
+        app.show_adjustment_window(&ctx);
+
+        assert!(app.settings.show_status_bar);
+        let stored = StateStore::open_in(&dir);
+        let settings = stored.settings();
+        assert!(settings.show_status_bar);
+        assert_eq!(settings.deband, DebandStrength::Weak);
+        assert!(settings.view_adjustments.gamma && settings.view_adjustments.invert_colors);
+        drop((screen, other, stored));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turning_a_page_leaves_another_windows_corrections_alone() {
+        let _runtime = runtime_lock();
+        let dir = std::env::temp_dir().join(format!("suisuiview-rotate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut screen = Screen::new(&dir);
+        let mut other = StateStore::open_in(&dir);
+        let mut settings = other.settings().clone();
+        settings.view_adjustments.gamma = true;
+        other.update_settings(settings).unwrap();
+
+        let app = &mut screen.app;
+        for _ in 0..2 {
+            app.update_effects(|effects| effects.transform.rotation_quadrants += 1);
+            assert!(app.adjustments.save_at.is_none());
+        }
+        drop(screen);
+        assert!(StateStore::open_in(&dir).settings().view_adjustments.gamma);
+        drop(other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

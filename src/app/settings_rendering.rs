@@ -26,23 +26,20 @@ pub(in crate::app) fn show_rendering_settings(
         &i18n.text("settings.rendering.renderer.title"),
         &i18n.text("settings.rendering.renderer.desc"),
         |ui| {
-            egui::Grid::new("settings_gpu_toggle_grid")
-                .num_columns(2)
-                .spacing([14.0, 8.0])
-                .show(ui, |ui| {
-                    let gpu_help = i18n.text("settings.rendering.gpu.help");
-                    grid_label_with_help(ui, &i18n.text("settings.rendering.gpu"), &gpu_help);
-                    let gpu_changed = ui
-                        .checkbox(&mut gpu_enabled, "")
-                        .on_hover_text(gpu_help)
-                        .changed();
-                    if gpu_changed {
-                        *pending_gpu_acceleration = Some(gpu_enabled);
-                        ui.ctx().request_repaint();
-                        gpu_enabled = matches!(draft.renderer_mode, RendererMode::Wgpu);
-                    }
-                    ui.end_row();
-                });
+            theme::control_grid(ui, "settings_gpu_toggle_grid", 2, [14.0, 8.0], |ui| {
+                let gpu_help = i18n.text("settings.rendering.gpu.help");
+                grid_label_with_help(ui, &i18n.text("settings.rendering.gpu"), &gpu_help);
+                let gpu_changed = ui
+                    .checkbox(&mut gpu_enabled, "")
+                    .on_hover_text(gpu_help)
+                    .changed();
+                if gpu_changed {
+                    *pending_gpu_acceleration = Some(gpu_enabled);
+                    ui.ctx().request_repaint();
+                    gpu_enabled = matches!(draft.renderer_mode, RendererMode::Wgpu);
+                }
+                ui.end_row();
+            });
             fast_start::show_settings_status(
                 ui,
                 fast_start_failure_notice,
@@ -59,152 +56,142 @@ pub(in crate::app) fn show_rendering_settings(
         &i18n.text("settings.rendering.upscaler.title"),
         &i18n.text("settings.rendering.upscaler.desc"),
         |ui| {
-            egui::Grid::new("settings_scaler_grid")
-                .num_columns(2)
-                .spacing([14.0, 8.0])
-                .show(ui, |ui| {
-                    let fast_decode_help =
-                        i18n.text("settings.rendering.fast_sampled_scaled_decode.help");
-                    grid_label_with_help(
-                        ui,
-                        &i18n.text("settings.rendering.fast_sampled_scaled_decode"),
-                        &fast_decode_help,
-                    );
-                    *changed |= ui
-                        .checkbox(&mut draft.fast_sampled_scaled_decode, "")
-                        .on_hover_text(fast_decode_help)
-                        .changed();
-                    ui.end_row();
+            theme::control_grid(ui, "settings_scaler_grid", 2, [14.0, 8.0], |ui| {
+                let fast_decode_help =
+                    i18n.text("settings.rendering.fast_sampled_scaled_decode.help");
+                grid_label_with_help(
+                    ui,
+                    &i18n.text("settings.rendering.fast_sampled_scaled_decode"),
+                    &fast_decode_help,
+                );
+                *changed |= ui
+                    .checkbox(&mut draft.fast_sampled_scaled_decode, "")
+                    .on_hover_text(fast_decode_help)
+                    .changed();
+                ui.end_row();
 
-                    grid_label_with_help(
-                        ui,
-                        &i18n.text("settings.rendering.cpu_upscale_filter"),
-                        &i18n.text("settings.rendering.cpu_upscale_filter.help"),
-                    );
-                    egui::ComboBox::from_id_salt("cpu_upscale_filter")
-                        .selected_text(draft.cpu_upscale_filter.label())
-                        .show_ui(ui, |ui| {
-                            for filter in CpuScaleFilter::ALL {
-                                *changed |= ui
-                                    .selectable_value(
-                                        &mut draft.cpu_upscale_filter,
-                                        filter,
-                                        filter.label(),
-                                    )
-                                    .changed();
-                            }
-                        });
-                    ui.end_row();
-                });
+                grid_label_with_help(
+                    ui,
+                    &i18n.text("settings.rendering.cpu_upscale_filter"),
+                    &i18n.text("settings.rendering.cpu_upscale_filter.help"),
+                );
+                egui::ComboBox::from_id_salt("cpu_upscale_filter")
+                    .selected_text(draft.cpu_upscale_filter.label())
+                    .show_ui(ui, |ui| {
+                        for filter in CpuScaleFilter::ALL {
+                            *changed |= ui
+                                .selectable_value(
+                                    &mut draft.cpu_upscale_filter,
+                                    filter,
+                                    filter.label(),
+                                )
+                                .changed();
+                        }
+                    });
+                ui.end_row();
+            });
 
             ui.add_space(10.0);
             ui.separator();
             ui.add_space(10.0);
 
-            egui::Grid::new("settings_gpu_upscaler_grid")
-                .num_columns(2)
-                .spacing([14.0, 8.0])
-                .show(ui, |ui| {
-                    grid_label_with_help(
-                        ui,
-                        &i18n.text("settings.rendering.gpu_upscaler"),
-                        &i18n.text("settings.rendering.gpu_upscaler.help"),
+            theme::control_grid(ui, "settings_gpu_upscaler_grid", 2, [14.0, 8.0], |ui| {
+                grid_label_with_help(
+                    ui,
+                    &i18n.text("settings.rendering.gpu_upscaler"),
+                    &i18n.text("settings.rendering.gpu_upscaler.help"),
+                );
+                let mut selected_upscaler = draft.wgpu_upscale_method;
+                let mut selected_upscaler_changed = false;
+                let upscaler_response = ui
+                    .add_enabled_ui(gpu_enabled, |ui| {
+                        egui::ComboBox::from_id_salt("wgpu_upscale_method")
+                            .selected_text(selected_upscaler.settings_label_i18n(i18n))
+                            .show_ui(ui, |ui| {
+                                selected_upscaler_changed |=
+                                    super::scaler_catalog::show(ui, &mut selected_upscaler, i18n);
+                            });
+                    })
+                    .response;
+                if gpu_enabled {
+                    upscaler_response
+                        .on_hover_text(i18n.text("settings.rendering.gpu_upscaler.help"));
+                } else {
+                    upscaler_response.on_disabled_hover_text(
+                        i18n.text("settings.rendering.gpu_upscaler.disabled"),
                     );
-                    let mut selected_upscaler = draft.wgpu_upscale_method;
-                    let mut selected_upscaler_changed = false;
-                    let upscaler_response = ui
-                        .add_enabled_ui(gpu_enabled, |ui| {
-                            egui::ComboBox::from_id_salt("wgpu_upscale_method")
-                                .selected_text(selected_upscaler.settings_label_i18n(i18n))
-                                .show_ui(ui, |ui| {
-                                    selected_upscaler_changed |= super::scaler_catalog::show(
-                                        ui,
-                                        &mut selected_upscaler,
-                                        i18n,
-                                    );
-                                });
-                        })
-                        .response;
-                    if gpu_enabled {
-                        upscaler_response
-                            .on_hover_text(i18n.text("settings.rendering.gpu_upscaler.help"));
-                    } else {
-                        upscaler_response.on_disabled_hover_text(
-                            i18n.text("settings.rendering.gpu_upscaler.disabled"),
-                        );
-                    }
-                    if selected_upscaler_changed {
-                        draft.wgpu_upscale_method = selected_upscaler;
-                        *changed = true;
-                    }
-                    ui.end_row();
+                }
+                if selected_upscaler_changed {
+                    draft.wgpu_upscale_method = selected_upscaler;
+                    *changed = true;
+                }
+                ui.end_row();
 
-                    grid_label_with_help(
-                        ui,
-                        &i18n.text("settings.rendering.fixed_2x_min_scale"),
-                        &i18n.text("settings.rendering.fixed_2x_min_scale.help"),
-                    );
-                    ui.add_enabled_ui(gpu_enabled, |ui| {
-                        *changed |= ui
-                            .add(
-                                egui::DragValue::new(&mut draft.fixed_2x_sr_min_scale_pct)
-                                    .range(100..=200)
-                                    .speed(1)
-                                    .suffix("%"),
-                            )
-                            .changed();
-                    });
-                    ui.end_row();
-
-                    let deband_help = i18n.text("settings.rendering.deband.help");
-                    grid_label_with_help(ui, &i18n.text("settings.rendering.deband"), &deband_help);
-                    let deband_response = ui
-                        .add_enabled_ui(gpu_enabled, |ui| {
-                            egui::ComboBox::from_id_salt("deband_strength")
-                                .selected_text(draft.deband.label_i18n(i18n))
-                                .show_ui(ui, |ui| {
-                                    for level in DebandStrength::ALL {
-                                        *changed |= ui
-                                            .selectable_value(
-                                                &mut draft.deband,
-                                                level,
-                                                level.label_i18n(i18n),
-                                            )
-                                            .changed();
-                                    }
-                                });
-                        })
-                        .response;
-                    if gpu_enabled {
-                        deband_response.on_hover_text(deband_help);
-                    } else {
-                        deband_response.on_disabled_hover_text(
-                            i18n.text("settings.rendering.gpu_upscaler.disabled"),
-                        );
-                    }
-                    ui.end_row();
-
-                    let linear_help = i18n.text("settings.rendering.linear_downscale.help");
-                    grid_label_with_help(
-                        ui,
-                        &i18n.text("settings.rendering.linear_downscale"),
-                        &linear_help,
-                    );
-                    let linear_response = ui
-                        .add_enabled_ui(gpu_enabled, |ui| {
-                            *changed |=
-                                ui.checkbox(&mut draft.linear_light_downscale, "").changed();
-                        })
-                        .response;
-                    if gpu_enabled {
-                        linear_response.on_hover_text(linear_help);
-                    } else {
-                        linear_response.on_disabled_hover_text(
-                            i18n.text("settings.rendering.gpu_upscaler.disabled"),
-                        );
-                    }
-                    ui.end_row();
+                grid_label_with_help(
+                    ui,
+                    &i18n.text("settings.rendering.fixed_2x_min_scale"),
+                    &i18n.text("settings.rendering.fixed_2x_min_scale.help"),
+                );
+                ui.add_enabled_ui(gpu_enabled, |ui| {
+                    *changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut draft.fixed_2x_sr_min_scale_pct)
+                                .range(100..=200)
+                                .speed(1)
+                                .suffix("%"),
+                        )
+                        .changed();
                 });
+                ui.end_row();
+
+                let deband_help = i18n.text("settings.rendering.deband.help");
+                grid_label_with_help(ui, &i18n.text("settings.rendering.deband"), &deband_help);
+                let deband_response = ui
+                    .add_enabled_ui(gpu_enabled, |ui| {
+                        egui::ComboBox::from_id_salt("deband_strength")
+                            .selected_text(draft.deband.label_i18n(i18n))
+                            .show_ui(ui, |ui| {
+                                for level in DebandStrength::ALL {
+                                    *changed |= ui
+                                        .selectable_value(
+                                            &mut draft.deband,
+                                            level,
+                                            level.label_i18n(i18n),
+                                        )
+                                        .changed();
+                                }
+                            });
+                    })
+                    .response;
+                if gpu_enabled {
+                    deband_response.on_hover_text(deband_help);
+                } else {
+                    deband_response.on_disabled_hover_text(
+                        i18n.text("settings.rendering.gpu_upscaler.disabled"),
+                    );
+                }
+                ui.end_row();
+
+                let linear_help = i18n.text("settings.rendering.linear_downscale.help");
+                grid_label_with_help(
+                    ui,
+                    &i18n.text("settings.rendering.linear_downscale"),
+                    &linear_help,
+                );
+                let linear_response = ui
+                    .add_enabled_ui(gpu_enabled, |ui| {
+                        *changed |= ui.checkbox(&mut draft.linear_light_downscale, "").changed();
+                    })
+                    .response;
+                if gpu_enabled {
+                    linear_response.on_hover_text(linear_help);
+                } else {
+                    linear_response.on_disabled_hover_text(
+                        i18n.text("settings.rendering.gpu_upscaler.disabled"),
+                    );
+                }
+                ui.end_row();
+            });
             ui.add_space(4.0);
             ui.label(
                 RichText::new(i18n.text("settings.rendering.gpu_off_note"))

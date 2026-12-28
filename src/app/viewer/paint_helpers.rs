@@ -1,14 +1,13 @@
 use crate::app::gpu_paint::{GpuPaintRequest, GpuPaintSourceKey};
 use crate::app::{
-    gpu_visual_needs_wgsl, rect_target_size, SuiSuiViewApp, TextureCacheKey, TextureEntry,
-    TextureSampling, BYTES_PER_RGBA_PIXEL,
+    SuiSuiViewApp, TextureCacheKey, TextureEntry, TextureSampling, BYTES_PER_RGBA_PIXEL,
 };
 use crate::core::effects::ViewEffects;
 use crate::core::state::{FitMode, LargeImageAnchor};
 use crate::core::worker::PagePixels;
 use egui::{
-    self, Align2, Color32, FontId, ImageData, Pos2, Rect, Stroke, StrokeKind, TextureHandle,
-    TextureOptions, Vec2,
+    self, text::LayoutJob, Align, Color32, FontId, ImageData, Pos2, Rect, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, Vec2,
 };
 use std::sync::Arc;
 
@@ -21,41 +20,23 @@ impl SuiSuiViewApp {
         color: Color32,
         tint: Color32,
     ) {
-        let stroke = Stroke::new(1.0_f32, color.gamma_multiply(tint.a() as f32 / 255.0));
-        painter.rect_stroke(rect, 2.0, stroke, StrokeKind::Inside);
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            text,
-            FontId::proportional(16.0),
-            color.gamma_multiply(tint.a() as f32 / 255.0),
-        );
+        let color = color.gamma_multiply(tint.a() as f32 / 255.0);
+        painter.rect_stroke(rect, 2.0, Stroke::new(1.0_f32, color), StrokeKind::Inside);
+        paint_wrapped_text(painter, rect, text, color);
     }
 
+    /// `active_wgsl` is the caller's answer to whether the page shader draws
+    /// this page; otherwise it is a plain texture.
     pub(super) fn paint_ready_gpu_visual(
         &mut self,
         ctx: &egui::Context,
         painter: &egui::Painter,
         request: GpuPaintRequest,
+        active_wgsl: bool,
         force_texture_fallback: bool,
         tint: Color32,
     ) -> bool {
-        let target_size = rect_target_size(request.rect, ctx.pixels_per_point());
-        let max_side = ctx.input(|input| input.max_texture_side);
-        let exceeds_texture_limit =
-            max_side > 0 && (request.image_size[0] > max_side || request.image_size[1] > max_side);
-        if force_texture_fallback
-            || exceeds_texture_limit
-            || !gpu_visual_needs_wgsl(
-                request.image_size,
-                target_size,
-                request.effects,
-                request.wgpu_upscale_method,
-                request.wgpu_downscale_method,
-                self.settings.fixed_2x_sr_min_scale(),
-                request.deband,
-            )
-        {
+        if !active_wgsl {
             let texture = self.texture_for_gpu_fallback(
                 ctx,
                 request.source_key,
@@ -279,6 +260,31 @@ pub(in crate::app) fn source_pixel_scale(pixels_per_point: f32) -> f32 {
     1.0 / pixels_per_point.max(0.1)
 }
 
+/// Text in the middle of `rect`, wrapped to its width: decoder messages are
+/// longer than a page is wide, and two failed pages can be side by side.
+pub(super) fn paint_wrapped_text(painter: &egui::Painter, rect: Rect, text: &str, color: Color32) {
+    let width = (rect.width().min(painter.clip_rect().width()) - 24.0).max(160.0);
+    let mut job = LayoutJob::simple(text.to_owned(), FontId::proportional(16.0), color, width);
+    job.halign = Align::Center;
+    let galley = painter.layout_job(job);
+    // A centred galley has its origin in the middle of its rows.
+    let origin = Pos2::new(rect.center().x, rect.center().y - galley.size().y * 0.5);
+    painter.galley(origin, galley, color);
+}
+
+/// The pan with which a spread that was at `before` and is now `spread_size`
+/// large, `base_origin` being its place without a pan, still shows the same
+/// detail at `anchor`.
+pub(in crate::app) fn pan_keeping_point(
+    before: Rect,
+    anchor: Pos2,
+    spread_size: Vec2,
+    base_origin: Pos2,
+) -> Vec2 {
+    let within = (anchor - before.min) / before.size();
+    anchor - within * spread_size - base_origin
+}
+
 /// Clamp a pan offset so the spread can never leave the viewport: an axis
 /// larger than the viewport pans only until its far edge meets the viewport
 /// edge (no gap opens behind it), and an axis that fits inside the viewport
@@ -342,13 +348,14 @@ pub(in crate::app) fn texture_options_for_sampling(sampling: TextureSampling) ->
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_pan_to_viewport, pixel_grid_spacing, source_pixel_scale, texture_options_for_sampling,
+        clamp_pan_to_viewport, paint_wrapped_text, pan_keeping_point, pixel_grid_spacing,
+        source_pixel_scale, texture_options_for_sampling,
     };
     use crate::app::{gpu_visual_needs_wgsl, TextureSampling};
     use crate::core::deband::ResolvedDeband;
     use crate::core::effects::ViewEffects;
     use crate::core::state::{WgpuDownscaleMethod, WgpuUpscaleMethod};
-    use egui::{Pos2, Rect, TextureOptions, Vec2};
+    use egui::{Color32, Pos2, Rect, TextureOptions, Vec2};
 
     #[test]
     fn auto_gpu_visual_uses_cpu_texture_path_for_downscale_without_effects() {
@@ -485,6 +492,55 @@ mod tests {
         assert_eq!(clamped, Vec2::ZERO);
         let clamped = clamp_pan_to_viewport(Vec2::new(-1700.0, 0.0), viewport, spread, base);
         assert_eq!(clamped, Vec2::new(-1000.0, 0.0));
+    }
+
+    #[test]
+    fn zooming_keeps_the_detail_under_the_anchor() {
+        let before = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0));
+        let panned = before.translate(Vec2::new(-120.0, 35.0));
+        let anchor = Pos2::new(900.0, 100.0);
+        let size = Vec2::new(1100.0, 880.0);
+        let centred = Pos2::new(-50.0, -40.0);
+        // The base jumps from the middle to a corner when a page starts to
+        // overflow and the large-image setting says so.
+        for (before, base) in [(before, centred), (panned, centred), (panned, Pos2::ZERO)] {
+            let after =
+                Rect::from_min_size(base + pan_keeping_point(before, anchor, size, base), size);
+            let was = (anchor - before.min) / before.size();
+            let is = (anchor - after.min) / after.size();
+            assert!((was - is).length() < 1e-4, "{was:?} {is:?}");
+        }
+        // The same size stays exactly where it was dragged to.
+        let pan = pan_keeping_point(panned, anchor, panned.size(), Pos2::ZERO);
+        assert!((pan - Vec2::new(-120.0, 35.0)).length() < 1e-3, "{pan:?}");
+    }
+
+    #[test]
+    fn a_long_page_error_stays_within_its_page() {
+        let page = Rect::from_min_size(Pos2::new(300.0, 0.0), Vec2::new(400.0, 600.0));
+        let message = "the decoder gave up on this page ".repeat(6);
+        let output = egui::Context::default().run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 600.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                let painter = ctx.layer_painter(egui::LayerId::background());
+                paint_wrapped_text(&painter, page, &message, Color32::WHITE);
+            },
+        );
+        let text = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text),
+                _ => None,
+            })
+            .expect("the message is painted");
+        let bounds = text.visual_bounding_rect();
+        assert!(text.galley.rows.len() > 1);
+        assert!(page.contains_rect(bounds), "{bounds:?}");
+        assert!((bounds.center().x - page.center().x).abs() < 20.0);
     }
 
     #[test]

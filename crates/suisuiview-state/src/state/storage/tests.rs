@@ -7,7 +7,7 @@
 
 use super::records;
 use super::schema::{self, Migration};
-use super::startup::{ImportRecord, IMPORT_RECORD_KEY};
+use super::startup::{ImportRecord, StartupProblem, IMPORT_RECORD_KEY};
 use crate::state::bookmarks::page_bookmark_entries_for_book;
 use crate::state::tolerant::parse_persisted_state;
 use crate::state::{
@@ -744,6 +744,43 @@ fn a_damaged_database_is_set_aside_and_rebuilt_from_the_json_originals() {
         .collect();
     assert_eq!(aside.len(), 1, "{aside:?}");
     assert_eq!(fs::read(&aside[0]).unwrap(), garbage);
+    // The app names the kept file, at this start only.
+    let kept_as = aside[0].file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        store.startup_problem(),
+        Some(&StartupProblem::DatabaseReplaced { kept_as })
+    );
+    assert_eq!(store.fork_for_background().startup_problem(), None);
+    drop(store);
+    assert_eq!(StateStore::open_in(&base).startup_problem(), None);
+    remove_base(&base);
+}
+
+/// The next start then finds the damage again and can say so.
+#[test]
+fn a_damaged_database_goes_back_when_no_new_one_can_be_made() {
+    let base = unique_base("damaged-stuck");
+    drop(StateStore::open_in(&base));
+    let garbage = b"garbage".repeat(1000);
+    fs::write(database(&base), &garbage).unwrap();
+    // A folder in the way of the file the new database is built in.
+    let staging = base.join(format!("suisuiview.db.import-{}", std::process::id()));
+    fs::create_dir(&staging).unwrap();
+
+    let store = StateStore::open_in(&base);
+    assert!(matches!(
+        store.startup_problem(),
+        Some(StartupProblem::Unavailable { .. })
+    ));
+    assert_eq!(fs::read(database(&base)).unwrap(), garbage);
+    drop(store);
+
+    fs::remove_dir(&staging).unwrap();
+    let store = StateStore::open_in(&base);
+    assert!(matches!(
+        store.startup_problem(),
+        Some(StartupProblem::DatabaseReplaced { .. })
+    ));
     drop(store);
     remove_base(&base);
 }
@@ -775,6 +812,10 @@ fn a_damaged_database_in_use_elsewhere_is_left_alone() {
     let holder = rusqlite::Connection::open(database(&base)).unwrap();
 
     let mut store = StateStore::open_in(&base);
+    assert!(matches!(
+        store.startup_problem(),
+        Some(StartupProblem::Unavailable { .. })
+    ));
     assert!(store.load_all_book_records().is_empty());
     assert!(store.update_top_bar_pinned(false).is_err());
     assert_eq!(fs::read(database(&base)).unwrap(), garbage);
@@ -800,6 +841,10 @@ fn an_unreadable_app_state_document_is_kept_aside_and_replaced() {
     let mut defaults = AppSettings::default();
     defaults.normalize_product_choices();
     assert_eq!(store.settings(), &defaults);
+    assert_eq!(
+        store.startup_problem(),
+        Some(&StartupProblem::SettingsReset)
+    );
     store.update_top_bar_pinned(false).unwrap();
     let kept: Vec<String> = {
         let conn = rusqlite::Connection::open(database(&base)).unwrap();

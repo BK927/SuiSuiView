@@ -23,15 +23,18 @@ use super::{SuiSuiViewApp, ViewMode};
 use crate::core::i18n::I18n;
 use crate::core::source::PageId;
 use crate::core::state::ReadingDirection;
-use crate::core::worker::NavigationDirection;
+use crate::core::worker::{DecodeOptions, NavigationDirection, PreparedPage};
 use cache::ByteBudgetCache;
 use card::{CardLook, Fit, Line, PICTURE_RATIO};
+use egui::style::ScrollAnimation;
 use egui::{vec2, Align2, CornerRadius, Rect, Sense, TextureHandle, TextureOptions};
 use grid::{GridLayout, GridStep};
 use header::{Header, HEADER_HEIGHT, MARGIN};
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use worker::{OverviewCommand, OverviewEvent, ThumbRequest, ThumbSource};
 
 pub(in crate::app) use worker::OverviewWorker;
@@ -188,6 +191,10 @@ impl SuiSuiViewApp {
         overview.page_selection = current_page.min(page_count.saturating_sub(1));
         overview.reveal = Some(Some(egui::Align::Center));
         overview.last_want.clear();
+        // What could not be read last time may be readable now, and the folder
+        // may hold other books.
+        overview.failed.clear();
+        overview.books = BookList::NotRequested;
         self.egui_ctx.request_repaint();
     }
 
@@ -366,10 +373,7 @@ impl SuiSuiViewApp {
 
         let tab = self.session.overview.tab;
         let (count, mirrored) = match tab {
-            OverviewTab::Pages => (
-                source.page_count(),
-                self.reading_direction == ReadingDirection::RightToLeft,
-            ),
+            OverviewTab::Pages => (source.page_count(), self.overview_mirrored()),
             OverviewTab::Books => (
                 match &self.session.overview.books {
                     BookList::Ready { books, .. } => books.len(),
@@ -433,7 +437,14 @@ impl SuiSuiViewApp {
                 let origin = ui.max_rect().min + vec2(0.0, TOP_ROOM);
                 if let Some(align) = reveal {
                     let rect = layout.cell_rect(selection).translate(origin.to_vec2());
-                    ui.scroll_to_rect(rect.expand2(vec2(0.0, TOP_ROOM)), align);
+                    let rect = rect.expand2(vec2(0.0, TOP_ROOM));
+                    if align.is_some() {
+                        // A grid opens at its place. Scrolling there would
+                        // decode the rows it passes.
+                        ui.scroll_to_rect_animation(rect, align, ScrollAnimation::none());
+                    } else {
+                        ui.scroll_to_rect(rect, align);
+                    }
                 }
                 let visible = layout.visible_items(
                     count,
@@ -446,6 +457,12 @@ impl SuiSuiViewApp {
                 let screen = visible.len() * worker::THUMB_LONG_EDGE.pow(2) * 4;
                 let budget = THUMB_CACHE_BUDGET_BYTES.max(screen);
                 self.session.overview.thumbs.set_budget(budget);
+                let on_screen = layout.visible_items(
+                    count,
+                    viewport.top() - TOP_ROOM,
+                    viewport.bottom(),
+                    0,
+                );
                 for index in visible {
                     let rect = layout.cell_rect(index).translate(origin.to_vec2());
                     let response = ui.interact(rect, ui.id().with(("cell", index)), Sense::CLICK);
@@ -473,12 +490,20 @@ impl SuiSuiViewApp {
                         response.on_hover_text(tooltip);
                     }
                 }
+                sort_by_need(&mut want, on_screen, selection);
             });
 
         self.request_overview_thumbs(&source, tab, want);
         if let Some(index) = activated {
             self.activate_overview_item(index);
         }
+    }
+
+    /// Pages run from the right only beside a spread that does, like the seek
+    /// bar: in other views the direction is often just the default, not one the
+    /// reader chose.
+    fn overview_mirrored(&self) -> bool {
+        self.view_mode.reading_direction() == Some(ReadingDirection::RightToLeft)
     }
 
     fn switch_overview_tab(&mut self, tab: OverviewTab) {
@@ -599,14 +624,18 @@ impl SuiSuiViewApp {
         let Some(worker) = self.overview_worker.as_ref() else {
             return;
         };
+        let decode = self.decode_options();
         let requests = want
             .into_iter()
             .map(|(key, index)| {
                 let source = match (&key, tab) {
                     (ThumbKey::Book(path), _) => ThumbSource::Book { path: path.clone() },
-                    (ThumbKey::Page(_), _) => ThumbSource::Page {
-                        source: source.clone(),
-                        index,
+                    (ThumbKey::Page(id), _) => match self.viewer_decode_of(*id, decode) {
+                        Some(page) => ThumbSource::Prepared(page),
+                        None => ThumbSource::Page {
+                            source: source.clone(),
+                            index,
+                        },
                     },
                 };
                 ThumbRequest { key, source }
@@ -614,12 +643,22 @@ impl SuiSuiViewApp {
             .collect();
         worker.send(OverviewCommand::Want {
             token: self.session.overview.token,
-            decode: self.decode_options(),
+            decode,
             requests,
         });
         let overview = &mut self.session.overview;
         overview.pending.extend(keys.iter().cloned());
         overview.last_want = keys;
+    }
+
+    /// The page as the viewer keeps it decoded, the smallest when it has several.
+    fn viewer_decode_of(&self, id: PageId, decode: DecodeOptions) -> Option<Arc<PreparedPage>> {
+        self.session
+            .decoded_pages
+            .iter()
+            .filter(|(key, _)| key.page_id == id && key.decode == decode)
+            .min_by_key(|(key, _)| key.target_long_edge)
+            .map(|(_, page)| page.clone())
     }
 
     fn activate_overview_item(&mut self, index: usize) {
@@ -658,6 +697,18 @@ impl SuiSuiViewApp {
             }
         }
     }
+}
+
+/// From the selected cell outwards, which is the current page when the grid
+/// opens, or from the middle of the screen once that cell is scrolled away.
+/// The rows nobody sees yet come last.
+fn sort_by_need(want: &mut [(ThumbKey, usize)], on_screen: Range<usize>, selection: usize) {
+    let from = if on_screen.contains(&selection) {
+        selection
+    } else {
+        (on_screen.start + on_screen.end) / 2
+    };
+    want.sort_by_key(|(_, index)| (!on_screen.contains(index), index.abs_diff(from)));
 }
 
 fn paint_cell(
@@ -715,12 +766,12 @@ fn paint_cell(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{runtime, OpenOrigin};
+    use crate::app::{runtime, OpenOrigin, PageCacheKey};
     use crate::core::source::{BookSource, SharedSource, SourceError};
     use crate::core::state::StateStore;
+    use crate::core::worker::{DecodeBackend, PagePixels};
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     struct SyntheticBook {
@@ -795,6 +846,115 @@ mod tests {
             app.drain_overview_events(ctx);
             assert!(Instant::now() < until, "timed out waiting for thumb {idx}");
             std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn app_with_book(dir: &Path, ctx: &egui::Context) -> (SuiSuiViewApp, Arc<AtomicUsize>) {
+        let mut app = SuiSuiViewApp::new(
+            runtime::AppRuntime::new(ctx.clone(), runtime::StartupReveal::HostManaged),
+            StateStore::open_in(dir),
+            None,
+            None,
+            None,
+        );
+        let reads = Arc::new(AtomicUsize::new(0));
+        let path = dir.join("book.cbz");
+        app.session.source = Some(Arc::new(SyntheticBook {
+            path: path.clone(),
+            bytes: synthetic_320_png(),
+            reads: reads.clone(),
+            gate: None,
+        }));
+        app.session.book_id = Some("overview-test".to_owned());
+        app.session.opened_path = Some(path);
+        app.session.open_origin = Some(OpenOrigin::ZipCbz);
+        (app, reads)
+    }
+
+    #[test]
+    fn only_a_right_to_left_spread_mirrors_the_grid() {
+        let dir = temp_dir("mirrored");
+        let (mut app, _) = app_with_book(&dir, &egui::Context::default());
+        app.reading_direction = ReadingDirection::RightToLeft;
+        for (mode, mirrored) in [
+            (ViewMode::Single, false),
+            (ViewMode::VerticalStrip, false),
+            (ViewMode::DoubleRightToLeft, true),
+            (ViewMode::DoubleLeftToRight, false),
+        ] {
+            app.view_mode = mode;
+            assert_eq!(app.overview_mirrored(), mirrored, "{mode:?}");
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reopening_tries_failed_pages_and_the_folder_again() {
+        let dir = temp_dir("retry");
+        let (mut app, _) = app_with_book(&dir, &egui::Context::default());
+        app.open_overview();
+        app.session.overview.failed.insert(want(0).0);
+        app.session.overview.books = BookList::Unavailable;
+
+        app.close_overview();
+        app.open_overview();
+        assert!(app.session.overview.failed.is_empty());
+        app.switch_overview_tab(OverviewTab::Books);
+        assert!(matches!(app.session.overview.books, BookList::Loading));
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_page_the_viewer_holds_is_shrunk_instead_of_read_again() {
+        let dir = temp_dir("prepared");
+        let ctx = egui::Context::default();
+        let (mut app, reads) = app_with_book(&dir, &ctx);
+        let source = app.session.source.clone().unwrap();
+        let key = PageCacheKey {
+            page_id: PageId(5),
+            target_long_edge: 2048,
+            decode: app.decode_options(),
+        };
+        let page = PreparedPage {
+            pixels: PagePixels::Luma(Arc::new(vec![128; 640 * 640])),
+            original_width: 640,
+            original_height: 640,
+            display_width: 640,
+            display_height: 640,
+            byte_size: 640 * 640,
+            target_long_edge: 2048,
+            decode_backend: DecodeBackend::ImageCrate,
+            notice: None,
+            is_animated: false,
+        };
+        app.session.decoded_pages.put(key, Arc::new(page));
+
+        app.open_overview();
+        app.request_overview_thumbs(&source, OverviewTab::Pages, vec![want(5)]);
+        wait_for_thumb(&mut app, &ctx, 5);
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+        assert_eq!(app.session.overview.thumbs.bytes(), 320 * 320 * 4);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn thumbnails_on_the_screen_are_wanted_first_from_the_selected_one_outwards() {
+        // Rows of 12, with one more above and below the screen where there is
+        // one. At the start of a book the selected page is in the first row.
+        for (rows, on_screen, selection, first) in [
+            (24..96, 36..84, 59, 59),
+            (0..60, 0..48, 0, 0),
+            (24..96, 36..84, 0, 60),
+        ] {
+            let mut wanted: Vec<_> = rows.map(want).collect();
+            sort_by_need(&mut wanted, on_screen.clone(), selection);
+            assert_eq!(wanted[0].1, first);
+            let (seen, beyond) = wanted.split_at(48);
+            assert!(seen.iter().all(|(_, index)| on_screen.contains(index)));
+            assert!(!beyond.iter().any(|(_, index)| on_screen.contains(index)));
         }
     }
 

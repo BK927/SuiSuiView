@@ -10,7 +10,7 @@ use super::persistence::write_record_locked;
 use super::storage::{self, records, startup, Db, Layout};
 use super::{
     AppSettings, BookRecord, BookRecordInput, FastStartFailureNotice, PersistedState,
-    ReadingPosition, RendererMode, StateStore, WindowPlacement,
+    ReadingPosition, RendererMode, StartupProblem, StateStore, WindowPlacement,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -32,7 +32,7 @@ impl StateStore {
         let _stall_scope = suisuiview_foundation::stall_trace::scope(
             suisuiview_foundation::stall_trace::Stage::StateLoad,
         );
-        let (db, mut state) =
+        let (db, mut state, problem) =
             match startup::open_for_startup(layout, storage::BACKGROUND_BUSY_TIMEOUT) {
                 Ok(opened) => (
                     Db::with_connection(
@@ -41,11 +41,12 @@ impl StateStore {
                         opened.conn,
                     ),
                     opened.state,
+                    opened.problem,
                 ),
                 Err(error) => return Self::on_defaults(layout, &error),
             };
         state.settings.normalize_product_choices();
-        Self::with_state(layout, db, state)
+        Self::with_state(layout, db, state, problem)
     }
 
     /// The store of a session that must not create a database: the profile it
@@ -60,10 +61,18 @@ impl StateStore {
         let mut state = PersistedState::default();
         state.settings.normalize_product_choices();
         let db = Db::lazy(layout.database.clone(), storage::UI_BUSY_TIMEOUT);
-        Self::with_state(layout, db, state)
+        let problem = StartupProblem::Unavailable {
+            error: error.to_string(),
+        };
+        Self::with_state(layout, db, state, Some(problem))
     }
 
-    fn with_state(layout: &Layout, db: Db, state: PersistedState) -> Self {
+    fn with_state(
+        layout: &Layout,
+        db: Db,
+        state: PersistedState,
+        startup_problem: Option<StartupProblem>,
+    ) -> Self {
         Self {
             path: layout.database.clone(),
             db,
@@ -71,7 +80,14 @@ impl StateStore {
             pending_books: BTreeMap::new(),
             state_dirty: false,
             books: Default::default(),
+            startup_problem,
         }
+    }
+
+    /// What this start could not use of the saved data. Release builds have no
+    /// console, so the caller of `load` has to show it.
+    pub fn startup_problem(&self) -> Option<&StartupProblem> {
+        self.startup_problem.as_ref()
     }
 
     /// A store on the profile whose data folder is `data_dir`, opened like
@@ -375,11 +391,15 @@ impl StateStore {
         // "Remember recent locations" used to hide the list while still writing
         // every path to disk, so unchecking it stopped nothing and re-checking it
         // brought the whole history back. Honour it at the point of recording.
-        if self.state.settings.remember_recent_locations
-            && !record.known_paths.iter().any(|known| known == &path_text)
-        {
-            record.known_paths.push(path_text);
-            changed = true;
+        if self.state.settings.remember_recent_locations {
+            // The last path is the one the recent list offers, so an explicit
+            // open moves a known path there.
+            let known = record.known_paths.contains(&path_text);
+            if !known || (touch && record.known_paths.last() != Some(&path_text)) {
+                record.known_paths.retain(|path| *path != path_text);
+                record.known_paths.push(path_text);
+                changed = true;
+            }
         }
         if record.known_paths.len() > 8 {
             let extra = record.known_paths.len() - 8;

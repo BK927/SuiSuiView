@@ -1,9 +1,14 @@
 use super::super::{SuiSuiViewApp, ViewMode};
 use super::{icons, path_labels, theme};
 use crate::core::i18n::I18n;
+use crate::core::plugin::locator::is_virtual_book_path;
 use crate::core::state::{BookRecord, CommandId, FitMode};
-use egui::{self, Align2, Button, Color32, FontId, Frame, Margin, RichText, Sense, Stroke, Vec2};
-use std::path::PathBuf;
+use egui::containers::menu::{is_in_menu, MenuButton, MenuConfig, SubMenuButton};
+use egui::{
+    self, Align2, Button, Color32, FontId, Frame, Margin, PopupCloseBehavior, RichText, Sense,
+    Stroke, Vec2,
+};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const OPEN_MENU_MIN_WIDTH: f32 = 560.0;
@@ -206,8 +211,9 @@ impl SuiSuiViewApp {
 
                 for book in &recent_books {
                     if let Some(path) = book.known_paths.last() {
-                        if recent_path_row(ui, path, menu_width)
-                            .on_hover_text(path)
+                        let label = recent_label(&book.title, path);
+                        if recent_path_row(ui, label, menu_width)
+                            .on_hover_text(label)
                             .clicked()
                         {
                             self.open_path(PathBuf::from(path));
@@ -255,7 +261,9 @@ impl SuiSuiViewApp {
                 has_book,
                 icon_button(icons::CHEVRON_LEFT, icons::IconStyle::Regular, 22.0),
             )
-            .on_hover_text(i18n.text("topbar.previous_page"));
+            .on_hover_text(
+                self.label_with_key(&i18n.text("topbar.previous_page"), CommandId::PreviousPage),
+            );
         if previous.clicked() {
             self.leave_catalog();
             self.previous_page();
@@ -266,19 +274,26 @@ impl SuiSuiViewApp {
             .source
             .as_ref()
             .map_or(0, |source| source.page_count());
-        let mut page = self.session.current_page.saturating_add(1) as i64;
+        let shown = self.session.current_page.saturating_add(1) as i64;
+        let mut page = shown;
         // Without a book there is no page to name; it used to say "1 / 0".
         let response = if has_book {
             ui.add(
                 egui::DragValue::new(&mut page)
                     .range(1..=total_pages.max(1) as i64)
                     .speed(1)
+                    .update_while_editing(false)
                     .suffix(format!(" / {}", total_pages)),
             )
+            .on_hover_text(i18n.text("topbar.page_number.help"))
         } else {
             ui.add_enabled(false, Button::new("–"))
         };
-        if response.changed() {
+        // egui also takes the number when a click elsewhere ends the typing.
+        // Only Enter means it: the pages may have been turned meanwhile.
+        let left_without_enter =
+            response.lost_focus() && !ui.input(|input| input.key_pressed(egui::Key::Enter));
+        if page != shown && !left_without_enter {
             let target = page.saturating_sub(1) as usize;
             let direction = if target >= self.session.current_page {
                 super::super::NavigationDirection::Forward
@@ -294,22 +309,22 @@ impl SuiSuiViewApp {
                 has_book,
                 icon_button(icons::CHEVRON_RIGHT, icons::IconStyle::Regular, 22.0),
             )
-            .on_hover_text(i18n.text("topbar.next_page"));
+            .on_hover_text(
+                self.label_with_key(&i18n.text("topbar.next_page"), CommandId::NextPage),
+            );
         if next.clicked() {
             self.leave_catalog();
             self.next_page();
         }
 
-        let mut tooltip = i18n.text("context.overview");
-        if let Some(shortcut) = self.shortcut_hint_for_command(CommandId::ToggleOverview) {
-            tooltip = format!("{tooltip} ({shortcut})");
-        }
         let overview = ui
             .add_enabled(
                 has_book,
                 icon_button(icons::GRID, icons::IconStyle::Regular, 20.0),
             )
-            .on_hover_text(tooltip);
+            .on_hover_text(
+                self.label_with_key(&i18n.text("context.overview"), CommandId::ToggleOverview),
+            );
         if overview.clicked() {
             self.toggle_overview();
         }
@@ -322,67 +337,83 @@ impl SuiSuiViewApp {
             i18n.text("topbar.view"),
             self.fit_mode.label_i18n(i18n)
         );
-        ui.menu_button(icons::icon_text(icons::EYE, &label), |ui| {
-            self.hold_top_bar_open_for_menu();
-            ui.set_min_width(260.0);
-            ui.label(i18n.text("topbar.layout"));
-            ui.horizontal_wrapped(|ui| {
-                for mode in [
-                    ViewMode::Single,
-                    ViewMode::DoubleLeftToRight,
-                    ViewMode::DoubleRightToLeft,
-                    ViewMode::SmartDoubleLeftToRight,
-                    ViewMode::SmartDoubleRightToLeft,
-                    ViewMode::VerticalStrip,
-                ] {
-                    if ui
-                        .selectable_label(self.view_mode == mode, view_mode_label(mode, i18n))
-                        .clicked()
-                    {
-                        self.set_view_mode(mode);
-                    }
-                }
-            });
-
-            ui.separator();
-            ui.label(i18n.text("topbar.fit"));
-            ui.horizontal_wrapped(|ui| {
-                for mode in FitMode::ALL {
-                    if ui
-                        .selectable_label(self.fit_mode == mode, mode.label_i18n(i18n))
-                        .clicked()
-                    {
-                        self.set_fit_mode(mode);
-                    }
-                }
-            });
-
-            ui.separator();
-            let mut auto_crop = self.settings.auto_crop_margins;
-            if ui
-                .checkbox(&mut auto_crop, i18n.text("context.auto_crop"))
-                .on_hover_text(i18n.text("settings.view.auto_crop.help"))
-                .changed()
-            {
-                let mut settings = self.settings.clone();
-                settings.auto_crop_margins = auto_crop;
-                self.apply_settings(ctx, settings);
-            }
-
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label(i18n.text("topbar.zoom"));
-                if ui.button("-").clicked() {
-                    self.adjust_zoom(0.9);
-                }
-                let zoom = self.shown_zoom().unwrap_or(self.session.manual_zoom);
-                ui.label(format!("{:.0}%", zoom * 100.0));
-                if ui.button("+").clicked() {
-                    self.adjust_zoom(1.1);
-                }
-            });
-        });
+        let label = icons::icon_text(icons::EYE, &label);
+        // Zooming takes several steps, so a click inside leaves the menu open.
+        let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+        if is_in_menu(ui) {
+            SubMenuButton::new(label)
+                .config(config)
+                .ui(ui, |ui| self.show_view_menu(ctx, ui));
+        } else {
+            MenuButton::new(label)
+                .config(config)
+                .ui(ui, |ui| self.show_view_menu(ctx, ui));
+        }
         self.show_scale_group(ctx, ui);
+    }
+
+    fn show_view_menu(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let i18n = self.i18n();
+        self.hold_top_bar_open_for_menu();
+        ui.set_min_width(260.0);
+        ui.label(i18n.text("topbar.layout"));
+        ui.horizontal_wrapped(|ui| {
+            for mode in [
+                ViewMode::Single,
+                ViewMode::DoubleLeftToRight,
+                ViewMode::DoubleRightToLeft,
+                ViewMode::SmartDoubleLeftToRight,
+                ViewMode::SmartDoubleRightToLeft,
+                ViewMode::VerticalStrip,
+            ] {
+                if ui
+                    .selectable_label(self.view_mode == mode, view_mode_label(mode, i18n))
+                    .clicked()
+                {
+                    self.set_view_mode(mode);
+                    ui.close();
+                }
+            }
+        });
+
+        ui.separator();
+        ui.label(i18n.text("topbar.fit"));
+        ui.horizontal_wrapped(|ui| {
+            for mode in FitMode::ALL {
+                if ui
+                    .selectable_label(self.fit_mode == mode, mode.label_i18n(i18n))
+                    .clicked()
+                {
+                    self.set_fit_mode(mode);
+                    ui.close();
+                }
+            }
+        });
+
+        ui.separator();
+        let mut auto_crop = self.settings.auto_crop_margins;
+        if ui
+            .checkbox(&mut auto_crop, i18n.text("context.auto_crop"))
+            .on_hover_text(i18n.text("settings.view.auto_crop.help"))
+            .changed()
+        {
+            let mut settings = self.settings.clone();
+            settings.auto_crop_margins = auto_crop;
+            self.apply_settings(ctx, settings);
+        }
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(i18n.text("topbar.zoom"));
+            if ui.button("-").clicked() {
+                self.adjust_zoom(0.9);
+            }
+            let zoom = self.shown_zoom().unwrap_or(self.session.manual_zoom);
+            ui.label(format!("{:.0}%", zoom * 100.0));
+            if ui.button("+").clicked() {
+                self.adjust_zoom(1.1);
+            }
+        });
     }
 
     pub(in crate::app::ui) fn show_correction_group(
@@ -424,18 +455,27 @@ impl SuiSuiViewApp {
     }
 
     pub(in crate::app::ui) fn show_bookmark_group(&mut self, ui: &mut egui::Ui) {
+        let i18n = self.i18n();
         let bookmarked = self.current_page_is_bookmarked();
-        let response = bookmark_toolbar_button(
+        let button = bookmark_toolbar_button(
             ui,
             self.session.source.is_some(),
             bookmarked,
             self.bookmark_popover_open,
         );
-        if response.bookmark_clicked {
+        let mark = if bookmarked {
+            "context.bookmark_remove"
+        } else {
+            "context.bookmark_add"
+        };
+        let mark = self.label_with_key(&i18n.text(mark), CommandId::ToggleCurrentPageBookmark);
+        if button.mark.on_hover_text(mark).clicked() {
             self.toggle_current_page_bookmark();
         }
-        if response.menu_clicked {
-            self.toggle_bookmark_popover_below(response.rect);
+        let list = i18n.text("label.command.bookmark_popover");
+        let list = self.label_with_key(&list, CommandId::ToggleBookmarkPopover);
+        if button.list.on_hover_text(list).clicked() {
+            self.toggle_bookmark_popover_below(button.rect);
         }
     }
 
@@ -497,10 +537,20 @@ fn recent_open_menu_width(ui: &egui::Ui, recent_books: &[crate::core::state::Boo
     let font_id = egui::TextStyle::Button.resolve(ui.style());
     let longest_path_width = recent_books
         .iter()
-        .filter_map(|book| book.known_paths.last())
-        .map(|path| text_width(ui, path, &font_id))
+        .filter_map(|book| Some(recent_label(&book.title, book.known_paths.last()?)))
+        .map(|label| text_width(ui, label, &font_id))
         .fold(0.0_f32, f32::max);
     recent_menu_width_for(longest_path_width, viewport_width)
+}
+
+/// What the recent list calls a book: its path, or its title when the path is
+/// a plugin's internal address.
+fn recent_label<'a>(title: &'a str, path: &'a str) -> &'a str {
+    if is_virtual_book_path(Path::new(path)) && !title.trim().is_empty() {
+        title
+    } else {
+        path
+    }
 }
 
 fn top_bar_frame(alpha: f32) -> Frame {
@@ -743,9 +793,11 @@ fn panel_toggle_button(regular: char, filled: char, label: &str, open: bool) -> 
     }
 }
 
-struct BookmarkToolbarButtonResponse {
-    bookmark_clicked: bool,
-    menu_clicked: bool,
+/// One control with two buttons in it: the ribbon marks the page, the arrow
+/// opens the list.
+struct BookmarkToolbarButton {
+    mark: egui::Response,
+    list: egui::Response,
     rect: egui::Rect,
 }
 
@@ -754,14 +806,18 @@ fn bookmark_toolbar_button(
     can_bookmark_page: bool,
     bookmarked: bool,
     open: bool,
-) -> BookmarkToolbarButtonResponse {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(70.0, 38.0), egui::Sense::click());
+) -> BookmarkToolbarButton {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(70.0, 38.0), Sense::hover());
     let icon_rect =
         egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + 44.0, rect.bottom()));
     let menu_rect = egui::Rect::from_min_max(egui::pos2(icon_rect.right(), rect.top()), rect.max);
-    let pointer_pos = ui.input(|input| input.pointer.hover_pos());
-    let icon_hovered = can_bookmark_page && pointer_pos.is_some_and(|pos| icon_rect.contains(pos));
-    let menu_hovered = pointer_pos.is_some_and(|pos| menu_rect.contains(pos));
+    let mark_sense = if can_bookmark_page {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let mark = ui.interact(icon_rect, response.id.with("mark"), mark_sense);
+    let list = ui.interact(menu_rect, response.id.with("list"), Sense::click());
 
     let fill = Color32::from_rgb(27, 29, 33);
     let hover_fill = Color32::from_rgb(38, 41, 47);
@@ -775,14 +831,14 @@ fn bookmark_toolbar_button(
 
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, egui::CornerRadius::same(7), fill);
-    if icon_hovered {
+    if can_bookmark_page && mark.hovered() {
         painter.rect_filled(
             icon_rect.shrink(2.0),
             egui::CornerRadius::same(6),
             hover_fill,
         );
     }
-    if menu_hovered || open {
+    if list.hovered() || open {
         painter.rect_filled(
             menu_rect.shrink(2.0),
             egui::CornerRadius::same(6),
@@ -816,11 +872,7 @@ fn bookmark_toolbar_button(
     painter.line_segment([left, mid], Stroke::new(1.7_f32, menu_color));
     painter.line_segment([mid, right], Stroke::new(1.7_f32, menu_color));
 
-    BookmarkToolbarButtonResponse {
-        bookmark_clicked: response.clicked() && icon_hovered,
-        menu_clicked: response.clicked() && menu_hovered,
-        rect,
-    }
+    BookmarkToolbarButton { mark, list, rect }
 }
 
 pub(in crate::app) fn view_mode_label(mode: ViewMode, i18n: I18n) -> String {
@@ -837,11 +889,142 @@ pub(in crate::app) fn view_mode_label(mode: ViewMode, i18n: I18n) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ease_out_cubic, recent_menu_width_for, recent_row_height, top_bar_overlay_is_interactive,
-        top_bar_pointer_limit, top_bar_slide_offset, OPEN_MENU_MIN_WIDTH, TOP_BAR_HOVER_ZONE_EXTRA,
+        bookmark_toolbar_button, ease_out_cubic, recent_label, recent_menu_width_for,
+        recent_row_height, top_bar_overlay_is_interactive, top_bar_pointer_limit,
+        top_bar_slide_offset, OPEN_MENU_MIN_WIDTH, TOP_BAR_HOVER_ZONE_EXTRA,
         TOP_BAR_MIN_INTERACTIVE_ALPHA, TOP_BAR_SLIDE_DISTANCE,
     };
+    use crate::app::test_screen::Screen;
     use crate::app::ui::theme;
+    use crate::core::source::{BookSource, SourceError};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    struct LongBook;
+
+    impl BookSource for LongBook {
+        fn title(&self) -> &str {
+            "Long book"
+        }
+        fn source_path(&self) -> &Path {
+            Path::new("long.cbz")
+        }
+        fn book_id(&self) -> &str {
+            "long-book"
+        }
+        fn page_count(&self) -> usize {
+            200
+        }
+        fn page_name(&self, _: usize) -> Option<&str> {
+            Some("page.png")
+        }
+        fn read_page(&self, _: usize) -> Result<Vec<u8>, SourceError> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn temp_profile(name: &str) -> PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("suisuiview-top-bar-{name}-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_typed_page_number_counts_only_with_enter() {
+        let dir = temp_profile("page-number");
+        let mut screen = Screen::new(&dir);
+        screen.app.session.source = Some(Arc::new(LongBook));
+        screen.settle();
+        let page_and_turn = |screen: &Screen| {
+            let session = &screen.app.session;
+            let turn = session.pending_page_turn.map(|turn| turn.target);
+            (session.current_page, turn)
+        };
+
+        screen.click("1 / 200");
+        screen.write("1");
+        screen.write("5");
+        assert_eq!(page_and_turn(&screen), (0, None));
+        screen.press(egui::Key::Enter);
+        assert_eq!(page_and_turn(&screen), (0, Some(14)));
+
+        // The pages are turned while the field is open, and a click elsewhere
+        // closes it: the number left in it is not a wish.
+        screen.app.session.pending_page_turn = None;
+        screen.settle();
+        screen.click("1 / 200");
+        screen.app.session.current_page = 9;
+        screen.click("View: ");
+        assert!(screen.shows("10 / 200"));
+        assert_eq!(page_and_turn(&screen), (9, None));
+        drop(screen);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zooming_leaves_the_view_menu_open() {
+        let dir = temp_profile("view-menu");
+        let mut screen = Screen::new(&dir);
+        screen.click("View: ");
+        assert!(screen.shows("Layout"));
+        screen.click("+");
+        screen.click("+");
+        assert!(screen.shows("121%"));
+        // One click is enough for a fit or a layout.
+        screen.click("Fit width");
+        assert!(!screen.shows("Layout"));
+        drop(screen);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tap_reaches_both_halves_of_the_bookmark_button() {
+        let ctx = egui::Context::default();
+        crate::app::platform::install_app_fonts(&ctx);
+        let frame = |events: Vec<egui::Event>| {
+            let mut seen = None;
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let button = bookmark_toolbar_button(ui, true, false, false);
+                    seen = Some((button.mark.clicked(), button.list.clicked(), button.rect));
+                });
+            });
+            seen.unwrap()
+        };
+        let (_, _, rect) = frame(Vec::new());
+        for (pos, clicked) in [
+            (rect.left_center() + egui::vec2(10.0, 0.0), (true, false)),
+            (rect.right_center() - egui::vec2(10.0, 0.0), (false, true)),
+        ] {
+            let finger = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos), finger(true)]);
+            // A lifted finger is gone in the same frame, so nothing is hovered.
+            let (mark, list, _) = frame(vec![finger(false), egui::Event::PointerGone]);
+            assert_eq!((mark, list), clicked);
+        }
+    }
+
+    #[test]
+    fn recent_books_of_plugins_go_by_their_title() {
+        let address = "suisui-plugin:shelf/books/https%3A%2F%2Fx";
+        assert_eq!(recent_label("Book A", address), "Book A");
+        assert_eq!(recent_label(" ", address), address);
+        let path = "C:/books/book.cbz";
+        assert_eq!(recent_label("Book A", path), path);
+    }
 
     #[test]
     fn recent_menu_width_uses_minimum_for_short_paths() {

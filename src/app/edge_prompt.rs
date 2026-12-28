@@ -89,10 +89,8 @@ impl SuiSuiViewApp {
                             ui.add_space(14.0);
                             ui.columns(2, |columns| {
                                 let previous_file = i18n.text("navigation.edge.previous_file");
-                                let previous_label = self.edge_action_button_text(
-                                    &previous_file,
-                                    CommandId::PreviousBook,
-                                );
+                                let previous_label =
+                                    self.label_with_key(&previous_file, CommandId::PreviousBook);
                                 if edge_prompt_button(&mut columns[0], &previous_label).clicked() {
                                     self.session.edge_prompt = None;
                                     self.open_sibling_book(-1);
@@ -100,7 +98,7 @@ impl SuiSuiViewApp {
 
                                 let next_file = i18n.text("navigation.edge.next_file");
                                 let next_label =
-                                    self.edge_action_button_text(&next_file, CommandId::NextBook);
+                                    self.label_with_key(&next_file, CommandId::NextBook);
                                 if edge_prompt_button(&mut columns[1], &next_label).clicked() {
                                     self.session.edge_prompt = None;
                                     self.open_sibling_book(1);
@@ -135,7 +133,8 @@ impl SuiSuiViewApp {
         }
     }
 
-    fn edge_action_button_text(&self, label: &str, command: CommandId) -> String {
+    /// `label (key)`, or only the label while the command has no key.
+    pub(in crate::app) fn label_with_key(&self, label: &str, command: CommandId) -> String {
         self.shortcut_hint_for_command(command).map_or_else(
             || label.to_owned(),
             |shortcut| format!("{label} ({shortcut})"),

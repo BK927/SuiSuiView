@@ -1,7 +1,9 @@
+use crate::worker::PageError;
 use image::metadata::Orientation;
 use image::{ExtendedColorType, ImageDecoder, ImageFormat, ImageReader};
 use lcms2::{InfoType, Locale, Profile};
 use std::io::{BufReader, Cursor};
+use suisuiview_foundation::decoder_backend::{detect_format, looks_like_tga, DecoderFormat};
 use suisuiview_foundation::generation_info::{
     generation_info_from_user_comment, read_png_generation_info, GenerationInfo,
 };
@@ -17,18 +19,22 @@ pub struct ImageInfo {
     pub generation: Option<GenerationInfo>,
 }
 
+/// Size and color come from the image crate's decoder, so they are `None` for
+/// formats decoded elsewhere (HEIF, JPEG XL, camera RAW and others).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageSummary {
     pub format: Option<String>,
-    pub width: u32,
-    pub height: u32,
+    /// Width and height as stored, before any EXIF rotation.
+    pub dimensions: Option<(u32, u32)>,
     pub file_bytes: usize,
-    pub color_type: String,
-    pub channel_count: u8,
-    pub bits_per_pixel: u16,
+    pub color_type: Option<String>,
+    pub channel_count: Option<u8>,
+    pub bits_per_pixel: Option<u16>,
     pub bit_depth: Option<u16>,
-    pub has_alpha: bool,
+    pub has_alpha: Option<bool>,
     pub animation: Option<ImageAnimation>,
+    /// Why the decoder could not open the image: a damaged or unknown file.
+    pub decode_error: Option<PageError>,
 }
 
 /// Animation capability of the format; the app layer localizes it.
@@ -86,21 +92,40 @@ pub struct ImageExifTag {
 }
 
 pub fn analyze_image_info(bytes: &[u8]) -> Result<ImageInfo, String> {
-    let reader = ImageReader::new(BufReader::new(Cursor::new(bytes)))
-        .with_guessed_format()
-        .map_err(|error| error.to_string())?;
-    let format = reader.format();
-    let mut decoder = reader.into_decoder().map_err(|error| error.to_string())?;
-    let (width, height) = decoder.dimensions();
-    let original_color = decoder.original_color_type();
+    let foreign_format = detect_format(bytes).and_then(foreign_format_label);
+    let mut format = None;
+    let mut decoder = None;
+    let mut decode_error = None;
+    if foreign_format.is_none() {
+        let mut reader = ImageReader::new(BufReader::new(Cursor::new(bytes)));
+        if looks_like_tga(bytes) {
+            // Stays only when the guess below finds no signature.
+            reader.set_format(ImageFormat::Tga);
+        }
+        let reader = reader
+            .with_guessed_format()
+            .map_err(|error| error.to_string())?;
+        format = reader.format();
+        match reader.into_decoder() {
+            Ok(opened) => decoder = Some(opened),
+            Err(_) if format.is_none() => decode_error = Some(PageError::UnknownFormat),
+            Err(error) => decode_error = Some(PageError::Detail(error.to_string())),
+        }
+    }
+    let dimensions = decoder.as_ref().map(|decoder| decoder.dimensions());
+    let original_color = decoder
+        .as_ref()
+        .map(|decoder| decoder.original_color_type());
     let orientation = decoder
-        .orientation()
-        .ok()
+        .as_mut()
+        .and_then(|decoder| decoder.orientation().ok())
         .filter(|orientation| *orientation != Orientation::NoTransforms);
-    let (icc_profile, icc_profile_error) = match decoder.icc_profile() {
-        Ok(profile) => (profile, None),
-        Err(error) => (None, Some(IccProfileIssue::ReadFailed(error.to_string()))),
-    };
+    let (icc_profile, icc_profile_error) =
+        match decoder.as_mut().map(|decoder| decoder.icc_profile()) {
+            Some(Ok(profile)) => (profile, None),
+            Some(Err(error)) => (None, Some(IccProfileIssue::ReadFailed(error.to_string()))),
+            None => (None, None),
+        };
 
     let exif_bundle = read_exif_info(bytes, orientation);
     let png_info = if format == Some(ImageFormat::Png) {
@@ -137,16 +162,18 @@ pub fn analyze_image_info(bytes: &[u8]) -> Result<ImageInfo, String> {
 
     Ok(ImageInfo {
         summary: ImageSummary {
-            format: format.map(format_label),
-            width,
-            height,
+            format: format
+                .map(format_label)
+                .or_else(|| foreign_format.map(str::to_owned)),
+            dimensions,
             file_bytes: bytes.len(),
-            color_type: color_type_label(original_color).to_owned(),
-            channel_count: original_color.channel_count(),
-            bits_per_pixel: original_color.bits_per_pixel(),
-            bit_depth: bit_depth_per_channel(original_color),
-            has_alpha: has_alpha(original_color),
+            color_type: original_color.map(|color| color_type_label(color).to_owned()),
+            channel_count: original_color.map(|color| color.channel_count()),
+            bits_per_pixel: original_color.map(|color| color.bits_per_pixel()),
+            bit_depth: original_color.and_then(bit_depth_per_channel),
+            has_alpha: original_color.map(has_alpha),
             animation: animation_label(format, &color),
+            decode_error,
         },
         exif: exif_bundle.info,
         color,
@@ -274,6 +301,28 @@ fn icc_profile_name(profile_bytes: &[u8]) -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
+/// The label of a format the image crate does not read. Camera RAW is one of
+/// them although its TIFF structure opens there: that shows the small preview.
+fn foreign_format_label(format: DecoderFormat) -> Option<&'static str> {
+    match format {
+        DecoderFormat::Avif => Some("AVIF"),
+        DecoderFormat::Jxl => Some("JPEG XL"),
+        DecoderFormat::Svg => Some("SVG"),
+        DecoderFormat::Psd => Some("PSD"),
+        DecoderFormat::Clip => Some("CLIP"),
+        DecoderFormat::AiPdf => Some("AI"),
+        DecoderFormat::Heif => Some("HEIF"),
+        DecoderFormat::JpegXr => Some("JPEG XR"),
+        DecoderFormat::CameraRaw => Some("RAW"),
+        DecoderFormat::Jpeg
+        | DecoderFormat::Png
+        | DecoderFormat::Webp
+        | DecoderFormat::Gif
+        | DecoderFormat::Bmp
+        | DecoderFormat::Ico => None,
+    }
+}
+
 fn format_label(format: ImageFormat) -> String {
     match format {
         ImageFormat::Png => "PNG",
@@ -395,7 +444,10 @@ fn orientation_label(orientation: Orientation) -> String {
 #[cfg(test)]
 mod tests {
     use super::analyze_image_info;
-    use image::{codecs::jpeg::JpegEncoder, ExtendedColorType};
+    use image::{
+        codecs::{jpeg::JpegEncoder, tga::TgaEncoder},
+        ExtendedColorType,
+    };
     use png::{BitDepth, ColorType, Encoder};
 
     #[test]
@@ -429,11 +481,12 @@ mod tests {
         let info = analyze_image_info(&bytes).unwrap();
 
         assert_eq!(info.summary.format.as_deref(), Some("PNG"));
-        assert_eq!((info.summary.width, info.summary.height), (1, 1));
-        assert_eq!(info.summary.color_type, "RGB");
-        assert_eq!(info.summary.channel_count, 3);
+        assert_eq!(info.summary.dimensions, Some((1, 1)));
+        assert_eq!(info.summary.color_type.as_deref(), Some("RGB"));
+        assert_eq!(info.summary.channel_count, Some(3));
         assert_eq!(info.summary.bit_depth, Some(8));
-        assert!(!info.summary.has_alpha);
+        assert_eq!(info.summary.has_alpha, Some(false));
+        assert_eq!(info.summary.decode_error, None);
         assert_eq!(info.color.png_color_type.as_deref(), Some("RGB"));
     }
 
@@ -442,9 +495,70 @@ mod tests {
         let bytes = png_bytes(ColorType::Rgba, &[10, 20, 30, 128]);
         let info = analyze_image_info(&bytes).unwrap();
 
-        assert_eq!(info.summary.color_type, "RGBA");
-        assert_eq!(info.summary.channel_count, 4);
-        assert!(info.summary.has_alpha);
+        assert_eq!(info.summary.color_type.as_deref(), Some("RGBA"));
+        assert_eq!(info.summary.channel_count, Some(4));
+        assert_eq!(info.summary.has_alpha, Some(true));
+    }
+
+    #[test]
+    fn formats_decoded_elsewhere_still_show_their_label_and_exif() {
+        let heif = analyze_image_info(&heif_with_exif()).unwrap();
+        assert_eq!(heif.summary.format.as_deref(), Some("HEIF"));
+        assert_eq!(heif.summary.dimensions, None);
+        assert_eq!(heif.summary.color_type, None);
+        assert_eq!(heif.summary.decode_error, None);
+        let make = heif.exif.camera_make.unwrap();
+        assert!(make.contains("Cam"), "{make}");
+
+        // The TIFF part of a camera RAW describes the small preview. A camera
+        // make beside sub-IFDs is what tells the two apart.
+        let raw = tiff(&[
+            (0x0100, 3, 1, [160, 0, 0, 0]),
+            (0x0101, 3, 1, [120, 0, 0, 0]),
+            MAKE,
+            (0x014A, 4, 1, [0; 4]),
+        ]);
+        let raw = analyze_image_info(&raw).unwrap();
+        assert_eq!(raw.summary.format.as_deref(), Some("RAW"));
+        assert_eq!(raw.summary.dimensions, None);
+        assert_eq!(raw.summary.decode_error, None);
+        assert!(raw.exif.camera_make.is_some());
+
+        let svg = analyze_image_info(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+        assert_eq!(svg.summary.format.as_deref(), Some("SVG"));
+        assert_eq!(svg.summary.decode_error, None);
+    }
+
+    #[test]
+    fn a_damaged_image_shows_what_is_left_and_the_reason() {
+        let mut bytes = png_bytes(ColorType::Rgb, &[10, 20, 30]);
+        bytes.truncate(20);
+
+        let info = analyze_image_info(&bytes).unwrap();
+
+        assert_eq!(info.summary.format.as_deref(), Some("PNG"));
+        assert_eq!(info.summary.file_bytes, 20);
+        assert_eq!(info.summary.dimensions, None);
+        assert!(info.summary.decode_error.is_some());
+
+        let noise = analyze_image_info(b"broken").unwrap();
+        assert_eq!(
+            noise.summary.decode_error,
+            Some(super::PageError::UnknownFormat)
+        );
+    }
+
+    #[test]
+    fn tga_is_read_although_it_has_no_signature() {
+        let mut bytes = Vec::new();
+        TgaEncoder::new(&mut bytes)
+            .encode(&[1, 2, 3], 1, 1, ExtendedColorType::Rgb8)
+            .unwrap();
+
+        let info = analyze_image_info(&bytes).unwrap();
+
+        assert_eq!(info.summary.format.as_deref(), Some("TGA"));
+        assert_eq!(info.summary.dimensions, Some((1, 1)));
     }
 
     #[test]
@@ -463,7 +577,7 @@ mod tests {
         let info = analyze_image_info(&bytes).unwrap();
 
         assert_eq!(info.summary.format.as_deref(), Some("JPEG"));
-        assert_eq!((info.summary.width, info.summary.height), (1, 1));
+        assert_eq!(info.summary.dimensions, Some((1, 1)));
         assert!(info.exif.orientation.is_some());
         assert!(info.exif_tags.iter().any(|tag| tag.tag == "Orientation"));
     }
@@ -478,6 +592,49 @@ mod tests {
             writer.write_image_data(data).unwrap();
         }
         bytes
+    }
+
+    /// Tag, type, count and value of one TIFF entry.
+    type TiffEntry = (u16, u16, u32, [u8; 4]);
+    const MAKE: TiffEntry = (0x010F, 2, 4, *b"Cam\0");
+
+    fn tiff(entries: &[TiffEntry]) -> Vec<u8> {
+        let mut bytes = b"II*\0\x08\0\0\0".to_vec();
+        bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for (tag, kind, count, value) in entries {
+            bytes.extend_from_slice(&tag.to_le_bytes());
+            bytes.extend_from_slice(&kind.to_le_bytes());
+            bytes.extend_from_slice(&count.to_le_bytes());
+            bytes.extend_from_slice(value);
+        }
+        bytes.extend_from_slice(&[0; 4]);
+        bytes
+    }
+
+    /// A HEIF file that holds nothing but its Exif item.
+    fn heif_with_exif() -> Vec<u8> {
+        let boxed = |kind: &[u8; 4], body: &[u8]| {
+            let mut bytes = (body.len() as u32 + 8).to_be_bytes().to_vec();
+            bytes.extend_from_slice(kind);
+            bytes.extend_from_slice(body);
+            bytes
+        };
+        // Item 1 is of type Exif and fills the whole `idat` box.
+        let infe = boxed(b"infe", b"\x02\0\0\0\0\x01\0\0Exif\0");
+        let mut iinf = b"\0\0\0\0\0\x01".to_vec();
+        iinf.extend_from_slice(&infe);
+        let iloc = b"\x01\0\0\0\0\0\0\x01\0\x01\0\x01\0\0\0\x01";
+        // The TIFF data starts right after its 4-byte offset.
+        let mut idat = vec![0; 4];
+        idat.extend_from_slice(&tiff(&[MAKE]));
+
+        let mut meta = vec![0; 4];
+        meta.extend_from_slice(&boxed(b"iinf", &iinf));
+        meta.extend_from_slice(&boxed(b"iloc", iloc));
+        meta.extend_from_slice(&boxed(b"idat", &idat));
+        let mut heif = boxed(b"ftyp", b"heic\0\0\0\0mif1heic");
+        heif.extend_from_slice(&boxed(b"meta", &meta));
+        heif
     }
 
     fn jpeg_with_exif_orientation() -> Vec<u8> {

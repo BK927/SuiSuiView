@@ -2,6 +2,7 @@ use super::super::SuiSuiViewApp;
 use super::icons;
 use super::top_bar::{icon_button, toolbar_separator};
 use super::top_bar_groups::{responsive_top_bar_layout, TopBarGroup};
+use crate::core::state::CommandId;
 
 const TOP_BAR_ACTION_BUTTON_COUNT: f32 = 3.0;
 const BACK_TO_LIST_WIDTH: f32 = 44.0;
@@ -109,7 +110,7 @@ impl SuiSuiViewApp {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add(icon_button(icons::INFO, icons::IconStyle::Regular, 19.0))
-                .on_hover_text(i18n.text("topbar.info"))
+                .on_hover_text(self.label_with_key(&i18n.text("topbar.info"), CommandId::OpenAbout))
                 .clicked()
             {
                 self.open_about_window();
@@ -120,7 +121,9 @@ impl SuiSuiViewApp {
                     icons::IconStyle::Regular,
                     20.0,
                 ))
-                .on_hover_text(i18n.text("topbar.settings"))
+                .on_hover_text(
+                    self.label_with_key(&i18n.text("topbar.settings"), CommandId::OpenSettings),
+                )
                 .clicked()
             {
                 self.settings_open = true;
