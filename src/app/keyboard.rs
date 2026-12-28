@@ -6,6 +6,7 @@ use super::commands::{
 use super::{platform, SuiSuiViewApp, ViewMode};
 use crate::core::formats::OPENABLE_FILE_EXTENSIONS;
 use crate::core::worker::NavigationDirection;
+use egui::text_selection::LabelSelectionState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum KeyboardLayer {
@@ -223,6 +224,9 @@ impl SuiSuiViewApp {
     /// and shares the pointer-driven `apply_command` path.
     fn apply_keyboard_command(&mut self, ctx: &egui::Context, command: AppCommand, repeat: bool) {
         match command {
+            // egui copies the text selected in a window on the same key; the
+            // page would be ready later and replace it.
+            AppCommand::CopyPageImage if LabelSelectionState::load(ctx).has_selection() => {}
             AppCommand::NextBook if repeat => self.open_sibling_book_repeat(1),
             AppCommand::PreviousBook if repeat => self.open_sibling_book_repeat(-1),
             AppCommand::NextPage | AppCommand::PreviousPage | AppCommand::ForceMovePages(_)

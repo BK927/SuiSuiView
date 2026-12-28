@@ -60,7 +60,7 @@ fn renders_at_the_display_target_long_edge() {
         50,
         r##"<rect width="100" height="50" fill="#ff0000"/>"##,
     );
-    let decoded = decode_svg(&source, 1024).unwrap();
+    let decoded = decode_svg(&source, 1024).unwrap().0;
     assert_eq!((decoded.width, decoded.height), (1024, 512));
     assert_eq!(pixel(&decoded, 512, 256), [255, 0, 0, 255]);
 
@@ -70,7 +70,7 @@ fn renders_at_the_display_target_long_edge() {
         24,
         r##"<circle cx="12" cy="12" r="12" fill="#00ff00"/>"##,
     );
-    let decoded = decode_svg(&icon, 2048).unwrap();
+    let decoded = decode_svg(&icon, 2048).unwrap().0;
     assert_eq!((decoded.width, decoded.height), (2048, 2048));
     assert_eq!(pixel(&decoded, 1024, 1024), [0, 255, 0, 255]);
 }
@@ -79,7 +79,7 @@ fn renders_at_the_display_target_long_edge() {
 fn view_box_without_size_uses_its_aspect_ratio() {
     let source =
         format!(r##"<svg {SVG_NS} viewBox="0 0 30 60"><rect width="30" height="60"/></svg>"##);
-    let decoded = decode_svg(source.as_bytes(), 1200).unwrap();
+    let decoded = decode_svg(source.as_bytes(), 1200).unwrap().0;
     assert_eq!((decoded.width, decoded.height), (600, 1200));
 }
 
@@ -90,13 +90,13 @@ fn translucent_paint_comes_out_as_straight_alpha() {
         10,
         r##"<rect width="10" height="10" fill="#0000ff" fill-opacity="0.5"/>"##,
     );
-    let decoded = decode_svg(&source, 1024).unwrap();
+    let decoded = decode_svg(&source, 1024).unwrap().0;
     let [red, green, blue, alpha] = pixel(&decoded, 500, 500);
     assert_eq!((red, green), (0, 0));
     assert!(blue >= 254, "blue {blue} should be unpremultiplied");
     assert!((127..=129).contains(&alpha), "alpha {alpha}");
     // Outside any shape the canvas stays transparent.
-    let empty = decode_svg(&svg(10, 10, ""), 1024).unwrap();
+    let empty = decode_svg(&svg(10, 10, ""), 1024).unwrap().0;
     assert_eq!(pixel(&empty, 5, 5), [0, 0, 0, 0]);
 }
 
@@ -124,7 +124,7 @@ fn external_image_references_are_never_loaded() {
             10,
             &format!(r#"<image href="{href}" x="0" y="0" width="10" height="10"/>"#),
         );
-        let decoded = decode_svg(&source, 1024).unwrap();
+        let decoded = decode_svg(&source, 1024).unwrap().0;
         assert_eq!(pixel(&decoded, 500, 500), [0, 0, 0, 0], "{href}");
     }
 }
@@ -140,7 +140,7 @@ fn embedded_data_images_still_render() {
         10,
         &format!(r#"<image xlink:href="{href}" width="10" height="10"/>"#),
     );
-    let decoded = decode_svg(&source, 1024).unwrap();
+    let decoded = decode_svg(&source, 1024).unwrap().0;
     assert_eq!(pixel(&decoded, 500, 500), [0, 0, 255, 255]);
 
     // Nested SVGZ in a data URL is refused rather than inflated unbounded.
@@ -154,7 +154,7 @@ fn embedded_data_images_still_render() {
         10,
         &format!(r#"<image href="data:image/svg+xml;base64,{nested}" width="10" height="10"/>"#),
     );
-    let decoded = decode_svg(&source, 1024).unwrap();
+    let decoded = decode_svg(&source, 1024).unwrap().0;
     assert_eq!(pixel(&decoded, 500, 500), [0, 0, 0, 0]);
 }
 
@@ -163,7 +163,7 @@ fn svgz_decodes_and_its_inflation_is_bounded() {
     let source = svg(20, 10, r##"<rect width="20" height="10" fill="#00ff00"/>"##);
     let compressed = gzip(&source);
     assert_eq!(detect_format(&compressed), Some(DecoderFormat::Svg));
-    let decoded = decode_svg(&compressed, 1024).unwrap();
+    let decoded = decode_svg(&compressed, 1024).unwrap().0;
     assert_eq!((decoded.width, decoded.height), (1024, 512));
     assert_eq!(pixel(&decoded, 100, 100), [0, 255, 0, 255]);
 
@@ -357,7 +357,7 @@ fn text_renders_with_system_fonts() {
         60,
         r#"<text x="10" y="45" font-family="sans-serif" font-size="40" fill="black">SuiSui</text>"#,
     );
-    let decoded = decode_svg(&source, 1024).unwrap();
+    let decoded = decode_svg(&source, 1024).unwrap().0;
     let painted = decoded
         .pixels
         .as_chunks::<4>()

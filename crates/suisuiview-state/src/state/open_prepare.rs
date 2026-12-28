@@ -10,7 +10,7 @@
 //! symlink is retargeted), so treating canonical aliases as proof would let an
 //! otherwise current revision miss a newly ambiguous candidate.
 
-use super::bookmarks::{page_bookmark_order, path_key};
+use super::bookmarks::{page_bookmark_order, path_key, place_to_go_on};
 use super::persistence::{apply_global_reading_position, merge_reading_record, newest_position};
 use super::storage::{self, records, TxError};
 use super::{
@@ -320,11 +320,7 @@ impl StateStore {
             .is_some_and(|record| !record.page_bookmarks.is_empty());
         let reading_position = record.as_ref().and_then(|record| {
             if allow_identity_match {
-                record
-                    .path_positions
-                    .values()
-                    .max_by_key(|position| position.updated_at)
-                    .cloned()
+                place_to_go_on(&record.path_positions, &wanted)
             } else {
                 record.path_positions.get(&wanted).cloned()
             }

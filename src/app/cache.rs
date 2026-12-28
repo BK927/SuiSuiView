@@ -9,8 +9,8 @@ use crate::core::state::{
     CpuScaleFilter, FitMode, WgpuDownscaleMethod, WgpuScalePlan, WgpuUpscaleMethod,
 };
 use crate::core::worker::{
-    clamp_target_long_edge, preview_prefetch_indices, CachedPageKey, CachedPageRef, DecodeOptions,
-    NavigationDirection, PreparedTargetIntent, FULL_QUALITY_PREFETCH_BACKWARD_PAGES,
+    clamp_target_long_edge, preview_prefetch_indices, CachedPageKey, CachedPageRef, DecodeBackend,
+    DecodeOptions, NavigationDirection, PreparedTargetIntent, FULL_QUALITY_PREFETCH_BACKWARD_PAGES,
     FULL_QUALITY_PREFETCH_FORWARD_PAGES, MAX_TARGET_LONG_EDGE, PREVIEW_TARGET_LONG_EDGE,
 };
 use egui::{Rect, TextureHandle};
@@ -98,6 +98,11 @@ impl SuiSuiViewApp {
         &self,
         key: PageCacheKey,
     ) -> TextureSampling {
+        // A drawing has no pixels to inspect: its canvas is finer than its size.
+        let page = self.session.decoded_pages.peek(&key);
+        if page.is_some_and(|page| page.decode_backend == DecodeBackend::Resvg) {
+            return TextureSampling::Linear;
+        }
         TextureSampling::for_target_intent(
             self.prepared_target_intent_for_target(key.target_long_edge),
         )

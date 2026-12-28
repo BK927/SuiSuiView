@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use suisuiview_foundation::formats::is_image_page_name;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookRecord {
@@ -166,6 +167,32 @@ pub enum BookRecordAdoption {
 
 pub(super) fn path_key(path: &Path) -> String {
     path.to_string_lossy().to_string()
+}
+
+/// Where a book goes on, whichever of its paths it was read under last. An
+/// image opened by itself is a page of its folder's book and leaves a place
+/// under its own path. Such a look must not move a place that was reached by
+/// opening the folder, wherever the folder lies by now. An image opened again,
+/// and a folder known only through its images, go on from the newest.
+pub(super) fn place_to_go_on(
+    positions: &BTreeMap<String, ReadingPosition>,
+    wanted: &str,
+) -> Option<ReadingPosition> {
+    let newest = |also_images: bool| {
+        positions
+            .iter()
+            .filter(|(path, _)| also_images || *path == wanted || !is_image_page_name(path))
+            .max_by_key(|(_, position)| position.updated_at)
+            .map(|(_, position)| position.clone())
+    };
+    // A folder can be named like an image.
+    let holds_a_known_page = positions
+        .keys()
+        .any(|path| Path::new(path).parent() == Some(Path::new(wanted)));
+    if is_image_page_name(wanted) && !holds_a_known_page {
+        return newest(true);
+    }
+    newest(false).or_else(|| newest(true))
 }
 
 impl StateStore {

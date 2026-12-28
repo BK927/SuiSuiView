@@ -3,21 +3,25 @@ use super::{clamp_target_long_edge, DecodeBackend, DecodeOptions, PageError, Pre
 use crate::codecs::svg as decoder_backend;
 
 /// SVG pages render straight at the display target; the RGBA path only
-/// resizes when the renderer's pixel cap kept the canvas smaller.
+/// resizes when the renderer's pixel cap kept the canvas smaller. Their own
+/// size is the document's: with the canvas for it, 100 % changed at each render.
 pub(super) fn prepare_svg(
     bytes: &[u8],
     target_long_edge: u32,
     options: DecodeOptions,
 ) -> Result<PreparedPage, PageError> {
     let target_long_edge = clamp_target_long_edge(target_long_edge);
-    let decoded = decoder_backend::decode_svg(bytes, target_long_edge)?;
-    prepare_decoded_rgba(
+    let (decoded, [width, height]) = decoder_backend::decode_svg(bytes, target_long_edge)?;
+    let mut page = prepare_decoded_rgba(
         decoded,
         target_long_edge,
         options,
         DecodeBackend::Resvg,
         bytes.len(),
-    )
+    )?;
+    page.original_width = width;
+    page.original_height = height;
+    Ok(page)
 }
 
 #[cfg(test)]
@@ -30,11 +34,19 @@ mod tests {
 
     #[test]
     fn svg_pages_render_at_the_requested_target() {
-        let page = prepare_image(DRAWING, 1500).unwrap();
-        assert_eq!(page.decode_backend, DecodeBackend::Resvg);
-        assert_eq!((page.display_width, page.display_height), (1500, 500));
-        assert_eq!((page.original_width, page.original_height), (1500, 500));
-        assert_eq!(&page.pixels.as_slice()[..4], &[0x12, 0x34, 0x56, 255]);
+        for (target, height) in [(1500, 500), (3000, 1000)] {
+            let page = prepare_image(DRAWING, target).unwrap();
+            assert_eq!(page.decode_backend, DecodeBackend::Resvg);
+            assert_eq!(page.image_size(), [target as usize, height]);
+            // Whatever it is rendered at, its own size stays.
+            assert_eq!((page.original_width, page.original_height), (300, 100));
+            assert_eq!(&page.pixels.as_slice()[..4], &[0x12, 0x34, 0x56, 255]);
+        }
+
+        // An icon still fills the window, in its own proportions.
+        let icon = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 0.5"><rect width="1" height="1"/></svg>"##;
+        let page = prepare_image(icon, 1500).unwrap();
+        assert_eq!((page.original_width, page.original_height), (256, 128));
     }
 
     #[test]

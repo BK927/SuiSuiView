@@ -157,3 +157,30 @@ fn a_thread_that_cannot_start_wakes_the_ui_to_show_the_error() {
         BackgroundJobError::Start("no threads left".to_owned())
     );
 }
+
+/// Ctrl+C twice and then closing the app: the second copy is the one wanted.
+#[test]
+fn the_latest_work_can_still_end_when_the_app_closes() {
+    let ctx = egui::Context::default();
+    let done = Arc::new(AtomicUsize::new(0));
+    let mut job = BackgroundJob::default();
+    for step in [1, 10] {
+        let done = Arc::clone(&done);
+        job.request(&ctx, move || {
+            std::thread::sleep(Duration::from_millis(30));
+            done.fetch_add(step, Ordering::SeqCst);
+        });
+    }
+    job.finish_within(Duration::from_secs(5));
+    assert_eq!(done.load(Ordering::SeqCst), 11);
+
+    // Work that hangs does not keep the app open.
+    let (release, held) = crossbeam_channel::bounded::<()>(1);
+    job.request(&ctx, move || {
+        let _ = held.recv();
+    });
+    let started = Instant::now();
+    job.finish_within(Duration::from_millis(50));
+    assert!(started.elapsed() < Duration::from_secs(4));
+    drop(release);
+}

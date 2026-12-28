@@ -27,6 +27,7 @@ mod cache;
 mod catalog;
 mod commands;
 mod context_menu;
+mod copy;
 mod debug_compare;
 mod delete_dialog;
 mod deletion;
@@ -268,6 +269,7 @@ pub struct SuiSuiViewApp {
     plugin_window: Option<add_plugin::PluginWindow>,
     /// The print dialog and job, while open; the slideshow waits for it.
     print_job: print::PrintJob,
+    copy_job: copy::CopyJob,
     /// A delete of the current file still running; input waits for it.
     delete_job: Option<deletion::DeleteJob>,
     gpu_effects_available: bool,
@@ -453,6 +455,7 @@ impl SuiSuiViewApp {
             page_tools: external_tool::PageTools::current(),
             plugin_window: None,
             print_job: Default::default(),
+            copy_job: Default::default(),
             delete_job: None,
             // Both stages start on Glow; the WGPU stage patches these in
             // `begin_handoff` once its render state is available.
@@ -897,51 +900,6 @@ impl SuiSuiViewApp {
         }
     }
 
-    fn copy_current_path(&mut self) {
-        let i18n = self.i18n();
-        let page = self.session.current_page;
-        let Some(text) = self
-            .session
-            .source
-            .as_ref()
-            .and_then(|source| source.page_display_path(page))
-        else {
-            self.notify(i18n.text("status.copy_path_none"));
-            return;
-        };
-        self.notify(match platform::copy_text_to_clipboard(&text) {
-            Ok(()) => i18n.text("status.copy_path_done"),
-            Err(error) => i18n.with_vars("status.copy_path_failed", &[("error", error)]),
-        });
-    }
-
-    fn copy_current_page_image(&mut self) {
-        let i18n = self.i18n();
-        let Some(image) =
-            self.effected_page_image(self.session.current_page, self.session.target_long_edge)
-        else {
-            self.notify(i18n.text("status.copy_page_not_ready"));
-            return;
-        };
-        self.notify(match platform::copy_color_image_to_clipboard(&image) {
-            Ok(()) => i18n.text("status.copy_page_done"),
-            Err(error) => i18n.with_vars("status.copy_page_failed", &[("error", error)]),
-        });
-    }
-
-    fn copy_current_spread_image(&mut self) {
-        let i18n = self.i18n();
-        let indices = self.spread_indices();
-        let Some(image) = self.compose_spread_image(&indices, self.session.target_long_edge) else {
-            self.notify(i18n.text("status.copy_display_not_ready"));
-            return;
-        };
-        self.notify(match platform::copy_color_image_to_clipboard(&image) {
-            Ok(()) => i18n.text("status.copy_display_done"),
-            Err(error) => i18n.with_vars("status.copy_display_failed", &[("error", error)]),
-        });
-    }
-
     #[cfg(feature = "perf-diagnostics")]
     fn drive_auto_page_turn_diagnostics(&mut self, ctx: &egui::Context) {
         let Some(driver) = self.auto_page_turn_driver.as_mut() else {
@@ -982,6 +940,7 @@ impl Drop for SuiSuiViewApp {
             .is_none_or(BookmarkThumbnails::request_shutdown);
         self.wait_for_delete_before_exit();
         self.flush_deferred_state_save();
+        self.finish_copy_before_exit();
         perf::record_app_shutdown(
             shutdown_started,
             self.session.source.is_some(),

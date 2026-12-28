@@ -4,7 +4,7 @@
 //! `impl StateStore` blocks are `book_cache.rs`, `persistence.rs` and
 //! `bookmarks.rs`.
 
-use super::bookmarks::path_key;
+use super::bookmarks::{path_key, place_to_go_on};
 use super::now_unix_nanos;
 use super::persistence::write_record_locked;
 use super::storage::{self, records, startup, Db, Layout};
@@ -115,14 +115,11 @@ impl StateStore {
         allow_identity_match: bool,
     ) -> Option<ReadingPosition> {
         let record = self.read_book_record(book_id)?;
+        let wanted = path_key(path);
         if allow_identity_match {
-            return record
-                .path_positions
-                .values()
-                .max_by_key(|position| position.updated_at)
-                .cloned();
+            return place_to_go_on(&record.path_positions, &wanted);
         }
-        record.path_positions.get(path_key(path).as_str()).cloned()
+        record.path_positions.get(&wanted).cloned()
     }
 
     pub fn settings(&self) -> &AppSettings {

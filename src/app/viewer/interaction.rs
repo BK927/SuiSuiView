@@ -3,7 +3,7 @@ use super::{ViewMode, SPREAD_GAP_POINTS};
 use crate::app::commands::command_for_mouse_gesture;
 use crate::app::{perf, ui, SuiSuiViewApp};
 use crate::core::effects::transformed_page_size;
-use crate::core::state::{FitMode, MouseGesture, WheelMode};
+use crate::core::state::{FitMode, MouseGesture, ReadingDirection, WheelMode};
 use crate::core::worker::{
     clamp_navigation_target_long_edge, clamp_target_long_edge, NavigationDirection,
 };
@@ -22,10 +22,15 @@ use wheel::{route_wheel_scroll, WheelBehavior, WheelScrollRoute};
 /// the exact new target is applied in a single re-prepare burst.
 const VIEW_TARGET_SETTLE_DELAY: Duration = Duration::from_millis(250);
 
+struct PageArrow {
+    on_left: bool,
+    direction: NavigationDirection,
+    button: Rect,
+}
+
 impl SuiSuiViewApp {
-    /// The page arrow shown for the pointer's place in the viewer, with its
-    /// button rect.
-    fn page_arrow(&self, ctx: &egui::Context, rect: Rect) -> Option<(NavigationDirection, Rect)> {
+    /// The page arrow shown for the pointer's place in the viewer.
+    fn page_arrow(&self, ctx: &egui::Context, rect: Rect) -> Option<PageArrow> {
         if !self.settings.show_page_arrows
             || self.session.source.is_none()
             || self.delete_in_progress()
@@ -34,25 +39,30 @@ impl SuiSuiViewApp {
         }
         let pointer_pos = ctx.pointer_hover_pos().filter(|pos| rect.contains(*pos))?;
         let zone_width = rect.width().clamp(56.0, 96.0);
-        let direction = if pointer_pos.x <= rect.left() + zone_width {
-            NavigationDirection::Backward
+        let on_left = if pointer_pos.x <= rect.left() + zone_width {
+            true
         } else if pointer_pos.x >= rect.right() - zone_width {
-            NavigationDirection::Forward
+            false
         } else {
             return None;
         };
-        let button_rect = Rect::from_center_size(
-            egui::pos2(
-                if direction == NavigationDirection::Backward {
-                    rect.left() + 42.0
-                } else {
-                    rect.right() - 42.0
-                },
-                rect.center().y,
-            ),
-            egui::vec2(52.0, 76.0),
-        );
-        Some((direction, button_rect))
+        // Beside a spread read from the right the next pages lie to the left, as
+        // the seek bar shows them. The keys keep their documented meaning.
+        let mirrored = self.view_mode.reading_direction() == Some(ReadingDirection::RightToLeft);
+        let x = if on_left {
+            rect.left() + 42.0
+        } else {
+            rect.right() - 42.0
+        };
+        Some(PageArrow {
+            on_left,
+            direction: if on_left == mirrored {
+                NavigationDirection::Forward
+            } else {
+                NavigationDirection::Backward
+            },
+            button: Rect::from_center_size(egui::pos2(x, rect.center().y), egui::vec2(52.0, 76.0)),
+        })
     }
 
     /// The page arrow clicked in this pass. The arrow is painted, not a
@@ -69,8 +79,8 @@ impl SuiSuiViewApp {
             .clicked()
             .then(|| viewer.interact_pointer_pos())
             .flatten()?;
-        let (direction, button_rect) = self.page_arrow(ctx, viewer.rect)?;
-        button_rect.contains(clicked_at).then_some(direction)
+        let arrow = self.page_arrow(ctx, viewer.rect)?;
+        arrow.button.contains(clicked_at).then_some(arrow.direction)
     }
 
     pub(in crate::app) fn paint_page_arrows(
@@ -79,20 +89,21 @@ impl SuiSuiViewApp {
         painter: &egui::Painter,
         viewer: &egui::Response,
     ) {
-        let Some((direction, button_rect)) = self.page_arrow(ctx, viewer.rect) else {
+        let Some(arrow) = self.page_arrow(ctx, viewer.rect) else {
             return;
         };
-        let icon = match direction {
-            NavigationDirection::Backward => ui::icons::CHEVRON_LEFT,
-            NavigationDirection::Forward => ui::icons::CHEVRON_RIGHT,
+        let icon = if arrow.on_left {
+            ui::icons::CHEVRON_LEFT
+        } else {
+            ui::icons::CHEVRON_RIGHT
         };
         painter.rect_filled(
-            button_rect,
+            arrow.button,
             8.0,
             Color32::from_rgba_unmultiplied(18, 20, 24, 180),
         );
         painter.text(
-            button_rect.center(),
+            arrow.button.center(),
             Align2::CENTER_CENTER,
             icon,
             ui::icons::icon_font(ui::icons::IconStyle::Regular, 32.0),
@@ -873,6 +884,24 @@ mod tests {
 
         assert_eq!(app.session.current_page, 1);
         assert!(app.session.pending_page_turn.is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Read from the right, the next pages lie to the left.
+    #[test]
+    fn page_arrows_follow_the_side_the_pages_lie_on() {
+        let dir = temp_test_dir("page-arrow-mirror");
+        let (mut app, ctx, _) = strip_test_app(&dir, "mirror-book", 9, false);
+        app.view_mode = ViewMode::DoubleRightToLeft;
+        let left_arrow = egui::pos2(42.0, NEXT_ARROW.y);
+        click_viewer(&mut app, &ctx, left_arrow, 1.0, false);
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(2));
+
+        app.clear_pending_page_turns();
+        app.session.current_page = 4;
+        click_viewer(&mut app, &ctx, NEXT_ARROW, 3.0, false);
+        assert_eq!(app.session.pending_page_turn.map(|p| p.target), Some(2));
+        drop(app);
         let _ = fs::remove_dir_all(&dir);
     }
 

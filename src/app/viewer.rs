@@ -9,7 +9,7 @@ use crate::core::effects::{
 };
 use crate::core::source::BookSource;
 use crate::core::state::{FitMode, PageTransitionStyle};
-use crate::core::worker::MAX_TARGET_LONG_EDGE;
+use crate::core::worker::{DecodeBackend, MAX_TARGET_LONG_EDGE};
 use egui::{
     self, Align2, Color32, ColorImage, FontId, ImageData, Pos2, Rect, Sense, Stroke, StrokeKind,
     Vec2,
@@ -555,6 +555,9 @@ impl SuiSuiViewApp {
                 // treat it as nearest so the kernel never smooths an inspection page.
                 let sampling = render_info
                     .map(|info| {
+                        if info.decode_backend == DecodeBackend::Resvg {
+                            return TextureSampling::Linear;
+                        }
                         TextureSampling::for_target_intent(
                             self.prepared_target_intent_for_target(info.target_long_edge),
                         )

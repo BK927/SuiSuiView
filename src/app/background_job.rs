@@ -108,6 +108,22 @@ impl<T: Send + 'static> BackgroundJob<T> {
         }
     }
 
+    /// Gives the latest work up to `limit` to end. Only for the end of the app:
+    /// the caller's thread stands still meanwhile.
+    pub(in crate::app) fn finish_within(&mut self, limit: std::time::Duration) {
+        let deadline = std::time::Instant::now() + limit;
+        while self.pending() {
+            let Some((_, result)) = self.running.take() else {
+                return;
+            };
+            if result.recv_deadline(deadline).is_err() {
+                return;
+            }
+            // It may have been an older one that the latest waited for.
+            self.start_queued();
+        }
+    }
+
     pub(in crate::app) fn pending(&self) -> bool {
         self.queued.is_some()
             || self

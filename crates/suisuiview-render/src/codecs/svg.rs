@@ -25,6 +25,8 @@ use suisuiview_foundation::decoder_backend::{ensure_backend_rgba_budget, Decoded
 const MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
 /// Longest rendered edge, whatever the target asks for.
 const MAX_RENDER_LONG_EDGE: u32 = 8192;
+const MIN_OWN_LONG_EDGE: f32 = 256.0;
+const MAX_OWN_LONG_EDGE: f32 = 4096.0;
 /// Rendered canvas pixels (128 MiB of RGBA).
 const MAX_RENDER_PIXELS: u64 = 32 * 1024 * 1024;
 /// Pixels of one embedded raster image; larger ones are left out.
@@ -52,7 +54,11 @@ const FILTER_WORK: f64 = 3.0;
 
 static SYSTEM_FONTS: LazyLock<FontdbResolver> = LazyLock::new(FontdbResolver::system);
 
-pub fn decode_svg(bytes: &[u8], target_long_edge: u32) -> Result<DecodedRgba, String> {
+/// The drawing at the target's size, and the size that counts as 100 %.
+pub fn decode_svg(
+    bytes: &[u8],
+    target_long_edge: u32,
+) -> Result<(DecodedRgba, [usize; 2]), String> {
     let source = svg_source(bytes)?;
     let tree = parse(&source)?;
     let size = tree.size();
@@ -69,7 +75,17 @@ pub fn decode_svg(bytes: &[u8], target_long_edge: u32) -> Result<DecodedRgba, St
         &mut pixmap.as_mut(),
     );
     // Pages are straight-alpha RGBA.
-    DecodedRgba::new(width, height, pixmap.take_demultiplied())
+    let canvas = DecodedRgba::new(width, height, pixmap.take_demultiplied())?;
+    Ok((canvas, own_size(size.width(), size.height())))
+}
+
+/// The document's size, within limits. Icons are written 16 or 24 units large
+/// and other drawings in any unit at all, which says nothing about how large
+/// they are meant to be seen, but fitting and zooming count from this size.
+fn own_size(width: f32, height: f32) -> [usize; 2] {
+    let long_edge = width.max(height);
+    let scale = long_edge.clamp(MIN_OWN_LONG_EDGE, MAX_OWN_LONG_EDGE) / long_edge;
+    [width, height].map(|side| (side * scale).round().max(1.0) as usize)
 }
 
 /// The SVG text: SVGZ is inflated here, with a bound, rather than by usvg.

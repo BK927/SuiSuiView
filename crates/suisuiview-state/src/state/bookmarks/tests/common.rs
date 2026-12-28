@@ -183,6 +183,54 @@ fn reading_position_can_use_identity_or_exact_path() {
     assert_eq!(identity.manual_zoom, Some(1.5));
 }
 
+/// Looking at the cover of a folder must not lose the place in it.
+#[test]
+fn one_image_does_not_move_the_place_of_its_folder() {
+    let mut store = test_store("place-of-a-folder");
+    let place = |store: &StateStore, path: &str| {
+        let position = store.reading_position("folder-1", Path::new(path), true);
+        position.unwrap().last_page
+    };
+    let folder = "C:/books/folder";
+    let cover = "C:/books/folder/001.jpg";
+
+    // Known only through its images, the folder goes on from the last one.
+    save_page(&mut store, "folder-1", cover, 12);
+    assert_eq!(place(&store, folder), 12);
+
+    save_page(&mut store, "folder-1", folder, 15);
+    save_page(&mut store, "folder-1", cover, 0);
+    assert_eq!(place(&store, folder), 15);
+    // Moved elsewhere it is still the same book, also after a look at a page
+    // in the new place.
+    let moved = "D:/moved/folder";
+    assert_eq!(place(&store, moved), 15);
+    save_page(&mut store, "folder-1", "D:/moved/folder/002.jpg", 1);
+    assert_eq!(place(&store, moved), 15);
+    // A copy inside the folder has a place of its own.
+    save_page(&mut store, "folder-1", "C:/books/folder/copy", 18);
+    assert_eq!(place(&store, "C:/books/folder/copy"), 18);
+    // An image opens the way the book was seen last.
+    save_page(&mut store, "folder-1", cover, 0);
+    assert_eq!(place(&store, "C:/books/folder/003.jpg"), 0);
+
+    // The open itself asks once more, inside its transaction.
+    let background = store.fork_for_background();
+    let hint = background
+        .discover_book_record_adoption("folder-1", Path::new(folder))
+        .unwrap();
+    let prepared = store
+        .prepare_book_for_open_from_hint("folder-1", Path::new(folder), true, hint)
+        .unwrap();
+    assert_eq!(prepared.reading_position.unwrap().last_page, 18);
+
+    // Named like an image, it is a folder all the same.
+    save_page(&mut store, "folder-2", "C:/art/poster.psd", 9);
+    save_page(&mut store, "folder-2", "C:/art/poster.psd/001.jpg", 0);
+    let poster = store.reading_position("folder-2", Path::new("C:/art/poster.psd"), true);
+    assert_eq!(poster.unwrap().last_page, 9);
+}
+
 #[test]
 fn all_page_bookmarks_and_clear_all_keep_book_records() {
     let mut store = test_store("all-page-bookmarks");

@@ -241,7 +241,9 @@ copy, delete, and window actions.
 In a book with several pages, move the pointer to the bottom of the viewer for a
 bar that jumps to any page (Settings > View turns it off). The page number in the
 top bar does the same: click it, type a page and press `Enter`, or drag it. In
-fullscreen the top bar appears only while the pointer is at the top. At the end
+fullscreen the top bar appears only while the pointer is at the top. The arrows
+at the left and right edge turn pages too; in a right-to-left two-page view the
+left one goes on, where the next pages lie. At the end
 of an archive, a prompt offers the next file; turning the page again does not
 open it.
 
@@ -320,7 +322,8 @@ not supported (an archive whose file names are readable still opens, and only
 its encrypted pages fail). Solid archives decode front to back, so jumping far
 back in a large solid archive can take a moment. JPEG XL shows the first frame
 of an animation; HDR JPEG XL is tone-mapped to SDR. SVG is drawn at the
-display size without scripts, animation or external files or links (embedded
+display size, with 100% as the size written in the file (at least 256 and at
+most 4096 pixels on the longer side), without scripts, animation or external files or links (embedded
 images still show); text uses fonts installed on Windows, and documents too
 heavy to render quickly or safely show a page error instead.
 HEIC/HEIF, AVIF, JPEG XR and camera RAW are decoded by the codecs installed in
@@ -647,7 +650,8 @@ bookmarks. A different archive that takes over a name and location is a new
 book, and the old record stays with the old contents; turn on "Continue when an
 archive is replaced at the same path" (Settings > Reading) to carry the position
 and bookmarks over instead. Folders always continue when images are added or
-deleted.
+deleted. Opening a single image of a folder does not move the place in a folder
+you have read as a book.
 
 If a bookmarked page's file, or the whole book, is deleted, the bookmark is
 kept as it was. Opening it says which file no longer exists instead of going
@@ -669,8 +673,11 @@ Opening or closing a book resets only rotation and flips.
 - `Ctrl+Enter`: reveal the current file.
 - `Ctrl+E`: open the current page in an external editor.
 - `Ctrl+P`: print the page or spread on screen.
-- `Ctrl+C`: copy the current page image.
-- `Ctrl+Alt+C`: copy the visible spread image.
+- `Ctrl+C`: copy the current page at its own full size, with the rotation and
+  corrections you see; of an animation, its first frame. A large photo takes a
+  moment, and a message says when it is on the clipboard.
+- `Ctrl+Alt+C`: copy the visible page or spread as prepared for the screen,
+  which is smaller for large pages.
 - `Ctrl+Alt+Shift+C`: copy the page path.
 
 Delete actions operate on real files only. For ZIP, CBZ, 7Z, CB7, RAR and CBR, the delete target is

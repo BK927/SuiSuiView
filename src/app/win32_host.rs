@@ -840,6 +840,9 @@ impl Runtime {
         if let Renderer::Glow { painter, .. } = &mut self.renderer {
             painter.destroy();
         }
+        if let Some(app) = self.app.as_mut() {
+            app.finish_copy_before_exit();
+        }
         crate::core::plugin::runtime::shutdown_current();
         drop(self.app.take());
         let Self {

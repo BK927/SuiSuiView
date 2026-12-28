@@ -220,8 +220,8 @@ fn show_image_info_ready(app: &SuiSuiViewApp, ui: &mut egui::Ui, info: &ImageInf
 
 fn show_summary_card(ui: &mut egui::Ui, info: &ImageInfo, app: &SuiSuiViewApp, i18n: I18n) {
     // Formats the analysis cannot measure were still measured for the page,
-    // but not at their own size if they are drawn to fit the window, show an
-    // embedded preview or had their margins cut.
+    // but not at their own size if they are drawings, show an embedded preview
+    // or had their margins cut.
     let page_has_own_size = !app.settings.auto_crop_margins
         && !matches!(info.summary.format.as_deref(), Some("SVG" | "AI" | "CLIP"));
     let dimensions = match info.summary.dimensions {

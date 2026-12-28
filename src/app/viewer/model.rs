@@ -270,6 +270,10 @@ impl PrepareScaleState {
     }
 
     fn from_page(key: PageCacheKey, page: &PreparedPage) -> Self {
+        // Drawn at this size, not scaled to it.
+        if page.decode_backend == DecodeBackend::Resvg {
+            return Self::Native;
+        }
         if page.display_width > page.original_width || page.display_height > page.original_height {
             Self::CpuUpscale(key.decode.cpu_upscale_filter)
         } else if page.display_width < page.original_width
