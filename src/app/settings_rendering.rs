@@ -107,6 +107,8 @@ pub(in crate::app) fn show_rendering_settings(
                     .add_enabled_ui(gpu_enabled, |ui| {
                         egui::ComboBox::from_id_salt("wgpu_upscale_method")
                             .selected_text(selected_upscaler.settings_label_i18n(i18n))
+                            // Its tabs are inside the list; choosing closes it.
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                             .show_ui(ui, |ui| {
                                 selected_upscaler_changed |=
                                     super::scaler_catalog::show(ui, &mut selected_upscaler, i18n);
@@ -229,4 +231,35 @@ pub(in crate::app) fn show_rendering_settings(
             }
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::settings::SettingsSection;
+    use crate::app::test_app::temp_test_dir;
+    use crate::app::test_screen::Screen;
+    use crate::core::state::WgpuUpscaleMethod;
+
+    #[test]
+    fn the_upscaler_list_stays_open_until_something_is_chosen() {
+        let mut screen = Screen::new(&temp_test_dir("upscaler-list"));
+        screen.app.settings_open = true;
+        screen.app.settings_section = SettingsSection::Rendering;
+        screen.settle();
+        let chosen = WgpuUpscaleMethod::Recommended.settings_label_i18n(screen.app.i18n());
+        let other = WgpuUpscaleMethod::WgslFsr1EasuRcas.settings_label_i18n(screen.app.i18n());
+        assert!(!screen.shows("Experimental"), "closed at first");
+        screen.click(&chosen);
+        screen.click("All");
+        assert!(
+            screen.shows("Experimental"),
+            "the tab must not close the list"
+        );
+        screen.click(&other);
+        assert_eq!(
+            screen.app.settings.wgpu_upscale_method,
+            WgpuUpscaleMethod::WgslFsr1EasuRcas
+        );
+        assert!(!screen.shows("Experimental"), "choosing closes it");
+    }
 }

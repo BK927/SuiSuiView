@@ -106,6 +106,29 @@ pub(in crate::app) fn latest(ctx: &egui::Context) -> Option<DisplayScaleSnapshot
         .filter(|snapshot| snapshot.pass.saturating_add(1) >= ctx.cumulative_pass_nr())
 }
 
+const SR_PREPARING: &str = "display-scale-sr-preparing";
+
+/// Notes whether a page had to be drawn without its upscaler, which is still
+/// being compiled. The top bar is drawn before the pages, so when the wait is
+/// over it needs one more frame to say so.
+pub(super) fn note_sr(ctx: &egui::Context, preparing: bool) {
+    let pass = ctx.cumulative_pass_nr();
+    let id = egui::Id::new(SR_PREPARING);
+    let noted = ctx.data(|data| data.get_temp::<u64>(id));
+    if preparing {
+        ctx.data_mut(|data| data.insert_temp(id, pass));
+    } else if noted.is_some_and(|noted| noted != pass) {
+        ctx.data_mut(|data| data.remove::<u64>(id));
+        ctx.request_repaint();
+    }
+}
+
+/// Whether the pages on screen still wait for their upscaler.
+pub(in crate::app) fn sr_is_preparing(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<u64>(egui::Id::new(SR_PREPARING)))
+        .is_some()
+}
+
 #[derive(Default)]
 pub(super) struct DisplayScaleCapture {
     pass: Option<u64>,
@@ -388,5 +411,28 @@ mod tests {
             capture.begin_draw(&ctx, slot);
         }
         assert_eq!(capture.entries.iter().flatten().count(), CAPACITY);
+    }
+
+    fn pass(ctx: &egui::Context, pages: &[bool]) -> bool {
+        let mut shown_by_the_top_bar = false;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            shown_by_the_top_bar = sr_is_preparing(ctx);
+            for preparing in pages {
+                note_sr(ctx, *preparing);
+            }
+        });
+        shown_by_the_top_bar
+    }
+
+    /// The top bar comes before the pages, and nothing else repaints it once
+    /// the upscaler's first picture is there.
+    #[test]
+    fn the_top_bar_hears_of_a_waiting_upscaler_and_of_its_arrival() {
+        let ctx = egui::Context::default();
+        pass(&ctx, &[true]);
+        assert!(pass(&ctx, &[true, false]), "one page still waits");
+        assert!(pass(&ctx, &[false, false]), "the frame of the arrival");
+        assert!(ctx.has_requested_repaint(), "the bar must be drawn again");
+        assert!(!pass(&ctx, &[false, false]));
     }
 }

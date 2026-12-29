@@ -25,7 +25,9 @@ const ROW_UNIFORM_SPREAD: u32 = 14;
 /// across the whole run stays within this. Keeps a black band from merging with
 /// an adjoining white band, and breaks a smooth gradient into sub-gutter pieces.
 const RUN_MEAN_DELTA: u32 = 10;
-/// Absolute floor on a gutter's height in pixels.
+/// Absolute floor on a gutter's height in pixels. For a page the CPU enlarged
+/// it counts in pixels of the file: otherwise the steps would depend on who
+/// enlarges the page.
 const GUTTER_MIN_PX: f32 = 24.0;
 /// A gutter must also span at least this fraction of the page height.
 const GUTTER_MIN_FRAC: f32 = 0.015;
@@ -44,6 +46,7 @@ pub(in crate::app) fn detect_gutter_rows(
     bytes_per_pixel: usize,
     width: usize,
     height: usize,
+    original_height: usize,
 ) -> Vec<(f32, f32)> {
     if width == 0 || height == 0 || bytes_per_pixel == 0 {
         return Vec::new();
@@ -54,7 +57,8 @@ pub(in crate::app) fn detect_gutter_rows(
 
     let row_stride = (height / 512).max(1);
     let col_step = width.clamp(1, 8);
-    let min_gutter_px = (GUTTER_MIN_FRAC * height as f32).max(GUTTER_MIN_PX);
+    let enlarged = (height as f32 / original_height.max(1) as f32).max(1.0);
+    let min_gutter_px = (GUTTER_MIN_FRAC * height as f32).max(GUTTER_MIN_PX * enlarged);
 
     let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut run_start: Option<usize> = None;
@@ -520,7 +524,7 @@ mod tests {
     fn detects_interior_white_gutter_between_panels() {
         let (width, height) = (64, 1000);
         let pixels = two_panel_image(width, height, 450, 480, [255, 255, 255, 255]);
-        let gutters = detect_gutter_rows(&pixels, 4, width, height);
+        let gutters = detect_gutter_rows(&pixels, 4, width, height, height);
         assert_eq!(
             gutters.len(),
             1,
@@ -531,12 +535,27 @@ mod tests {
         assert!((end - 0.48).abs() < 0.03, "end {end}");
     }
 
+    /// With no GPU upscaler the CPU enlarges small pages before they are
+    /// scanned. A gap too narrow to stop at must stay too narrow.
+    #[test]
+    fn an_enlarged_page_has_the_gutters_of_its_file() {
+        let small = two_panel_image(64, 850, 400, 416, [255, 255, 255, 255]);
+        assert!(detect_gutter_rows(&small, 4, 64, 850, 850).is_empty());
+        let enlarged = two_panel_image(64, 2720, 1280, 1331, [255, 255, 255, 255]);
+        assert!(detect_gutter_rows(&enlarged, 4, 64, 2720, 850).is_empty());
+
+        let small = two_panel_image(64, 850, 400, 430, [255, 255, 255, 255]);
+        assert_eq!(detect_gutter_rows(&small, 4, 64, 850, 850).len(), 1);
+        let enlarged = two_panel_image(64, 2720, 1280, 1376, [255, 255, 255, 255]);
+        assert_eq!(detect_gutter_rows(&enlarged, 4, 64, 2720, 850).len(), 1);
+    }
+
     #[test]
     fn detects_gutter_on_inverted_dark_page() {
         // Dark separator between light-busy panels: uniformity is polarity-blind.
         let (width, height) = (64, 800);
         let pixels = two_panel_image(width, height, 300, 360, [0, 0, 0, 255]);
-        let gutters = detect_gutter_rows(&pixels, 4, width, height);
+        let gutters = detect_gutter_rows(&pixels, 4, width, height, height);
         assert_eq!(gutters.len(), 1, "{gutters:?}");
         assert!((gutters[0].0 - 0.375).abs() < 0.03);
     }
@@ -558,7 +577,7 @@ mod tests {
                 pixels.extend_from_slice(&busy_row(width, y));
             }
         }
-        let gutters = detect_gutter_rows(&pixels, 4, width, height);
+        let gutters = detect_gutter_rows(&pixels, 4, width, height, height);
         assert_eq!(gutters.len(), 1, "{gutters:?}");
     }
 
@@ -566,7 +585,7 @@ mod tests {
     fn fully_uniform_page_is_one_full_height_gutter() {
         let (width, height) = (32, 600);
         let pixels = rgba_image(width, height, |_| [128, 128, 128, 255]);
-        let gutters = detect_gutter_rows(&pixels, 4, width, height);
+        let gutters = detect_gutter_rows(&pixels, 4, width, height, height);
         assert_eq!(gutters.len(), 1, "{gutters:?}");
         assert!((gutters[0].0 - 0.0).abs() < 1e-6);
         assert!((gutters[0].1 - 1.0).abs() < 1e-6);
@@ -581,7 +600,7 @@ mod tests {
             let v = (y % 256) as u8;
             [v, v, v, 255]
         });
-        let gutters = detect_gutter_rows(&pixels, 4, width, height);
+        let gutters = detect_gutter_rows(&pixels, 4, width, height, height);
         assert!(gutters.is_empty(), "{gutters:?}");
     }
 
@@ -590,7 +609,7 @@ mod tests {
         let (width, height) = (64, 800);
         // A 10px uniform band is well under max(24, 1.5%*800 = 12) = 24px.
         let pixels = two_panel_image(width, height, 400, 410, [255, 255, 255, 255]);
-        let gutters = detect_gutter_rows(&pixels, 4, width, height);
+        let gutters = detect_gutter_rows(&pixels, 4, width, height, height);
         assert!(gutters.is_empty(), "{gutters:?}");
     }
 
@@ -608,15 +627,15 @@ mod tests {
                 }
             }
         }
-        let gutters = detect_gutter_rows(&pixels, 1, width, height);
+        let gutters = detect_gutter_rows(&pixels, 1, width, height, height);
         assert_eq!(gutters.len(), 1, "{gutters:?}");
         assert!((gutters[0].0 - 0.375).abs() < 0.03);
     }
 
     #[test]
     fn detect_rejects_degenerate_and_short_buffers() {
-        assert!(detect_gutter_rows(&[], 4, 0, 0).is_empty());
-        assert!(detect_gutter_rows(&[0, 0, 0], 4, 10, 10).is_empty());
+        assert!(detect_gutter_rows(&[], 4, 0, 0, 0).is_empty());
+        assert!(detect_gutter_rows(&[0, 0, 0], 4, 10, 10, 10).is_empty());
     }
 
     /// Analyzed page shorthand for panel tests.

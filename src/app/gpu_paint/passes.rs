@@ -191,9 +191,11 @@ impl GpuPaintResources {
                 debanded,
                 ctx,
             ) {
+                super::display_status::note_sr(ctx, false);
                 return draw_state;
             }
             self.display_scale_capture.fallback(slot_id, false);
+            super::display_status::note_sr(ctx, true);
         }
         // EASU + RCAS caches its EASU pass at the display size. A draw whose size
         // moves every frame skips that cache and samples EASU in the single pass

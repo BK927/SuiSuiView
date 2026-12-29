@@ -271,9 +271,10 @@ def main() -> None:
             for file in sorted(bundle.rglob('*')):
                 if file.is_file():
                     z.write(file, file.relative_to(stage).as_posix())
-        (dist / 'SHA256SUMS.txt').write_text(''.join(
+        # Bytes, not text: with Windows line ends `sha256sum -c` finds no file.
+        (dist / 'SHA256SUMS.txt').write_bytes(''.join(
             f'{sha256(p)}  {p.name}\n' for p in (binary_archive, source_archive)
-        ), encoding='ascii')
+        ).encode('ascii'))
         print(f'Created {binary_archive.name} and {source_archive.name}')
 
 

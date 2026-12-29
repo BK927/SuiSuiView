@@ -199,6 +199,14 @@ impl SuiSuiViewApp {
             refine_pending,
             i18n,
         );
+        if let Some(WgpuScaleState::Upscale { method, .. }) = view.map(|view| view.wgpu_scale) {
+            if !refine_pending
+                && crate::app::realtime_sr::RealtimeSrResources::is_supported(method)
+                && crate::app::gpu_paint::display_status::sr_is_preparing(ctx)
+            {
+                badge = preparing_upscaler_badge(method, i18n);
+            }
+        }
         // Says that the look is about to change, and to what.
         if let (Some((name, ToolStatus::Working)), true) =
             (&tool, badge.kind != UpscaleBadgeKind::Unknown)
@@ -441,6 +449,22 @@ fn short_tool_name(name: &str) -> String {
     }
     let start: String = name.chars().take(MAX_CHARS - 1).collect();
     format!("{}\u{2026}", start.trim_end())
+}
+
+/// For the seconds in which the page is drawn plainly because the chosen
+/// upscaler is not compiled yet.
+fn preparing_upscaler_badge(method: WgpuUpscaleMethod, i18n: I18n) -> UpscaleStatusBadge {
+    UpscaleStatusBadge {
+        kind: UpscaleBadgeKind::Neutral,
+        chip_text: i18n.with_vars(
+            "topbar.scale.chip_preparing",
+            &[("method", compact_wgpu_upscale_label(method))],
+        ),
+        status_line: i18n.with_vars(
+            "topbar.scale.status_preparing",
+            &[("method", method.label().to_owned())],
+        ),
+    }
 }
 
 fn top_bar_scaler_summary(current_view: Option<&CurrentViewState>, i18n: I18n) -> String {

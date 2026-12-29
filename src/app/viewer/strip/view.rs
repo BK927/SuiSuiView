@@ -620,6 +620,7 @@ impl SuiSuiViewApp {
             page.pixels.bytes_per_pixel(),
             page.display_width,
             page.display_height,
+            page.original_height,
         ))
     }
 

@@ -60,6 +60,9 @@ pub(super) fn show(ui: &mut egui::Ui, selected: &mut WgpuUpscaleMethod, i18n: I1
             let response =
                 ui.selectable_value(selected, method, method.settings_label_i18n(i18n));
             changed |= response.changed();
+            if response.clicked() {
+                ui.close();
+            }
             if method.experimental_selectable() {
                 response.on_hover_text(i18n.text("settings.rendering.experimental_upscaler.help"));
             } else {
