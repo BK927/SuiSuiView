@@ -7,7 +7,7 @@ use std::time::Instant;
 
 impl SuiSuiViewApp {
     pub(in crate::app) fn update_frame(&mut self, ctx: &egui::Context) {
-        if self.background_refine_active() {
+        if self.background_refine_active() || self.upscales_ahead() {
             super::gpu_paint::refine::note_input(ctx);
         }
         let _stall_scope =
@@ -125,6 +125,7 @@ impl SuiSuiViewApp {
                     self.show_overview(ui, ctx);
                 } else {
                     self.show_viewer(ui, ctx);
+                    self.upscale_next_page(ui.painter(), ui.max_rect());
                 }
                 self.paint_refine_frame_finish(ui.painter(), ui.max_rect());
             });

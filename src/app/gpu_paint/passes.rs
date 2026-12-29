@@ -416,9 +416,18 @@ impl GpuPaintResources {
             bounded_realtime_sr_stack_passes(device, upscaler, source_size, requested_passes);
         let mut current_size = source_size;
         let mut current_intermediate: Option<Arc<GpuIntermediateTexture>> = None;
-        let mut best_ready: Option<Arc<GpuIntermediateTexture>> = None;
+        // The finished picture needs none of the stages before it. A page made
+        // ahead has only this one.
+        let mut best_ready =
+            realtime_sr_final_texture_key(source_key, source_size, upscaler, stack_passes, deband)
+                .and_then(|key| self.reuse_intermediate_texture(key));
+        let missing_stages = if best_ready.is_some() {
+            0
+        } else {
+            stack_passes
+        };
 
-        for stage_index in 0..stack_passes {
+        for stage_index in 0..missing_stages {
             let stage_key = realtime_sr_stage_texture_key(
                 source_key,
                 source_size,
@@ -974,6 +983,18 @@ impl GpuPaintResources {
         true
     }
 
+    /// A cached intermediate, stamped as used by the current pass.
+    pub(super) fn reuse_intermediate_texture(
+        &mut self,
+        key: u64,
+    ) -> Option<Arc<GpuIntermediateTexture>> {
+        let intermediate = self.intermediate_textures.get(&key)?;
+        intermediate
+            .last_used_pass
+            .store(self.current_pass, Ordering::Relaxed);
+        Some(intermediate.clone())
+    }
+
     fn ensure_realtime_sr_stage_texture_from_source(
         &mut self,
         device: &wgpu::Device,
@@ -983,11 +1004,8 @@ impl GpuPaintResources {
         source_size: [usize; 2],
         method: WgpuUpscaleMethod,
     ) -> Option<Arc<GpuIntermediateTexture>> {
-        if let Some(intermediate) = self.intermediate_textures.get(&key) {
-            intermediate
-                .last_used_pass
-                .store(self.current_pass, Ordering::Relaxed);
-            return Some(intermediate.clone());
+        if let Some(intermediate) = self.reuse_intermediate_texture(key) {
+            return Some(intermediate);
         }
         let source = self.source_textures.peek(&source_key)?;
         let output =
@@ -1005,11 +1023,8 @@ impl GpuPaintResources {
         source_size: [usize; 2],
         method: WgpuUpscaleMethod,
     ) -> Option<Arc<GpuIntermediateTexture>> {
-        if let Some(intermediate) = self.intermediate_textures.get(&key) {
-            intermediate
-                .last_used_pass
-                .store(self.current_pass, Ordering::Relaxed);
-            return Some(intermediate.clone());
+        if let Some(intermediate) = self.reuse_intermediate_texture(key) {
+            return Some(intermediate);
         }
         let output =
             self.realtime_sr
@@ -1017,7 +1032,7 @@ impl GpuPaintResources {
         Some(self.insert_realtime_sr_stage_texture(device, key, method, source_size, output))
     }
 
-    fn insert_realtime_sr_stage_texture(
+    pub(super) fn insert_realtime_sr_stage_texture(
         &mut self,
         device: &wgpu::Device,
         key: u64,
@@ -1375,6 +1390,28 @@ pub(super) fn post_realtime_sr_downscale_method(
     requested_downscaler: WgpuDownscaleMethod,
 ) -> WgpuDownscaleMethod {
     requested_downscaler.resolve_for_downscale(output_size, target_size)
+}
+
+/// The key of the last stage, the picture that is put on screen.
+pub(super) fn realtime_sr_final_texture_key(
+    source_key: GpuPaintSourceKey,
+    source_size: [usize; 2],
+    wgpu_upscale_method: WgpuUpscaleMethod,
+    stack_passes: usize,
+    deband: ResolvedDeband,
+) -> Option<u64> {
+    let stage_index = stack_passes.checked_sub(1)?;
+    // Every stage doubles both sides.
+    let input_size = source_size.map(|side| side << stage_index);
+    Some(realtime_sr_stage_texture_key(
+        source_key,
+        source_size,
+        wgpu_upscale_method,
+        stage_index,
+        input_size,
+        stack_passes,
+        deband,
+    ))
 }
 
 pub(super) fn realtime_sr_stage_texture_key(

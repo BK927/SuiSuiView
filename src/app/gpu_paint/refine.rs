@@ -34,6 +34,13 @@ pub(in crate::app) fn note_input(ctx: &egui::Context) {
     });
 }
 
+/// When the reader's last input is long enough ago for background work.
+pub(super) fn quiet_until(ctx: &egui::Context) -> Instant {
+    ctx.data(|data| data.get_temp::<Instant>(egui::Id::new("background-refine-input")))
+        .unwrap_or_else(Instant::now)
+        + INPUT_QUIET
+}
+
 struct ReadyOutput {
     // Retain the worker's result owner as well as the pool wrapper: its weak
     // completion record then knows the UI still owns these pixels.
@@ -52,6 +59,14 @@ struct RefineDraw {
     inspection: Option<(GpuInspection, GpuDisplayRect, u64)>,
 }
 
+/// Where the turn looks for a picture made ahead of it.
+#[derive(Clone, Copy)]
+struct AheadPicture {
+    stage_key: u64,
+    method: WgpuUpscaleMethod,
+    source_size: [usize; 2],
+}
+
 #[derive(Default)]
 pub(super) struct RefineCoordinator {
     worker: Option<BackgroundRefiner>,
@@ -61,6 +76,8 @@ pub(super) struct RefineCoordinator {
     keys: Vec<u64>,
     requests: Vec<RefineRequest>,
     draws: Vec<RefineDraw>,
+    /// Requests of this pass for a page that is not on screen yet.
+    ahead: HashMap<u64, AheadPicture>,
     outputs: HashMap<u64, ReadyOutput>,
     skips: HashMap<u64, &'static str>,
     source_fences: HashMap<u64, Arc<AtomicBool>>,
@@ -75,6 +92,7 @@ impl RefineCoordinator {
         self.pass = Some(pass);
         self.requests.clear();
         self.draws.clear();
+        self.ahead.clear();
         // These sources were recorded in the preceding egui frame. Its encoder
         // was submitted before this frame began, so this callback cannot fire
         // before the source-producing work. Never register in the same frame.
@@ -117,6 +135,78 @@ impl GpuPaintResources {
         if stack_passes == 0 {
             return;
         }
+        let Some(key) = self.request_refine(
+            source_key,
+            source_size,
+            method,
+            stack_passes,
+            deband,
+            debanded,
+            ctx,
+        ) else {
+            return;
+        };
+        self.refine.draws.push(RefineDraw {
+            key,
+            slot,
+            effects,
+            downscaler,
+            display,
+            opacity,
+            linear: self.request_linear_downscale,
+            inspection: self.request_inspection,
+        });
+    }
+
+    /// Asks for the picture of a page that is not on screen. When it is done it
+    /// goes into the cache under `stage_key`, where the turn finds it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn request_ahead(
+        &mut self,
+        queue: &wgpu::Queue,
+        source_key: GpuPaintSourceKey,
+        source_size: [usize; 2],
+        method: WgpuUpscaleMethod,
+        stack_passes: usize,
+        deband: ResolvedDeband,
+        debanded: Option<&Arc<GpuIntermediateTexture>>,
+        stage_key: u64,
+        ctx: &egui::Context,
+    ) {
+        self.refine.begin_frame(self.current_pass, queue, ctx);
+        if let Some(key) = self.request_refine(
+            source_key,
+            source_size,
+            method,
+            stack_passes,
+            deband,
+            debanded,
+            ctx,
+        ) {
+            self.refine.ahead.insert(
+                key,
+                AheadPicture {
+                    stage_key,
+                    method,
+                    source_size,
+                },
+            );
+        }
+    }
+
+    /// Adds one page to what the worker is asked for this frame. Returns the key
+    /// of its result.
+    #[allow(clippy::too_many_arguments)]
+    fn request_refine(
+        &mut self,
+        source_key: GpuPaintSourceKey,
+        source_size: [usize; 2],
+        method: WgpuUpscaleMethod,
+        stack_passes: usize,
+        deband: ResolvedDeband,
+        debanded: Option<&Arc<GpuIntermediateTexture>>,
+        ctx: &egui::Context,
+    ) -> Option<u64> {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         "background-refine-result".hash(&mut hasher);
         source_key.hash(&mut hasher);
@@ -131,14 +221,13 @@ impl GpuPaintResources {
                 source._view.clone(),
                 source.byte_size,
             )
-        } else if let Some(source) = self.source_textures.peek(&source_key) {
+        } else {
+            let source = self.source_textures.peek(&source_key)?;
             (
                 source._texture.clone(),
                 source.view.clone(),
                 source.byte_size,
             )
-        } else {
-            return;
         };
         let mut allocation_hash = std::collections::hash_map::DefaultHasher::new();
         texture.hash(&mut allocation_hash);
@@ -173,25 +262,17 @@ impl GpuPaintResources {
                 source_ready: ready,
             });
         }
-        self.refine.draws.push(RefineDraw {
-            key,
-            slot,
-            effects,
-            downscaler,
-            display,
-            opacity,
-            linear: self.request_linear_downscale,
-            inspection: self.request_inspection,
-        });
+        Some(key)
     }
 
-    fn finish_refine_frame(
+    pub(super) fn finish_refine_frame(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         ctx: &egui::Context,
         replaces_foreground: bool,
+        works_ahead: bool,
     ) {
         self.refine
             .begin_frame(ctx.cumulative_pass_nr(), queue, ctx);
@@ -266,6 +347,24 @@ impl GpuPaintResources {
                     key,
                     output,
                 } if generation == self.refine.generation && self.refine.keys.contains(&key) => {
+                    if let Some(picture) = self.refine.ahead.get(&key).copied() {
+                        self.insert_realtime_sr_stage_texture(
+                            device,
+                            picture.stage_key,
+                            picture.method,
+                            picture.source_size,
+                            RealtimeSrOutput {
+                                texture: output.texture.clone(),
+                                view: output.view.clone(),
+                                size: output.size,
+                                byte_size: output.byte_size,
+                            },
+                        );
+                        // The cache owns it now. Asked for once more, the worker
+                        // would make it again.
+                        self.refine.requests.retain(|request| request.key != key);
+                        continue;
+                    }
                     let bind_group = Arc::new(self.texture_bind_group_for(device, &output.view));
                     let intermediate = Arc::new(GpuIntermediateTexture {
                         _allocation: accounting::TextureAllocation::new(output.byte_size),
@@ -321,17 +420,15 @@ impl GpuPaintResources {
             .source_texture_budget_bytes
             .saturating_add(self.intermediate_texture_budget_bytes)
             .saturating_sub(unrelated_bytes);
-        if replaces_foreground {
+        if replaces_foreground || !self.refine.ahead.is_empty() {
             // The frame would have built the graphs of all these pages at once,
             // whatever the budget. Two ordinary comic pages exceed it, and they
-            // must not stay on the fast image for good.
+            // must not stay on the fast image for good. A page made ahead would
+            // take the same memory a moment later, inside its turn.
             budget_bytes =
                 budget_bytes.max(needed_bytes(&self.refine.requests).unwrap_or_default());
         }
-        let quiet_until = ctx
-            .data(|data| data.get_temp::<Instant>(egui::Id::new("background-refine-input")))
-            .unwrap_or_else(Instant::now)
-            + INPUT_QUIET;
+        let quiet_until = quiet_until(ctx);
         if let Some(worker) = &self.refine.worker {
             if let Some(reason) = worker.failure_reason() {
                 for key in &self.refine.keys {
@@ -351,6 +448,7 @@ impl GpuPaintResources {
                 requests,
                 quiet_until,
                 budget_bytes,
+                keep_programs: works_ahead,
             }) {
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
@@ -410,7 +508,7 @@ impl GpuPaintResources {
                 .refine
                 .keys
                 .len()
-                .saturating_sub(self.refine.outputs.len()),
+                .saturating_sub(self.refine.outputs.len() + self.refine.ahead.len()),
             ready: self.refine.outputs.len(),
             skip_reason: self.refine.skips.values().copied().next(),
         };
@@ -422,6 +520,7 @@ impl GpuPaintResources {
 struct RefineFrameFinish {
     ctx: egui::Context,
     replaces_foreground: bool,
+    works_ahead: bool,
 }
 impl CallbackTrait for RefineFrameFinish {
     fn finish_prepare(
@@ -446,6 +545,7 @@ impl CallbackTrait for RefineFrameFinish {
                     encoder,
                     &self.ctx,
                     self.replaces_foreground,
+                    self.works_ahead,
                 );
             }
         }
@@ -462,7 +562,8 @@ impl CallbackTrait for RefineFrameFinish {
 
 impl SuiSuiViewApp {
     pub(in crate::app) fn paint_refine_frame_finish(&self, painter: &egui::Painter, rect: Rect) {
-        let enabled = self.background_refine_active();
+        let works_ahead = self.upscales_ahead();
+        let enabled = self.background_refine_active() || works_ahead;
         let was_active_key = egui::Id::new("background-refine-was-active");
         let was_active = painter
             .ctx()
@@ -481,6 +582,7 @@ impl SuiSuiViewApp {
                 RefineFrameFinish {
                     ctx: painter.ctx().clone(),
                     replaces_foreground: self.refine_replaces_foreground(),
+                    works_ahead,
                 },
             ));
         }

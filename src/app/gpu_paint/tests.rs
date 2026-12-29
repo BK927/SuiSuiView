@@ -936,7 +936,7 @@ pub(super) fn render_draw_state(
     pixels
 }
 
-fn smoke_rgba(size: [usize; 2]) -> Vec<u8> {
+pub(super) fn smoke_rgba(size: [usize; 2]) -> Vec<u8> {
     let [width, height] = size;
     let mut rgba = vec![0u8; width * height * 4];
     for y in 0..height {

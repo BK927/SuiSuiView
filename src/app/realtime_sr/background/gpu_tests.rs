@@ -31,6 +31,7 @@ fn background_worker_preserves_active_set_and_obeys_fences() {
                 requests: requests.clone(),
                 quiet_until,
                 budget_bytes: 64 * 1024 * 1024,
+                keep_programs: false,
             }) {
                 break;
             }
@@ -290,6 +291,7 @@ fn the_second_2x_pass_does_not_restore_again() {
             }],
             quiet_until: started,
             budget_bytes: 64 * 1024 * 1024,
+            keep_programs: false,
         });
         match worker.drain().pop() {
             Some(RefineEvent::Ready { output, .. }) => break output,

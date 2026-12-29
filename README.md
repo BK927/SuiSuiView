@@ -562,6 +562,12 @@ because enlarging whole pages before showing them froze the window there. It
 replaces each page as soon as that page is ready, and the memory allowance does
 not stop the pages in view.
 
+On an integrated GPU the single-page view **upscales the next page ahead** while
+you read, with the models named above, so a turn neither waits for the upscaler
+nor shows a fast image first. One page is kept ready in the reading direction,
+within the memory allowance, unless prefetching is off. The first page, a jump
+and very quick turns still wait for their page.
+
 Optional **SDR monitor color management** uses the Windows default display-profile
 policy. WGPU applies an lcms2-derived LUT after the image, background and UI have
 been composited. Monitor changes affect only this output stage. Clipboard images

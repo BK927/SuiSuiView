@@ -39,7 +39,9 @@ pub(super) fn run_worker(
             }
             if keys.is_empty() {
                 active = None;
-                programs.clear();
+                if !next.keep_programs {
+                    programs.clear();
+                }
             }
             snapshot = Some(next);
         }

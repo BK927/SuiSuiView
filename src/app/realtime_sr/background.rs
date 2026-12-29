@@ -49,6 +49,10 @@ pub(in crate::app) struct RefineSnapshot {
     /// full feature graph. The caller excludes unrelated foreground allocations.
     /// At [`needed_bytes`] or above, no request is skipped for memory.
     pub budget_bytes: usize,
+    /// Keep the compiled models although nothing is requested right now. Between
+    /// two pages made ahead there often is nothing, and compiling takes seconds
+    /// on an integrated GPU.
+    pub keep_programs: bool,
 }
 
 pub(in crate::app) enum RefineEvent {

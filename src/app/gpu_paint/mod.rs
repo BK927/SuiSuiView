@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod accounting;
+mod ahead;
 mod deband;
 mod initialization;
 mod inspection;
@@ -524,6 +525,8 @@ fn viewport_rect(rect: Rect, screen_descriptor: &ScreenDescriptor) -> GpuDisplay
     }
 }
 
+#[cfg(test)]
+mod ahead_tests;
 #[cfg(test)]
 mod downscale_cache_tests;
 #[cfg(test)]
